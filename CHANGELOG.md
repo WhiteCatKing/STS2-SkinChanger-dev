@@ -1,3 +1,12 @@
+## 1.0.42（2026-12-01，工坊正式版候选：已推 GitHub，待白猫实测后上传）
+汇总 1.0.41 上线后的全部内测（1.0.41.1–1.0.41.36）。逐项说明见各内测提交与 `STS2-SkinChanger_修改件/docs/维修日志_1.0.41.21.md`、`_22`、`_23`、`_35`、`_36`；工坊改动说明（中英）在 `workshop/workshop.json` 的 `changeNote`。
+- 1.0.41.1–1.0.41.16（白猫，`2833695`、`05edf34`）：假商人售货背景与图鉴购物预览、火堆与假商人局内换肤、蒂菲拉与 Orchis 选人适配、选人 UI 退场（`CharacterSelectUiScope`）与缓存重开、继续游戏头像。
+- 优化阶段 1–3b 与切换优化（云，`7333052`…`1871cc1`、`a38d7b6`、`ff04fa5`、`5ee7ad8`、`88e89fb`，交接 `docs/handoff/2026-11-26_云_1.0.41.23性能与稳定性.md`）：一键双引用门禁、界面注入异常隔离（`UiInjectionGuard`）、原版资源完整性自检、全局资源写入统一入口、卡图跨切换复用、多档角色运行包保留、姊妹包行为委托、禁用卡图 Mod 不再接管、散图同名卡按卡池解析。
+- 1.0.41.21–1.0.41.35（白猫，`af51f24`、`918c9f5`、`930dffb`）：独立奥斯提预览、鲸鱼娘瓦皮识别、先古卡图分组与重名卡图、愚者三模式选角背景、卡牌图鉴职业头像、小魔女单独手部、怪物图鉴小预览独立预算、李火旺地图标记。
+- 1.0.41.36（云，`90b522d`，交接 `docs/handoff/2026-12-01_云_1.0.42迁移与骨手兼容.md`）：猫和老鼠等生命周期整包按角色运行时皮肤识别（`SkinCatalog.PresentsCharacterAtRuntime`）；骨手「跟随角色皮肤」与手选不被整包重画；群青的魔女母亲只在跟随时出现（`BlueWitchCompanionCompat`）；假商人回放房间回调；小红帽 SceneTree 信号归属（`ProviderSceneTreeSignals`，csproj 开 `AllowUnsafeBlocks`）；卡牌图鉴内存保护（`CardPortraitMemoryGuard`）；按钮头像认 `TargetMethods` 写法的 `Init` 补丁（`CharacterStripPortraits`）。
+- 版本：公开 1.0.42，内测 1.0.42.0（csproj 四字段、`Entry.InternalTestVersion`、`SkinChanger.json`、`workshop.json`）；14 语言 `localizations.json` 与英文简介只改版本行，测试版游戏版本写成 v0.114.0；`featureUpdate` 未动。
+- 门禁：45 项双引用（正式版 v0.111.1、测试版 v0.114.0）全过，受保护角色两端通过。Release（正式版引用）`Gurio.SkinChanger.dll` 4,162,560 B / `822A1B9665D9D38C`，`thunninoiSkinManager.dll` `C45944135454DFB6`，`SkinChanger.json` `A11D5A8644E487C7`；两份安装包与 `STS2_Work/workshop_content_1.0.20` 三处一致。
+- 实机：云在测试版 v0.114.0 上验收 1.0.41.36（ReleaseBeta 构建）通过；Release 产物本身尚未实机，由白猫实测后上传。
 ## 1.0.41（2026-11-24，工坊正式版）
 小红帽本体与下拉第一次进战斗不同步：下拉选了「原皮 / 女仆」，第一场战斗里本体却按皮肤包自己保存的旧档出图，要再动一次下拉才对上。
 - 根因：小红帽的提供者在自己的初始化里读它保存的外观档（日志 `Loaded: skin=maid`），我们的下拉选择在首个战斗角色挂载之后才生效，于是首帧用的是它那份旧档。
