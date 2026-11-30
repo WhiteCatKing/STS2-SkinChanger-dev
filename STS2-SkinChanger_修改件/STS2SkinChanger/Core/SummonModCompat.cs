@@ -63,9 +63,34 @@ internal static class SummonModCompat
     internal static bool HasSkinAdapter(string groupId) =>
         SummonBodyModRegistry.AdaptersFor(groupId).Count > 0;
 
+    /// <summary>是否存在没有皮肤适配器、无法通过 ApplyQuiet(null) 让位的独立随从本体 Mod。</summary>
+    internal static bool HasUnadaptedBodyOwner(string groupId)
+    {
+        var owners = SummonBodyModRegistry.OwnersFor(groupId);
+        if (owners.Count == 0)
+        {
+            return false;
+        }
+
+        var adapters = SummonBodyModRegistry.AdaptersFor(groupId);
+        if (adapters.Count == 0)
+        {
+            return true;
+        }
+
+        return owners.Any(owner =>
+            !adapters.Any(adapter => adapter.ProviderId.Equals(owner, StringComparison.OrdinalIgnoreCase)));
+    }
+
     /// <summary>
-    /// 随从的最终外观是否由第三方 Mod 负责：玩家选了它的皮肤，或者分组停在"游戏默认"
-    /// 而它装着（此时由它自己的偏好决定）。两种情况下都不能重建节点、也不能挂本 Mod 的随从资源。
+    /// 随从的最终外观是否由第三方 Mod 负责：
+    /// 1) 玩家明确选中了适配器提供的皮肤；
+    /// 2) 仅存在已适配 Mod 时，未解耦且对方当前仍处于非原版皮肤状态（首次安装尚未让位）；
+    ///    一旦玩家切回「跟随角色皮肤」或「游戏默认」并通过 ApplyQuiet(null) 静音对方，
+    ///    即使随从组停在 __base__（如主人运行时提供者画随从）也不再视为对方接管，
+    ///    避免局内换肤重建在 TryRebuildCreatureVisuals 被误拦
+    ///    （实机日志 godot.log:L2995, L4726, L4770; godot2026-11-30T21.03.54.log:L2997, L3095）；
+    /// 3) 存在无适配器第三方本体 Mod 时保留安全兜底，避免重建破坏其自建骨骼。
     /// </summary>
     internal static bool OwnsBody(string groupId)
     {
@@ -74,15 +99,64 @@ internal static class SummonModCompat
             return false;
         }
 
-        if (!string.IsNullOrWhiteSpace(SkinService.Config.CompanionImpostorSkinId) &&
-            SummonBodyModRegistry.AdaptersFor(groupId).Any(adapter =>
-                adapter.TryParseOption(SkinService.Config.CompanionImpostorSkinId!, out _)))
+        var adapters = SummonBodyModRegistry.AdaptersFor(groupId);
+        var impostorSkinId = SkinService.Config.CompanionImpostorSkinId;
+        var impostorSkinSelected = !string.IsNullOrWhiteSpace(impostorSkinId) &&
+            adapters.Any(adapter => adapter.TryParseOption(impostorSkinId!, out _));
+        return ResolveOwnsBody(
+            hasBodyOwner: true,
+            hasUnadaptedBodyOwner: HasUnadaptedBodyOwner(groupId),
+            isDecoupled: IsDecoupled(groupId),
+            hasProviderVariant: !string.IsNullOrWhiteSpace(SkinService.Config.CompanionProviderVariantId),
+            impostorSkinSelected: impostorSkinSelected,
+            anyAdapterActive: adapters.Any(adapter => adapter.HasActiveCustomSkin()),
+            groupSelection: SkinService.Config.GetSelection(groupId));
+    }
+
+    /// <summary>
+    /// 纯决策入口：判定第三方随从 Mod 当前是否占有随从本体
+    /// （修复依据：godot.log:L2995, L4726, L4770; godot2026-11-30T21.03.54.log:L2997, L3095）。
+    /// </summary>
+    internal static bool ResolveOwnsBody(
+        bool hasBodyOwner,
+        bool hasUnadaptedBodyOwner,
+        bool isDecoupled,
+        bool hasProviderVariant,
+        bool impostorSkinSelected,
+        bool anyAdapterActive,
+        string? groupSelection)
+    {
+        if (!hasBodyOwner)
+        {
+            return false;
+        }
+
+        // A provider companion variant (Poro) is drawn on the native Osty body by this Mod.
+        if (hasProviderVariant)
+        {
+            return false;
+        }
+
+        if (impostorSkinSelected)
         {
             return true;
         }
 
-        return SkinService.Config.GetSelection(groupId)
-            .Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase);
+        // Adapter-backed summon mods are surfaced in our companion dropdown and silenced via
+        // ApplyQuiet(null) when Follow-Owner, Game-Default, or a SkinChanger pack is active.
+        // Treating groupSelection == "__base__" as "independent mod owns this body" blocked
+        // TryRebuildCreatureVisuals during in-run switches between runtime-provider owner
+        // packs (godot.log:L2995, L4726, L4770; godot2026-11-30T21.03.54.log:L2997, L3095).
+        if (!hasUnadaptedBodyOwner)
+        {
+            return !isDecoupled && anyAdapterActive;
+        }
+
+        // Adapter-less summon body mod: cannot be turned off via ApplyQuiet(null), so keep
+        // the safe fallback when the companion group stays on vanilla or has not decoupled.
+        return !isDecoupled ||
+               string.IsNullOrWhiteSpace(groupSelection) ||
+               groupSelection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>本 Mod 是否必须把该随从分组让出去（不挂资源、不回放后处理）。</summary>
@@ -93,17 +167,55 @@ internal static class SummonModCompat
             return false;
         }
 
-        // 已经解耦：由「奥斯提下拉」的选择决定，选到它的皮肤时随从组回到游戏原版，
-        // 本身就没有资源要挂，不需要再让位。
-        if (IsDecoupled(groupId))
+        var adapters = SummonBodyModRegistry.AdaptersFor(groupId);
+        var impostorSkinId = SkinService.Config.CompanionImpostorSkinId;
+        var impostorSkinSelected = !string.IsNullOrWhiteSpace(impostorSkinId) &&
+            adapters.Any(adapter => adapter.TryParseOption(impostorSkinId!, out _));
+        var defer = ResolveMustDefer(
+            hasBodyOwner: true,
+            hasUnadaptedBodyOwner: HasUnadaptedBodyOwner(groupId),
+            isDecoupled: IsDecoupled(groupId),
+            hasProviderVariant: !string.IsNullOrWhiteSpace(SkinService.Config.CompanionProviderVariantId),
+            impostorSkinSelected: impostorSkinSelected,
+            anyAdapterActive: adapters.Any(adapter => adapter.HasActiveCustomSkin()));
+        if (defer && ReportedGroups.Add(groupId))
+        {
+            var owners = string.Join("、", SummonBodyModRegistry.OwnersFor(groupId));
+            ModLog.Info($"{groupId} 的外观交回 {owners}（该召唤由它的自建骨骼负责）。");
+        }
+
+        return defer;
+    }
+
+    /// <summary>
+    /// 纯决策入口：判定是否必须把随从分组从覆盖挂载与后处理中让出
+    /// （修复依据：godot.log:L2995, L4726, L4770; godot2026-11-30T21.03.54.log:L2997, L3095）。
+    /// </summary>
+    internal static bool ResolveMustDefer(
+        bool hasBodyOwner,
+        bool hasUnadaptedBodyOwner,
+        bool isDecoupled,
+        bool hasProviderVariant,
+        bool impostorSkinSelected,
+        bool anyAdapterActive)
+    {
+        if (!hasBodyOwner || hasProviderVariant || isDecoupled)
         {
             return false;
         }
 
-        if (ReportedGroups.Add(groupId))
+        if (impostorSkinSelected)
         {
-            var owners = string.Join("、", SummonBodyModRegistry.OwnersFor(groupId));
-            ModLog.Info($"{groupId} 的外观交回 {owners}（该召唤由它的自建骨骼负责）。");
+            return true;
+        }
+
+        // Adapter-backed summon mods only need deferral before decoupling when their own
+        // selection is still on a non-vanilla skin; once silenced via ApplyQuiet(null) in
+        // Follow-Owner mode, SkinChanger must not strip companion resources or block rebuilds
+        // (godot.log:L2995, L4726, L4770; godot2026-11-30T21.03.54.log:L2997, L3095).
+        if (!hasUnadaptedBodyOwner)
+        {
+            return anyAdapterActive;
         }
 
         return true;
@@ -210,6 +322,7 @@ internal interface ISummonSkinAdapter
     string VanillaSkinId { get; }
     string SelectDisplayAnimation { get; }
     bool TryParseOption(string optionId, out SummonSkinEntry entry);
+    bool HasActiveCustomSkin();
     bool ApplyQuiet(string? skinId);
     int RefreshLiveSummons();
     Node2D? TryCreateSelectDisplay();
@@ -293,6 +406,16 @@ internal static class SummonBodyModRegistry
                 }
 
                 if (!visualPatchedAssemblies.Contains(location!))
+                {
+                    continue;
+                }
+
+                // A skin pack this Mod loaded and manages is selected through the character
+                // dropdown and its behaviour is switched on and off by selection; it is not an
+                // independent companion Mod owning the body. Counting it made a whole-character
+                // pack (BlueWitchNecrobinder) "own" Osty for the rest of the session, even after
+                // the player switched away ("检测到独立随从 Mod BlueWitchNecrobinder（osty）").
+                if (ManagedSkinModLoader.IsManagedProviderAssembly(assembly))
                 {
                     continue;
                 }
@@ -451,6 +574,7 @@ internal static class SummonModCompatIds
 internal sealed class ReflectedSummonSkinAdapter : ISummonSkinAdapter
 {
     private readonly MethodInfo _apply;
+    private readonly PropertyInfo? _currentSkinProperty;
     private readonly MethodInfo? _register;
     private readonly MethodInfo? _unregister;
     private readonly MethodInfo? _createDisplay;
@@ -462,6 +586,7 @@ internal sealed class ReflectedSummonSkinAdapter : ISummonSkinAdapter
         string optionPrefix,
         string vanillaSkinId,
         MethodInfo apply,
+        PropertyInfo? currentSkinProperty,
         MethodInfo? register,
         MethodInfo? unregister,
         MethodInfo? createDisplay)
@@ -470,6 +595,7 @@ internal sealed class ReflectedSummonSkinAdapter : ISummonSkinAdapter
         OptionPrefix = optionPrefix;
         VanillaSkinId = vanillaSkinId;
         _apply = apply;
+        _currentSkinProperty = currentSkinProperty;
         _register = register;
         _unregister = unregister;
         _createDisplay = createDisplay;
@@ -520,6 +646,7 @@ internal sealed class ReflectedSummonSkinAdapter : ISummonSkinAdapter
                 companionToken + ":",
                 "vanilla." + companionToken,
                 apply,
+                FindCurrentSkinProperty(apply.DeclaringType),
                 FindCreatureMethod(types, "Register"),
                 FindCreatureMethod(types, "Unregister"),
                 FindDisplayFactory(types));
@@ -557,6 +684,42 @@ internal sealed class ReflectedSummonSkinAdapter : ISummonSkinAdapter
         }
     }
 
+    private static PropertyInfo? FindCurrentSkinProperty(Type? selectionType)
+    {
+        if (selectionType == null)
+        {
+            return null;
+        }
+
+        // Generic probe on the same static selection type that defines Apply(string) so
+        // SkinChanger can tell whether an adapter-backed mod has yielded to vanilla via
+        // ApplyQuiet(null) or still holds its own active custom skin at startup
+        // (godot.log:L2995, L4726, L4770; godot2026-11-30T21.03.54.log:L2997, L3095).
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        foreach (var name in new[]
+                 {
+                     "PreferredId",
+                     "CurrentSkinId",
+                     "CurrentId",
+                     "SelectedSkinId",
+                     "SelectedId",
+                     "ActiveSkinId",
+                     "ActiveId"
+                 })
+        {
+            var property = selectionType.GetProperty(name, flags);
+            if (property != null &&
+                property.PropertyType == typeof(string) &&
+                property.GetIndexParameters().Length == 0 &&
+                property.GetGetMethod(nonPublic: true) != null)
+            {
+                return property;
+            }
+        }
+
+        return null;
+    }
+
     private static MethodInfo? FindCreatureMethod(IEnumerable<Type> types, string name) =>
         types.SelectMany(type => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
             .FirstOrDefault(method =>
@@ -589,6 +752,35 @@ internal sealed class ReflectedSummonSkinAdapter : ISummonSkinAdapter
         entry = _skins.FirstOrDefault(skin =>
             skin.SkinId.Equals(optionId, StringComparison.OrdinalIgnoreCase));
         return !string.IsNullOrEmpty(entry.SkinId);
+    }
+
+    /// <summary>
+    /// 检测已适配随从 Mod 当前是否实际处于非原版自定义皮肤（用于区分首次加载尚未让位与
+    /// Follow-Owner 已调用 ApplyQuiet(null) 静音；godot.log:L2995, L4726, L4770;
+    /// godot2026-11-30T21.03.54.log:L2997, L3095）。
+    /// </summary>
+    public bool HasActiveCustomSkin()
+    {
+        if (_currentSkinProperty == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (_currentSkinProperty.GetValue(null) is not string currentId ||
+                string.IsNullOrWhiteSpace(currentId) ||
+                currentId.Equals(VanillaSkinId, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return TryParseOption(currentId, out _);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public bool ApplyQuiet(string? skinId)

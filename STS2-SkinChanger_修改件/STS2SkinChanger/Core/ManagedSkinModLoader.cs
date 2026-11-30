@@ -1203,6 +1203,14 @@ internal static class ManagedSkinModLoader
             return;
         }
 
+        if (BlueWitchHandCompat.IsHandProvider(provider.ResourceNamespaceId))
+        {
+            // Resource-only Osty option: SkinChanger builds its frames from the PCK. Its DLL
+            // would attach a second mother and offset over whichever Osty is selected.
+            ModLog.Info($"{provider.Id} 作为独立随从资源接管：只读取 PCK，不登记其程序集行为。");
+            return;
+        }
+
         var assemblyPath = Path.GetFullPath(SkinPackagePaths.Resolve(mod.path, mod.manifest.id, ".dll"));
         if (!File.Exists(assemblyPath))
         {
@@ -1546,6 +1554,7 @@ internal static class ManagedSkinModLoader
                     FrameworkRegistryCooperation.IsNativeProvider(providerId));
             IndependentFoolSkinCompat.Prepare(assembly);
             RedHoodCompanionCompat.Prepare(assembly);
+            BlueWitchCompanionCompat.Prepare(assembly);
             var initializerTypes = runsAuthorInitializer
                 ? GetLoadableTypes(assembly)
                     .Select(type => (Type: type, Attribute: type.GetCustomAttribute<ModInitializerAttribute>()))
@@ -1607,6 +1616,7 @@ internal static class ManagedSkinModLoader
                         ProviderPatchCapturePath.FirstActivation).RawEntries;
                     try
                     {
+                        using var signalSetup = ProviderSceneTreeSignals.EnterInitializer(assembly);
                         method.Invoke(null, null);
                         InvokedProviderInitializers.Add(initializerKey);
                     }
@@ -1888,6 +1898,7 @@ internal static class ManagedSkinModLoader
                 runEnvironmentPatches,
                 runEnvironmentControllers,
                 runEnvironmentEnabled);
+            ProviderSceneTreeSignals.Resume(assembly);
             // Red Hood's initializer reads its own saved palette. Apply the local dropdown
             // choice before the first combat actor is attached (godot.log Loaded: skin=maid).
             RedHoodCompanionCompat.ApplyInitialLocalAppearance(providerId);
@@ -1924,6 +1935,7 @@ internal static class ManagedSkinModLoader
                 ActivatingProviderAssemblies.Remove(assembly);
                 if (!IsProviderAssemblyActive(assembly))
                 {
+                    ProviderSceneTreeSignals.Suspend(assembly);
                     SuspendProviderNodes(assembly);
                 }
             }
@@ -1994,6 +2006,13 @@ internal static class ManagedSkinModLoader
 
         var failures = FailureIsolatedActionRunner.Run(
         [
+            ("停用提供者场景树信号", () =>
+            {
+                if (!IsProviderAssemblyActive(runtime.Assembly))
+                {
+                    ProviderSceneTreeSignals.Suspend(runtime.Assembly);
+                }
+            }),
             ("恢复场景节点", () => RestoreNodeReadyBehaviors(providerId, runtime)),
             ("恢复角色呈现", () => RestoreCharacterPresentations(runtime)),
             ("卸载行为补丁", () => UnpatchDeactivatedProviderCallbacks(runtime.Assembly, runtime.Patches)),

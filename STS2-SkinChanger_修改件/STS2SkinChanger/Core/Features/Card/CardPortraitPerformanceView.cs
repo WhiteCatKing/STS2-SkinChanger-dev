@@ -8,8 +8,28 @@ using STS2SkinChanger.Ui;
 
 namespace STS2SkinChanger.Core.Features.Card;
 
+internal readonly record struct CardLibraryProbeMetrics(
+    long? SystemAvailablePhysicalBytes,
+    long? SystemAvailableCommitBytes,
+    long? ProcessWorkingSetBytes,
+    long? ProcessPrivateBytes,
+    long? ManagedBytes,
+    long? RendererTextureBytes);
+
 internal static class CardPortraitPerformanceView
 {
+    private const double PostCloseProbeDelaySeconds = 1.0;
+    private static readonly bool MemoryProbeEnabled = string.Equals(
+        System.Environment.GetEnvironmentVariable("STS2SC_PROF")?.Trim(),
+        "1",
+        StringComparison.Ordinal);
+
+    internal static bool? MemoryProbeEnabledOverride { get; set; }
+    internal static Func<CardLibraryProbeMetrics>? ProbeMetricsSamplerOverride { get; set; }
+    internal static Action<double, Action>? DelayedProbeSchedulerOverride { get; set; }
+
+    private static bool IsMemoryProbeEnabled => MemoryProbeEnabledOverride ?? MemoryProbeEnabled;
+
     private static bool _libraryOpen;
     private static bool _waitingForInitialGrid;
     private static bool _initialGridReported;
@@ -28,6 +48,10 @@ internal static class CardPortraitPerformanceView
         _initialGridReported = false;
         _lastPage = 0;
         _nextPageSample = 0;
+        if (IsMemoryProbeEnabled)
+        {
+            WriteProbeLine("library_begin", string.Empty, _visit, 0d);
+        }
     }
 
     internal static void ObserveInitialGrid(Task initialization)
@@ -50,14 +74,23 @@ internal static class CardPortraitPerformanceView
         if (!_libraryOpen || visit != _visit) return;
         _initialGridReported = true;
         var elapsed = Stopwatch.GetElapsedTime(_openingStarted).TotalMilliseconds;
-        WriteSummary("library_open", FormattableString.Invariant($"elapsed_ms={elapsed:F2}"));
+        WriteSummary("library_open", FormattableString.Invariant($"elapsed_ms={elapsed:F2}"), visit, elapsed, string.Empty);
     }
 
     internal static void OnLibraryClosed()
     {
         if (!_libraryOpen) return;
         _libraryOpen = false;
-        WriteSummary("library_close", string.Empty);
+        var visit = _visit;
+        // 证据（2026-11-30 16G 玩家 godot.log L5448 / L5458 / L5539）：
+        // 三次关闭图鉴均未释放图鉴期卡图缓存（reuse_evictions=0，reuse_bytes 持续 317-331 MiB）
+        // 且残留低内存期失败负缓存。先释放再采样，让 library_close 日志直接反映回落结果。
+        SkinService.EndCardLibraryVisit();
+        WriteSummary("library_close", string.Empty, visit);
+        if (IsMemoryProbeEnabled)
+        {
+            SchedulePostCloseProbe(visit);
+        }
     }
 
     internal static bool ShouldSamplePage()
@@ -96,21 +129,190 @@ internal static class CardPortraitPerformanceView
             Callable.From(() =>
             {
                 if (_libraryOpen && visit == _visit)
-                    WriteSummary("card_selection", group + "/" + selection);
+                    WriteSummary("card_selection", group + "/" + selection, visit);
             }).CallDeferred());
     }
 
-    private static void WriteSummary(string scene, string detail)
+    private static void WriteSummary(
+        string scene,
+        string detail,
+        int? visitOverride = null,
+        double? elapsedMsOverride = null,
+        string? probeDetailOverride = null)
     {
+        long? textureBytes = null;
+        long? managedBytes = null;
+        var sampledRuntime = false;
+
         UiInjectionGuard.Run("CardPortraitPerformance.Report", () =>
         {
             var value = Performance.GetMonitor(Performance.Monitor.RenderTextureMemUsed);
-            long? textureBytes = double.IsFinite(value) && value >= 0 && value < long.MaxValue
+            textureBytes = double.IsFinite(value) && value >= 0 && value < long.MaxValue
                 ? (long)value
                 : null;
-            ModLog.Info(SkinService.TakeCardPortraitMetrics(scene, detail, textureBytes, GC.GetTotalMemory(false)));
+            var currentManagedBytes = GC.GetTotalMemory(false);
+            managedBytes = currentManagedBytes;
+            sampledRuntime = true;
+            ModLog.Info(SkinService.TakeCardPortraitMetrics(scene, detail, textureBytes, currentManagedBytes));
         });
+
+        if (IsMemoryProbeEnabled)
+        {
+            WriteProbeLine(
+                scene,
+                probeDetailOverride ?? detail,
+                visitOverride ?? _visit,
+                elapsedMsOverride ?? ElapsedSinceOpeningMs(),
+                sampledRuntime,
+                textureBytes,
+                managedBytes);
+        }
     }
+
+    private static void SchedulePostCloseProbe(int visit)
+    {
+        try
+        {
+            var enqueueFrame = DeferredDispatch.CurrentFrame();
+            var callback = DeferredDispatch.WrapCallback(
+                "CardPortraitPerformance.PostCloseProbe",
+                "CardLibrary",
+                () => RunPostCloseProbe(visit),
+                DeferredDispatchRisk.Normal,
+                enqueueFrame);
+
+            if (DelayedProbeSchedulerOverride is { } scheduler)
+            {
+                scheduler(PostCloseProbeDelaySeconds, callback);
+                return;
+            }
+
+            if (Engine.GetMainLoop() is not SceneTree tree)
+            {
+                return;
+            }
+
+            var timer = tree.CreateTimer(PostCloseProbeDelaySeconds);
+            timer.Timeout += callback;
+        }
+        catch
+        {
+            // Probe scheduling failure must never disrupt card library closing.
+        }
+    }
+
+    private static void RunPostCloseProbe(int visit)
+    {
+        if (!IsMemoryProbeEnabled || _libraryOpen || visit != _visit)
+        {
+            return;
+        }
+
+        WriteProbeLine("library_close_1s", string.Empty, visit, ElapsedSinceOpeningMs());
+    }
+
+    private static void WriteProbeLine(
+        string scene,
+        string detail,
+        int visit,
+        double elapsedMs,
+        bool hasPreSampledRuntime = false,
+        long? preSampledTextureBytes = null,
+        long? preSampledManagedBytes = null)
+    {
+        try
+        {
+            var metrics = ProbeMetricsSamplerOverride is { } sampler
+                ? sampler()
+                : SampleProbeMetrics(hasPreSampledRuntime, preSampledTextureBytes, preSampledManagedBytes);
+            var snapshot = SkinService.GetCardLibraryMemorySnapshot();
+            ModLog.Info(string.Create(
+                CultureInfo.InvariantCulture,
+                $"[图鉴内存探针] visit={visit} scene={scene} detail={Quote(detail)} elapsed_ms={elapsedMs:F2} " +
+                $"sys_avail_phys_mib={FormatMiB(metrics.SystemAvailablePhysicalBytes)} " +
+                $"sys_avail_commit_mib={FormatMiB(metrics.SystemAvailableCommitBytes)} " +
+                $"proc_ws_mib={FormatMiB(metrics.ProcessWorkingSetBytes)} " +
+                $"proc_private_mib={FormatMiB(metrics.ProcessPrivateBytes)} " +
+                $"gc_mib={FormatMiB(metrics.ManagedBytes)} " +
+                $"gpu_tex_mib={FormatMiB(metrics.RendererTextureBytes)} " +
+                $"cache_private_mib={FormatMiB(snapshot.PrivateCacheBytes)} " +
+                $"cache_session_mib={FormatMiB(snapshot.SessionCacheBytes)} " +
+                $"overlay_writes={snapshot.OverlayWrites} overlay_mounts={snapshot.OverlayMounts} " +
+                $"cooldown={(snapshot.CooldownActive ? 1 : 0)}"));
+        }
+        catch
+        {
+            // Memory probe failure must never disrupt card library lifecycle or UI.
+        }
+    }
+
+    private static CardLibraryProbeMetrics SampleProbeMetrics(
+        bool hasPreSampledRuntime,
+        long? preSampledTextureBytes,
+        long? preSampledManagedBytes)
+    {
+        long? availPhys = null;
+        long? availCommit = null;
+        try
+        {
+            if (RuntimeLoadSafety.TryReadSystemMemoryHeadroom(out var headroom))
+            {
+                availPhys = headroom.AvailablePhysicalBytes;
+                availCommit = headroom.AvailableCommitBytes;
+            }
+        }
+        catch { }
+
+        long? workingSet = null;
+        long? privateBytes = null;
+        try
+        {
+            using var proc = Process.GetCurrentProcess();
+            workingSet = proc.WorkingSet64;
+            privateBytes = proc.PrivateMemorySize64;
+        }
+        catch { }
+
+        var managedBytes = hasPreSampledRuntime ? preSampledManagedBytes : TryReadManagedBytes();
+        var textureBytes = hasPreSampledRuntime ? preSampledTextureBytes : TryReadRendererTextureBytes();
+
+        return new CardLibraryProbeMetrics(
+            availPhys,
+            availCommit,
+            workingSet,
+            privateBytes,
+            managedBytes,
+            textureBytes);
+    }
+
+    private static long? TryReadManagedBytes()
+    {
+        try { return GC.GetTotalMemory(false); }
+        catch { return null; }
+    }
+
+    private static long? TryReadRendererTextureBytes()
+    {
+        try
+        {
+            var value = Performance.GetMonitor(Performance.Monitor.RenderTextureMemUsed);
+            return double.IsFinite(value) && value >= 0 && value < long.MaxValue
+                ? (long)value
+                : null;
+        }
+        catch { return null; }
+    }
+
+    private static double ElapsedSinceOpeningMs() =>
+        _openingStarted == 0 ? 0d : Math.Max(0d, Stopwatch.GetElapsedTime(_openingStarted).TotalMilliseconds);
+
+    private static string FormatMiB(long? bytes) =>
+        bytes is { } value && value >= 0
+            ? (value / (1024d * 1024d)).ToString("F1", CultureInfo.InvariantCulture)
+            : "na";
+
+    private static string Quote(string value) =>
+        string.Concat('"', value.Replace('"', '’').Replace('\n', ' ').Replace('\r', ' '), '"');
 }
 
 [HarmonyPatch(typeof(NCardLibrary), nameof(NCardLibrary.OnSubmenuOpened))]

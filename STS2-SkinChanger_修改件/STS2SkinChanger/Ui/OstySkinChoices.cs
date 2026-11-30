@@ -8,8 +8,17 @@ namespace STS2SkinChanger.Ui;
 internal static class OstySkinChoices
 {
     internal static string GroupId => SkinService.CompanionGroupIds.FirstOrDefault() ?? "osty";
+
+    /// <summary>“跟随角色皮肤”：随从外观由主人当前皮肤推导，是从未手动选过随从时的默认状态。</summary>
+    internal const string FollowOwnerOptionId = "__follow_owner__";
+
+    internal static bool IsFollowOwner(string optionId) =>
+        optionId.Equals(FollowOwnerOptionId, StringComparison.OrdinalIgnoreCase);
+
     internal static string Current(string groupId) => SkinService.GetCompanionRandomEnabled(groupId)
         ? RandomCharacterSkinPolicy.OptionId
+        : !SkinService.Config.CompanionSelectionDecoupled
+            ? FollowOwnerOptionId
         : PoroVariantBridge.CurrentOptionId is { Length: > 0 } poro
             ? poro
             : string.IsNullOrEmpty(SkinService.Config.CompanionImpostorSkinId)
@@ -21,8 +30,10 @@ internal static class OstySkinChoices
         dropdown.GetPopup().Hide();
         SkinChoiceDimming.Bind(dropdown, null);
         dropdown.Clear();
+        dropdown.AddItem(ModLocalization.Get(ModText.CompanionFollowOwner));
+        dropdown.SetItemMetadata(0, FollowOwnerOptionId);
         dropdown.AddItem(ModLocalization.Get(ModText.GameDefault));
-        dropdown.SetItemMetadata(0, SkinCatalog.BaseOptionId);
+        dropdown.SetItemMetadata(1, SkinCatalog.BaseOptionId);
         var group = SkinService.Catalog?.Groups.FirstOrDefault(g => g.Id == groupId);
         foreach (var option in group?.Options ?? [])
         {
@@ -45,7 +56,7 @@ internal static class OstySkinChoices
                 dropdown.SetItemMetadata(i, option.OptionId);
             }
         }
-        if (dropdown.ItemCount > 1)
+        if (dropdown.ItemCount > 2)
         {
             var i = dropdown.ItemCount;
             dropdown.AddItem(ModLocalization.Get(ModText.RandomCharacterSkin));
@@ -60,6 +71,7 @@ internal static class OstySkinChoices
     internal static bool Apply(string groupId, string optionId)
     {
         if (RandomCharacterSkinPolicy.IsRandom(optionId)) return SkinService.SetCompanionRandomEnabled(groupId, true);
+        if (IsFollowOwner(optionId)) return SkinService.RestoreCompanionFollow(groupId);
         SkinService.ClearCompanionRandom();
         return SkinService.ApplyCompanionSelection(groupId, optionId);
     }

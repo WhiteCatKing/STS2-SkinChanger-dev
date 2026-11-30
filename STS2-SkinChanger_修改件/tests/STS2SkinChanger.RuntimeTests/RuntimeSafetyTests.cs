@@ -49,6 +49,24 @@ internal static class RuntimeSafetyTests
                 !RuntimeLoadSafety.HasPreparationHeadroom(1024 * mib, 575 * mib) &&
                 RuntimeLoadSafety.HasPreparationHeadroom(512 * mib, 576 * mib),
             "Staging must keep the physical floor and enough commit for both reserve and managed buffers.");
+        // 1.0.41.35 Bestiary preview budget: only <= 64 MiB requests inside the scope use 128 MiB.
+        Require(!RuntimeLoadSafety.AllowsLoad(520 * mib, 192 * mib, RuntimeLoadSafety.OverlayPreparationBytes, preparingOverlay: true) &&
+                !RuntimeLoadSafety.AllowsLoad(200 * mib, 200 * mib, 64 * mib, preparingOverlay: false),
+            "Card art staging and decoding outside the Bestiary preview keep the 512 MiB reserve.");
+        using (RuntimeLoadSafety.BeginSmallBestiaryPreview())
+        {
+            Require(RuntimeLoadSafety.AllowsLoad(520 * mib, 192 * mib, RuntimeLoadSafety.OverlayPreparationBytes, preparingOverlay: true) &&
+                    !RuntimeLoadSafety.AllowsLoad(511 * mib, 1024 * mib, RuntimeLoadSafety.OverlayPreparationBytes, preparingOverlay: true),
+                "Small Bestiary staging needs 128 + 64 MiB commit and still keeps the 512 MiB physical floor.");
+            Require(RuntimeLoadSafety.AllowsLoad(200 * mib, 200 * mib, 64 * mib, preparingOverlay: false) &&
+                    !RuntimeLoadSafety.AllowsLoad(560 * mib, 560 * mib, 65 * mib, preparingOverlay: false),
+                "Small Bestiary decoding uses 128 MiB; anything above 64 MiB returns to the normal reserve.");
+            using (RuntimeLoadSafety.BeginSmallBestiaryPreview()) { }
+            Require(RuntimeLoadSafety.AllowsLoad(200 * mib, 200 * mib, 64 * mib, preparingOverlay: false),
+                "Leaving a nested preview scope must restore the outer scope.");
+        }
+        Require(!RuntimeLoadSafety.AllowsLoad(200 * mib, 200 * mib, 64 * mib, preparingOverlay: false),
+            "Leaving the Bestiary preview scope must restore the normal reserve.");
         var circuit = new ResourceFailureCircuit();
         var now = DateTime.UtcNow;
         circuit.Fail("broken", now);

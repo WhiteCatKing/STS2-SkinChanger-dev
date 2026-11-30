@@ -1351,6 +1351,20 @@ internal static class CharacterAppearanceRuntime
 
         return rebuilt;
     }
+    /// <summary>
+    /// Decides whether <see cref="RefreshCompanionGroup"/> can stop after restoring the vanilla
+    /// summon body. Decoupled <c>__base__</c> ("Game default" or a provider companion variant on
+    /// the vanilla body) returns early after rebuilding the base skeleton, whereas follow-owner
+    /// mode (<c>!companionSelectionDecoupled</c>) must continue into
+    /// <see cref="ApplyRunAppearanceRefresh"/> so owner runtime callbacks and pet layout replay
+    /// (godot.log:L3224).
+    /// </summary>
+    internal static bool ShouldReturnAfterVanillaSummonReset(
+        string? selection,
+        bool companionSelectionDecoupled) =>
+        companionSelectionDecoupled &&
+        string.Equals(selection, SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Rebuilds the live summon(s) of one companion group after an in-run switch.</summary>
     internal static void RefreshCompanionGroup(string groupId)
     {
@@ -1362,16 +1376,25 @@ internal static class CharacterAppearanceRuntime
         var groups = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { groupId };
         try
         {
-            // 选「游戏默认」时必须真的回到游戏原版。规范路径 res://scenes/creature_visuals/<id>.tscn
-            // 的场景缓存里可能还留着上一套皮肤（例如 midori 的猫壳），普通重建会直接复用缓存，
-            // 于是「游戏默认」显示的仍是上一套皮肤。这里先按游戏原包把召唤物身体强制还原。
+            var selection = SkinService.Config.GetSelection(groupId);
+            // 选「游戏默认」或「跟随角色皮肤」且随从分组停在 __base__ 时，规范路径
+            // res://scenes/creature_visuals/<id>.tscn 的场景缓存里可能还留着上一套皮肤壳，
+            // 先按游戏原包把召唤物身体强制还原。仅在已解耦的「游戏默认」时提前返回；
+            // 跟随角色皮肤必须继续走 ApplyRunAppearanceRefresh，让主人运行时提供者回放随从外观
+            // 并刷新站位布局（godot.log:L3224）。
             if (string.Equals(
-                    SkinService.Config.GetSelection(groupId),
+                    selection,
                     SkinCatalog.BaseOptionId,
-                    StringComparison.OrdinalIgnoreCase) &&
-                RebuildSummonBodyForImpostor(groupId) > 0)
+                    StringComparison.OrdinalIgnoreCase))
             {
-                return;
+                var rebuiltVanilla = RebuildSummonBodyForImpostor(groupId);
+                if (rebuiltVanilla > 0 &&
+                    ShouldReturnAfterVanillaSummonReset(
+                        selection,
+                        SkinService.Config.CompanionSelectionDecoupled))
+                {
+                    return;
+                }
             }
 
             var errors = ApplyRunAppearanceRefresh(groups, "随从外观切换");
@@ -1666,6 +1689,12 @@ internal static class CharacterAppearanceRuntime
             return false;
         }
 
+        // Release a whole-character pack's companion before the replacement exists. The author's
+        // DetachMother looks the body up again and shows it; the replacement keeps the old node name,
+        // so releasing after it was attached re-showed the original Osty body under a separately
+        // chosen companion (2026-11-30: hand → follow → hand logged "Osty combat sprite attached"
+        // before "重建随从前已同步卸下原作者随从", and the original Osty stayed visible behind the hand).
+        BlueWitchCompanionCompat.ReleaseMother(creature);
         var oldVisuals = creature.Visuals;
         var desiredVisualName = oldVisuals.Name;
         var oldAnimator = SpineAnimatorField.GetValue(creature);
@@ -2173,13 +2202,27 @@ internal static class CharacterAppearanceRuntime
 
     /// <summary>
     /// True when the pet's own group already picks a provider, i.e. the pet's look no longer comes
-    /// from the owning character's skin.
+    /// from the owning character's skin. For the companion dropdown that is every manual choice,
+    /// not only a skin option: an independent companion Mod skin, a provider companion variant and
+    /// an explicit "game default" all keep the companion group at <c>__base__</c>. Missing them
+    /// replayed the owner's NCreature._Ready on the rebuilt companion, so a whole-character pack
+    /// (BlueWitchNecrobinder 2.0.4) hid the selected Osty body and drew its own companion
+    /// (2026-11-30: "已为现有场景节点重放 BlueWitchNecrobinder 的 1 个外观初始化步骤" after every
+    /// switch to the defect impostor, Poro or the game default).
     /// </summary>
     private static bool PetGroupOwnsProvider(string? petGroupId)
     {
         if (string.IsNullOrEmpty(petGroupId))
         {
             return false;
+        }
+
+        if (SkinService.CanSelectCompanionSkin(petGroupId) &&
+            (SkinService.Config.CompanionSelectionDecoupled ||
+             !string.IsNullOrEmpty(SkinService.Config.CompanionImpostorSkinId) ||
+             !string.IsNullOrEmpty(SkinService.Config.CompanionProviderVariantId)))
+        {
+            return true;
         }
 
         var selection = SkinService.Config.GetSelection(petGroupId);

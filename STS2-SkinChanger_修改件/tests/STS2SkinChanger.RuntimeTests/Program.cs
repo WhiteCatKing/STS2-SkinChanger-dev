@@ -191,6 +191,12 @@ if (args.Length == 1 && args[0] == "--test-postreview-fixes")
     return;
 }
 
+if (args.Length == 1 && args[0] == "--test-card-library-memory")
+{
+    CardLibraryMemoryTests.Run();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--test-character-select-modes")
 {
     CharacterSelectModeTests.Run();
@@ -842,6 +848,12 @@ if (args.Length == 1 && args[0] == "--test-provider-patch-capture")
     return;
 }
 
+if (args.Length == 1 && args[0] == "--test-provider-scene-tree-signals")
+{
+    ProviderSceneTreeSignalTests.Run();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--test-character-catalog")
 {
     CharacterCatalogOwnershipTests.Run();
@@ -958,6 +970,7 @@ Gate.Run("GlobalWriteLedgerTests", () => GlobalWriteLedgerTests.Run());
 Gate.Run("UiInjectionGuardTests", () => UiInjectionGuardTests.Run());
 Gate.Run("VanillaIntegritySelfCheckTests", () => VanillaIntegritySelfCheckTests.Run());
 Gate.Run("ProviderPatchCaptureTests", () => ProviderPatchCaptureTests.Run());
+Gate.Run("ProviderSceneTreeSignalTests", () => ProviderSceneTreeSignalTests.Run());
 Gate.Run("FoolWaifuIdentityTests", () => FoolWaifuIdentityTests.Run());
 Gate.Run("LateTakeoverGuardTests", () => LateTakeoverGuardTests.Run());
 Gate.Run("OrchisRoomCallbackTests", () => OrchisRoomCallbackTests.Run());
@@ -1972,6 +1985,12 @@ Gate.Run("MlmLaunchPlanSyncTests", () => MlmLaunchPlanSyncTests.Run());
 Gate.Run("DeferredDispatchTests", () => DeferredDispatchTests.Run());
 Gate.Run("TwinAssemblyBehaviorDelegationTests", () => TwinAssemblyBehaviorDelegationTests.Run());
 Gate.Run("PostReviewFixesTests", () => PostReviewFixesTests.Run());
+Gate.Run("LifecycleCharacterPresentationTests", () => LifecycleCharacterPresentationTests.Run());
+Gate.Run("CompanionManualChoiceTests", () => CompanionManualChoiceTests.Run());
+Gate.Run("InRunCompanionFollowDropdownTests", () => InRunCompanionFollowDropdownTests.Run());
+Gate.Run("CompanionImpostorFollowOwnershipTests", () => CompanionImpostorFollowOwnershipTests.Run());
+Gate.Run("BlueWitchCompanionGateTests", () => BlueWitchCompanionGateTests.Run());
+Gate.Run("CardLibraryMemoryTests", () => CardLibraryMemoryTests.Run());
 Console.WriteLine("Skin Changer runtime patch target tests passed.");
 Gate.Run("RequiredLibraryVisualGuardTests", () => RequiredLibraryVisualGuardTests.Run(args));
 Gate.Run("WorkshopTests", () => WorkshopTests.Run());

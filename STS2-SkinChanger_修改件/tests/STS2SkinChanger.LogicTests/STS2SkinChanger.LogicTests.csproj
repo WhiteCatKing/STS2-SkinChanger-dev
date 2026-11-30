@@ -75,6 +75,8 @@
              Link="DirectCharacterRuntimeTargetPolicy.cs" />
     <Compile Include="../../STS2SkinChanger/Core/BoundedLruCache.cs"
              Link="BoundedLruCache.cs" />
+    <Compile Include="../../STS2SkinChanger/Core/CardPortraitMemoryGuard.cs"
+             Link="CardPortraitMemoryGuard.cs" />
     <Compile Include="../../STS2SkinChanger/Core/AliasedDependencyCachePolicy.cs"
              Link="AliasedDependencyCachePolicy.cs" />
     <Compile Include="../../STS2SkinChanger/Core/CharacterSkinCompositionPolicy.cs"

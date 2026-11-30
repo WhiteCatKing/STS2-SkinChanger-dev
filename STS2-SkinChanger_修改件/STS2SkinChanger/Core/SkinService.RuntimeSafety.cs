@@ -35,6 +35,9 @@ internal static partial class SkinService
             RuntimeResourceBundles.Clear();
             StageRuntimeBundles.TrimForPressure();
             ClearRelicBundleResidency();
+            // 证据（2026-11-30 16G 玩家 godot.log L5295-L5539）：
+            // 内存压力清理原未裁剪卡图会话缓存，导致 317-331 MiB 卡图常驻不退让。
+            TrimCardPortraitCachesForPressure();
             RuntimeResourceCache.Clear();
             GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: false);
         }
@@ -75,6 +78,13 @@ internal static partial class SkinService
                 RuntimeResourceCache.Remove(key);
         }
         // Standalone icon/scene lookups also retain references outside bundles.
+        TrimRuntimeResourceCacheEntries();
+    }
+
+    private static void TrimRuntimeResourceCacheEntries()
+    {
+        // 证据（2026-11-30 16G 玩家 godot.log L5258-L5539）：
+        // 供独立呈现/图标资源统一执行 256 项容量封顶，避免 card-presentation:* 键只进不出。
         while (RuntimeResourceCache.Count > 256) RuntimeResourceCache.Remove(RuntimeResourceCache.Keys.First());
     }
 

@@ -122,6 +122,7 @@ internal enum ModText
     BundleApplying,
     BundleScopeConflict,
     RandomCharacterSkin,
+    CompanionFollowOwner,
     LoadOrderChoiceMessage,
     LoadOrderDecline,
     LoadOrderRiskMessage,
@@ -1745,6 +1746,8 @@ internal static partial class ModLocalization
         : text == ModText.EventTextOnlySuffix
             ? EventTextOnlySuffixTexts.GetValueOrDefault(CurrentLanguage, EventTextOnlySuffixTexts["eng"])
         : text == ModText.RandomCharacterSkin ? "⁇" + RandomCharacterSkinTexts[CurrentLanguage] :
+        text == ModText.CompanionFollowOwner
+            ? "↷" + CompanionFollowOwnerTexts.GetValueOrDefault(CurrentLanguage, CompanionFollowOwnerTexts["eng"]) :
         text == ModText.GameDefault ? "◈" + Packs[CurrentLanguage].Get(ModText.GameDefault) :
         text == ModText.OtherCategoryEvents ? EventCategoryTexts[CurrentLanguage] :
         text == ModText.NoMonsterPresets

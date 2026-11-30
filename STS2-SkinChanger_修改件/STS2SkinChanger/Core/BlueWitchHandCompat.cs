@@ -1,6 +1,10 @@
 using System.Text.Json;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using STS2SkinChanger.Catalog;
 using STS2SkinChanger.Ui;
@@ -53,6 +57,12 @@ internal static class BlueWitchHandCompat
         option.EffectiveProviderId.Equals(Provider, StringComparison.OrdinalIgnoreCase) &&
         option.Assets.ContainsKey(Media + "sprites.dat");
 
+    // SkinChanger draws this package from its PCK frames. Its own DLL is the same author code as
+    // the whole-character pack (AttachMother, MotherPositionPatch), so it must never be registered
+    // as a behavior assembly.
+    internal static bool IsHandProvider(string? providerId) =>
+        string.Equals(providerId, Provider, StringComparison.OrdinalIgnoreCase);
+
     private static AnimatedSprite2D CreateSprite(SkinOption option)
     {
         byte[] Read(string name)
@@ -103,16 +113,53 @@ internal static class BlueWitchHandCompat
         };
     }
 
-    internal static void BindBattleVisual(NCreatureVisuals visuals)
+    internal static void BindBattleVisual(Creature creature, NCreatureVisuals visuals)
     {
-        var option = SkinService.GetCompanionSelectedOption("osty", MultiplayerSkinSync.GetScopedSelection("osty"));
-        if (option == null || !IsHand(option) || visuals.HasNode(SpriteName)) return;
-        var sprite = CreateSprite(option);
-        visuals.AddChild(sprite);
-        ModLog.Info("BlueWitchNecroHand__: Osty combat sprite attached.");
-        void HideOriginal() => visuals.GetCurrentBody()?.Hide();
-        if (visuals.IsNodeReady()) HideOriginal();
-        else visuals.Ready += HideOriginal;
+        // Initial combat creation and in-place hot swaps both arrive here. Only the Osty whose
+        // owner currently picked this hand gets it; a native fallback body stays untouched.
+        if (creature.Monster is not Osty || creature.PetOwner is not { } owner ||
+            !GodotObject.IsInstanceValid(visuals) ||
+            CombatAppearanceBoundary.SkipAppearance || CombatAppearanceBoundary.IsFallback(visuals) ||
+            SelectedHand(owner) is not { } option) return;
+
+        if (visuals.GetNodeOrNull<AnimatedSprite2D>(SpriteName) is not { } sprite)
+        {
+            sprite = CreateSprite(option);
+            visuals.AddChild(sprite);
+            ModLog.Info("BlueWitchNecroHand__: Osty combat sprite attached.");
+        }
+
+        // The sprite may already exist from CreateVisuals; still make sure the body under it is
+        // hidden once this Visuals is ready.
+        if (visuals.IsNodeReady())
+        {
+            HideOriginal(visuals, sprite);
+            return;
+        }
+
+        visuals.Connect(Node.SignalName.Ready, Callable.From(() => HideOriginal(visuals, sprite)),
+            (uint)GodotObject.ConnectFlags.OneShot);
+    }
+
+    // A teammate's explicit Osty value decides for that teammate. Without one, only the local
+    // player's own manual choice may supply the hand (follow mode never derives it).
+    private static SkinOption? SelectedHand(Player owner)
+    {
+        var selection = HandSelectionSource(MultiplayerSkinSync.GetScopedSelection("osty"),
+            LocalContext.IsMe(owner), SkinService.Config.CompanionSelectionDecoupled, SkinService.Config.GetSelection("osty"));
+        if (selection == null) return null;
+        var option = SkinService.GetCompanionSelectedOption("osty", selection);
+        return option != null && IsHand(option) ? option : null;
+    }
+
+    internal static string? HandSelectionSource(string? scoped, bool localOwner, bool decoupled, string localSelection) =>
+        scoped ?? (localOwner && decoupled ? localSelection : null);
+
+    private static void HideOriginal(NCreatureVisuals visuals, AnimatedSprite2D sprite)
+    {
+        if (!GodotObject.IsInstanceValid(visuals) || !GodotObject.IsInstanceValid(sprite) ||
+            !ReferenceEquals(sprite.GetParent(), visuals)) return;
+        visuals.GetCurrentBody()?.Hide();
     }
 
     [HarmonyPatch(typeof(NCreature), nameof(NCreature.SetAnimationTrigger))]

@@ -751,7 +751,15 @@ internal partial class OstyModelPreviewPanel : Control
         var groupId = SkinService.CompanionGroupIds.FirstOrDefault() ?? string.Empty;
         var impostorSkinId = SkinService.Config.CompanionImpostorSkinId;
         var poroOptionId = PoroVariantBridge.CurrentOptionId;
-        var key = (poroOptionId.Length > 0 ? poroOptionId : impostorSkinId ?? SkinService.GetCompanionSelection(groupId)) + "|" + groupId;
+        // The owner's skin is part of the key: in follow mode, and for a whole-character pack that
+        // draws its own companion, the same companion selection looks different per owner skin.
+        var ownerGroupId = SkinService.Catalog?.CompanionOwnerGroup(groupId);
+        // Follow and a manual "game default" can both store __base__, while an owner pack's preview
+        // prefix (BlueWitchNecrobinder ShowMother) only draws its companion in follow mode.
+        var key = (poroOptionId.Length > 0 ? poroOptionId : impostorSkinId ?? SkinService.GetCompanionSelection(groupId)) +
+                  "|" + groupId +
+                  "|" + (ownerGroupId == null ? string.Empty : SkinService.GetDisplayedSelection(ownerGroupId)) +
+                  "|" + (SkinService.CompanionAutoFollow ? "follow" : "manual");
         if (key == _loadedKey && _spine != null && GodotObject.IsInstanceValid(_spine))
         {
             return;
@@ -1121,9 +1129,18 @@ internal partial class OstyModelPreviewPanel : Control
             }
 
             var size = texture.GetSize();
-            Accumulate(sprite, new Rect2(
-                sprite.Offset - (sprite.Centered ? size / 2f : Vector2.Zero),
-                size));
+            var origin = sprite.Offset - (sprite.Centered ? size / 2f : Vector2.Zero);
+            // An AtlasTexture margin is transparent padding around the drawn region. Frame packs
+            // that anchor every frame in a large margin (BlueWitchNecroHand__: 256×512) made the
+            // preview fit the padding and draw the figure tiny (2026-11-30). Measure what is drawn.
+            if (texture is AtlasTexture atlas && atlas.Region.Size.X > 1f && atlas.Region.Size.Y > 1f)
+            {
+                Accumulate(sprite, new Rect2(origin + atlas.Margin.Position, atlas.Region.Size));
+            }
+            else
+            {
+                Accumulate(sprite, new Rect2(origin, size));
+            }
         }
 
         return any ? result : default;

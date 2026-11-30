@@ -817,14 +817,24 @@ internal partial class CharacterAppearanceScreen : NSubmenu
 
         _skinDropdown.Disabled = false;
         var hasMonsterPriorityContext = SkinService.HasMonsterSkinCategory(_group.Id);
-        if (hasMonsterPriorityContext)
+        var isCompanionGroup = SkinService.CanSelectCompanionSkin(_group.Id);
+        // Place "Follow character skin" ahead of "Game default" for companion groups (matching
+        // OstySkinChoices.Populate) so players can return to owner-driven companion visuals from
+        // the in-run appearance panel (godot.log:L3224).
+        foreach (var leadingOptionId in BuildLeadingSkinDropdownOptionIds(
+                     hasMonsterPriorityContext,
+                     isCompanionGroup))
         {
-            _skinDropdown.AddItem(ModLocalization.Get(ModText.FollowCategory));
-            _skinDropdown.SetItemMetadata(0, SkinService.InheritMonsterSelectionId);
+            var leadingIndex = _skinDropdown.ItemCount;
+            var leadingLabel = leadingOptionId switch
+            {
+                SkinService.InheritMonsterSelectionId => ModLocalization.Get(ModText.FollowCategory),
+                OstySkinChoices.FollowOwnerOptionId => ModLocalization.Get(ModText.CompanionFollowOwner),
+                _ => ModLocalization.Get(ModText.GameDefault)
+            };
+            _skinDropdown.AddItem(leadingLabel);
+            _skinDropdown.SetItemMetadata(leadingIndex, leadingOptionId);
         }
-        var defaultIndex = _skinDropdown.ItemCount;
-        _skinDropdown.AddItem(ModLocalization.Get(ModText.GameDefault));
-        _skinDropdown.SetItemMetadata(defaultIndex, SkinCatalog.BaseOptionId);
         var options = SkinService.Catalog?.IsCharacterAppearanceGroup(_group.Id) == true
             ? SkinService.GetCharacterSkinOptions(_group.Id)
             : _group.Options;
@@ -842,7 +852,6 @@ internal partial class CharacterAppearanceScreen : NSubmenu
 
         // A companion list must offer the independent Osty mod's own skins. The "random" entry is
         // deliberately not offered here: it only exists on the character-select screen.
-        var isCompanionGroup = SkinService.CanSelectCompanionSkin(_group.Id);
         if (isCompanionGroup)
         {
             foreach (var impostor in OstyImpostorBridge.Options)
@@ -921,12 +930,47 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         RequestSkinSelection(optionId);
     }
 
-    /// <summary>The selection a companion dropdown should show: random &gt; independent mod &gt; group.</summary>
-    private static string ResolveCompanionDisplaySelection(string groupId)
+    /// <summary>
+    /// Returns the leading non-pack option IDs for the in-run skin dropdown in display order.
+    /// Companion groups place "Follow character skin" ahead of "Game default" to match
+    /// <see cref="OstySkinChoices.Populate"/> so players can return to owner-driven visuals in
+    /// combat (godot.log:L3224).
+    /// </summary>
+    internal static IReadOnlyList<string> BuildLeadingSkinDropdownOptionIds(
+        bool hasMonsterPriorityContext,
+        bool isCompanionGroup)
+    {
+        var optionIds = new List<string>(3);
+        if (hasMonsterPriorityContext)
+        {
+            optionIds.Add(SkinService.InheritMonsterSelectionId);
+        }
+
+        if (isCompanionGroup)
+        {
+            optionIds.Add(OstySkinChoices.FollowOwnerOptionId);
+        }
+
+        optionIds.Add(SkinCatalog.BaseOptionId);
+        return optionIds;
+    }
+
+    /// <summary>
+    /// The selection a companion dropdown should show: random &gt; follow owner &gt; provider
+    /// variant &gt; independent mod &gt; group. Aligns with <see cref="OstySkinChoices.Current"/>
+    /// so an un-decoupled companion whose group selection is <c>__base__</c> displays "Follow
+    /// character skin" instead of "Game default" in combat (godot.log:L3224).
+    /// </summary>
+    internal static string ResolveCompanionDisplaySelection(string groupId)
     {
         if (SkinService.GetCompanionRandomEnabled(groupId))
         {
             return RandomCharacterSkinPolicy.OptionId;
+        }
+
+        if (!SkinService.Config.CompanionSelectionDecoupled)
+        {
+            return OstySkinChoices.FollowOwnerOptionId;
         }
 
         if (PoroVariantBridge.CurrentOptionId is { Length: > 0 } poro)
@@ -973,9 +1017,22 @@ internal partial class CharacterAppearanceScreen : NSubmenu
             return;
         }
 
-        SkinService.ClearCompanionRandom();
-        var impostorSelection = OstyImpostorBridge.IsImpostorOption(optionId);
-        if (!SkinService.ApplyCompanionSelection(_group.Id, optionId))
+        var isFollowOwner = OstySkinChoices.IsFollowOwner(optionId);
+        var impostorSelection = !isFollowOwner && OstyImpostorBridge.IsImpostorOption(optionId);
+        bool applied;
+        if (isFollowOwner)
+        {
+            // Allow returning to follow-owner directly in combat without leaving the run so
+            // owner runtime providers can reclaim the companion visuals (godot.log:L3224).
+            applied = SkinService.RestoreCompanionFollow(_group.Id);
+        }
+        else
+        {
+            SkinService.ClearCompanionRandom();
+            applied = SkinService.ApplyCompanionSelection(_group.Id, optionId);
+        }
+
+        if (!applied)
         {
             PopulateSkinDropdown();
             SetStatus(
@@ -998,18 +1055,12 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         }
         else
         {
-            CharacterAppearanceRuntime.RefreshCompanionGroup(_group.Id);
-            // 选的是「游戏默认」或别的普通皮肤时，奥斯提的规范场景缓存里可能还留着上一套皮肤
-            // （甚至猫），光换选择不会重建召唤物的身体。这里先把身体按游戏原包重建一次，
-            // 再让独立 Mod 决定要不要接管。
-            if (!string.IsNullOrEmpty(SkinService.Config.CompanionImpostorSkinId))
-            {
-                CharacterAppearanceRuntime.RebuildSummonBodyForImpostor(_group.Id);
-            }
-
-            // Give the summon's body back from the independent mod (it re-registers as vanilla and
-            // then leaves our freshly rebuilt pack visual alone).
+            // Have any independent summon mod yield/unregister its live creature session FIRST
+            // (CompanionImpostorSkinId is already null), then rebuild/replay the companion group
+            // so RefreshLiveSummons cannot disturb freshly replayed owner or pack visuals
+            // afterwards (godot.log:L3224).
             SkinService.ReapplyCompanionImpostorSkin();
+            CharacterAppearanceRuntime.RefreshCompanionGroup(_group.Id);
         }
 
         PopulateSkinDropdown();
@@ -1018,6 +1069,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         AppearanceDiagnostics.Log(
             "随从换肤",
             $"分组={_group.Id} 选择={optionId} 配置={SkinService.Config.GetSelection(_group.Id)} " +
+            $"跟随={SkinService.CompanionAutoFollow} " +
             $"独立Mod皮肤={SkinService.Config.CompanionImpostorSkinId ?? "<无>"} " +
             $"随机={SkinService.GetCompanionRandomEnabled(_group.Id)}",
             50);
@@ -1025,10 +1077,20 @@ internal partial class CharacterAppearanceScreen : NSubmenu
 
     private void ResetSkin()
     {
-        if (_group != null)
+        if (_group == null || !_canEditSkin)
         {
-            RequestSkinSelection(SkinCatalog.BaseOptionId);
+            return;
         }
+
+        if (SkinService.CanSelectCompanionSkin(_group.Id))
+        {
+            // Resetting a companion skin returns to "Follow character skin" rather than pinning
+            // the companion to decoupled "Game default" (godot.log:L3224).
+            ApplyCompanionSkinSelection(OstySkinChoices.FollowOwnerOptionId);
+            return;
+        }
+
+        RequestSkinSelection(SkinCatalog.BaseOptionId);
     }
 
     private void RequestSkinSelection(string optionId)

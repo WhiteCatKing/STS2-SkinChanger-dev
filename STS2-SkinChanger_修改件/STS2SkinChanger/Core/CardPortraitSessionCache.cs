@@ -152,6 +152,51 @@ internal sealed class CardPortraitSessionCache(long budget = RuntimeLoadSafety.R
         DrainRetiredTextures();
     }
 
+    // Drop strong cache references in LRU order down to target bytes/entries without force-disposing
+    // textures still held by active card nodes; retired wrappers still dispose on the game thread.
+    // Evidence (2026-11-30 16 GiB player godot.log L5295-L5539): PrivateCardPortraits stayed at
+    // 317-331 MiB with reuse_evictions=0 across low-memory fallback and three library_close events.
+    internal int TrimToBudget(long maxBytes, int maxEntries = MaxPaths)
+    {
+        maxBytes = Math.Max(0L, maxBytes);
+        maxEntries = Math.Max(0, maxEntries);
+        var removed = 0;
+        while (_lruOrder.First is { } oldestNode &&
+               (_entries.Count > maxEntries || _estimatedBytes > maxBytes))
+        {
+            var oldestPath = oldestNode.Value;
+            if (_entries.TryGetValue(oldestPath, out var oldestEntry))
+            {
+                Evictions++;
+                removed++;
+                RemoveEntry(oldestPath, oldestEntry);
+            }
+            else
+            {
+                _lruOrder.RemoveFirst();
+            }
+        }
+
+        if (removed > 0)
+            DrainRetiredTextures();
+        return removed;
+    }
+
+    internal int TrimForMemoryPressure(long lowWaterBytes)
+    {
+        if (_entries.Count == 0) return 0;
+        var targetBytes = _entries.Count <= 1
+            ? 0L
+            : Math.Min(Math.Max(0L, lowWaterBytes), _estimatedBytes / 2);
+        var targetEntries = _entries.Count <= 1 ? 0 : Math.Max(1, _entries.Count / 2);
+        var removed = TrimToBudget(targetBytes, targetEntries);
+        if (removed == 0 && _entries.Count > 0)
+            removed = TrimToBudget(0, 0);
+        return removed;
+    }
+
+    internal void ClearFailedPaths() => _failedPaths.Clear();
+
     internal void Invalidate(string prefix)
     {
         var comparison = _entries.Comparer == StringComparer.Ordinal

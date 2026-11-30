@@ -22,8 +22,10 @@ internal static class RuntimeVisualOwnerAudit
             RootPath: root,
             HasDll: hasDll);
         var replaces = SkinCatalog.ReplacesCharacterVisualsAtRuntime(descriptor);
+        var presents = SkinCatalog.PresentsCharacterAtRuntime(descriptor);
         Console.WriteLine(
             $"{providerId}: has-dll={hasDll}, " +
-            $"replaces-character-visuals-at-runtime={replaces}");
+            $"replaces-character-visuals-at-runtime={replaces}, " +
+            $"presents-character-at-runtime={presents}");
     }
 }

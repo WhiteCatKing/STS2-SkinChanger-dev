@@ -5,7 +5,13 @@ using System.Text.RegularExpressions;
 
 namespace STS2SkinChanger.Core;
 
-internal sealed class AppearanceResourceUnavailableException(string message) : InvalidOperationException(message);
+internal readonly record struct SystemMemoryHeadroom(long AvailablePhysicalBytes, long AvailableCommitBytes);
+
+internal sealed class AppearanceResourceUnavailableException(string message, bool isMemoryPressure = false)
+    : InvalidOperationException(message)
+{
+    internal bool IsMemoryPressure { get; } = isMemoryPressure;
+}
 
 // Pure preflight checks: reject before asking a native decoder to allocate memory.
 internal static partial class RuntimeLoadSafety
@@ -106,43 +112,70 @@ internal static partial class RuntimeLoadSafety
         public void Dispose() => _smallBestiaryPreview = _previous;
     }
 
+    internal static bool IsMemoryPressureException(AppearanceResourceUnavailableException exception) =>
+        exception.IsMemoryPressure ||
+        exception.Message.Contains("内存余量不足", StringComparison.Ordinal);
+
     internal static void RequirePreparationHeadroom() =>
         RequireMemory(OverlayPreparationBytes, preparingOverlay: true);
 
     internal static void RequireHeadroom(long estimated) => RequireMemory(estimated, preparingOverlay: false);
 
-    internal static bool CanRetainStageBundles(long extraBytes)
+    internal static bool TryReadSystemMemoryHeadroom(out SystemMemoryHeadroom headroom)
     {
-        if (!OperatingSystem.IsWindows()) return true;
+        if (!OperatingSystem.IsWindows())
+        {
+            headroom = default;
+            return false;
+        }
+
         var status = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
-        return !GlobalMemoryStatusEx(ref status) ||
-            HasHeadroom((long)Math.Min(status.AvailablePhysical, status.AvailablePageFile),
-                Math.Max(512L * 1024 * 1024, extraBytes));
+        if (!GlobalMemoryStatusEx(ref status))
+        {
+            headroom = default;
+            return false;
+        }
+
+        headroom = new SystemMemoryHeadroom(
+            (long)Math.Min(status.AvailablePhysical, (ulong)long.MaxValue),
+            (long)Math.Min(status.AvailablePageFile, (ulong)long.MaxValue));
+        return true;
     }
+
+    internal static bool CanRetainStageBundles(long extraBytes) =>
+        !TryReadSystemMemoryHeadroom(out var headroom) ||
+        HasHeadroom(Math.Min(headroom.AvailablePhysicalBytes, headroom.AvailableCommitBytes),
+            Math.Max(512L * 1024 * 1024, extraBytes));
 
     private static void RequireMemory(long estimated, bool preparingOverlay)
     {
-        if (!OperatingSystem.IsWindows()) return;
-        var status = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
-        if (!GlobalMemoryStatusEx(ref status)) return;
-        var physical = (long)status.AvailablePhysical;
-        var commit = (long)status.AvailablePageFile;
-        // Overlay staging allocates managed buffers. Require their commit budget plus a physical
-        // floor, then check the actual native decode estimate against both limits separately.
-        const long previewReserve = 128L * 1024 * 1024;
-        var reserve = _smallBestiaryPreview && estimated <= OverlayPreparationBytes ? previewReserve : MinimumHeadroom;
-        var allowed = preparingOverlay
-            ? physical >= MinimumHeadroom && commit >= reserve + estimated
-            : Math.Min(physical, commit) >= reserve + estimated;
-        if (!allowed)
+        if (!TryReadSystemMemoryHeadroom(out var headroom)) return;
+        var physical = headroom.AvailablePhysicalBytes;
+        var commit = headroom.AvailableCommitBytes;
+        if (!AllowsLoad(physical, commit, estimated, preparingOverlay))
         {
             const long mib = 1024 * 1024;
             var stage = preparingOverlay ? "组装外观资源包" : "加载外观资源";
             throw new AppearanceResourceUnavailableException(
                 $"内存余量不足，已停止{stage}并保留现有模型。可用物理内存 {physical / mib} MiB，" +
                 $"可用提交量 {commit / mib} MiB，本阶段需约 {(long)Math.Ceiling(estimated / (double)mib)} MiB，" +
-                $"保护预留 {reserve / mib} MiB。");
+                $"保护预留 {ReserveFor(estimated) / mib} MiB。",
+                isMemoryPressure: true);
         }
+    }
+
+    // Only a small (<= 64 MiB) request inside the Bestiary preview scope uses the lower reserve.
+    private static long ReserveFor(long estimated) =>
+        _smallBestiaryPreview && estimated <= OverlayPreparationBytes ? 128L * 1024 * 1024 : MinimumHeadroom;
+
+    // Overlay staging allocates managed buffers. Require their commit budget plus a physical
+    // floor, then check the actual native decode estimate against both limits separately.
+    internal static bool AllowsLoad(long physical, long commit, long estimated, bool preparingOverlay)
+    {
+        var reserve = ReserveFor(estimated);
+        return preparingOverlay
+            ? physical >= MinimumHeadroom && commit >= reserve + estimated
+            : Math.Min(physical, commit) >= reserve + estimated;
     }
 
     [StructLayout(LayoutKind.Sequential)]

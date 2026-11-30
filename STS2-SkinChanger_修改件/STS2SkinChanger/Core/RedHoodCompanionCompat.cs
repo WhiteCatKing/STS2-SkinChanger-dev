@@ -57,12 +57,16 @@ internal static class RedHoodCompanionCompat
         return false;
     }
 
-    // The author keeps its SceneTree.NodeAdded subscription after its Harmony hooks are removed.
-    // A rebuilt local camp character can still reach the deferred decorator after switching away.
-    private static bool AllowRestSiteActor(Node __0) =>
-        __0 is not NRestSiteCharacter { Player: { } player } ||
-        !LocalContext.IsMe(player) ||
-        SkinService.GetSelectedRuntimeProvider("necrobinder") == Provider;
+    // A shared executor can stay active in another scope. The local camp actor still follows
+    // the local Necrobinder selection, including a selection that delegates to this assembly.
+    private static bool AllowRestSiteActor(Node __0, MethodBase __originalMethod)
+    {
+        if (__0 is not NRestSiteCharacter { Player: { } player } || !LocalContext.IsMe(player))
+            return true;
+
+        return SkinService.GetSelectedRuntimeProvider("necrobinder") is { } providerId &&
+            ManagedSkinModLoader.IsProviderAssemblyFor(providerId, __originalMethod.DeclaringType!.Assembly);
+    }
 
     private static bool AllowCombatActor(NCreature __0) => !UsesIndependentOsty(__0.Entity);
 }

@@ -50,6 +50,11 @@ internal static partial class SkinService
     private static readonly CardPortraitSessionCache SessionCardPortraits = new();
     private const long PrivateCardBudget = 1024L * 1024 * 1024;
     private static readonly CardPortraitSessionCache PrivateCardPortraits = new(PrivateCardBudget, ownsPrivatePages: true);
+    private const long PressurePrivateCardTargetBytes = 64L * 1024 * 1024;
+    private const long PressureSessionCardTargetBytes = 32L * 1024 * 1024;
+    private const string CardPresentationCachePrefix = "card-presentation:";
+    private static CardPortraitMemoryGuard CardMemoryGuard =
+        new(static () => System.Environment.TickCount64);
 
     private static readonly CardSourceCheckCache CardSourceChecks =
         new(ProbeCardSource, static () => System.Environment.TickCount64);
@@ -57,6 +62,8 @@ internal static partial class SkinService
     private sealed record CardPortraitLookup(WeakReference<Texture2D> Texture, CardPrivateIdentity? Identity,
         bool SelectionScoped);
     private static readonly CardPortraitPerformance CardPortraitMetrics = new();
+    private static int _visitCardOverlayWrites;
+    private static int _visitCardOverlayMounts;
     private static readonly Dictionary<string, string> ExternalCardProviderIdentityPaths =
         new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, Texture2D> BaselineRelicAtlasCache =
@@ -3434,7 +3441,7 @@ internal static partial class SkinService
             lookup.OptionsById.TryGetValue(selection, out var optionLookup);
             var option = optionLookup?.Option;
             var cacheKey =
-                $"card-presentation:{lookup.GroupId}:{typeof(T).FullName}:{selection}:{resourcePath}";
+                $"{CardPresentationCachePrefix}{lookup.GroupId}:{typeof(T).FullName}:{selection}:{resourcePath}";
             if (RuntimeResourceCache.TryGetValue(cacheKey, out var cached) &&
                 cached is T typedCached &&
                 GodotObject.IsInstanceValid(typedCached))
@@ -3442,31 +3449,53 @@ internal static partial class SkinService
                 return typedCached;
             }
 
+            // 证据（2026-11-30 16G 玩家 godot.log L5258-L5539）：
+            // LoadCardPresentationResource<T> 原先无内存余量守卫且不裁剪 RuntimeResourceCache，
+            // 内存保护触发后仍持续加载卡框/文字底图/材质资源。未命中缓存时先走冷却与余量检查。
+            if (CardMemoryGuard.IsInCooldown())
+            {
+                return null;
+            }
+
+            try
+            {
+                RuntimeLoadSafety.RequireHeadroom(0);
+            }
+            catch (AppearanceResourceUnavailableException exception) when (IsCardMemoryPressure(exception))
+            {
+                HandleCardMemoryPressure(exception, $"{lookup.GroupId}/{selection}/{resourcePath}");
+                return null;
+            }
+
             // Preserve an explicitly supplied provider texture. Only translate the stock
             // fallback, using the game PCK rather than the application's build reference.
             var resource = option?.ProviderRootPath != null
                 ? LoadIsolatedPresentation(resourcePath, useSelectedProvider: true)
                 : null;
-            if (resource == null)
+            if (resource == null && !CardMemoryGuard.IsInCooldown())
             {
                 var baselinePath = Catalog is { } catalog
                     ? catalog.ResolveCardPresentationBaselinePath(resourcePath)
                     : resourcePath;
                 if (baselinePath != null)
                 {
-                    resource = LoadIsolatedPresentation(baselinePath, useSelectedProvider: false) ??
-                        ResourceLoader.Load<T>(baselinePath, null, ResourceLoader.CacheMode.Reuse);
+                    resource = LoadIsolatedPresentation(baselinePath, useSelectedProvider: false);
+                    if (resource == null && !CardMemoryGuard.IsInCooldown())
+                    {
+                        resource = ResourceLoader.Load<T>(baselinePath, null, ResourceLoader.CacheMode.Reuse);
+                    }
                 }
             }
             if (resource != null)
             {
                 RuntimeResourceCache[cacheKey] = resource;
+                TrimRuntimeResourceCacheEntries();
             }
             return resource;
 
             T? LoadIsolatedPresentation(string path, bool useSelectedProvider)
             {
-                if (lookup.Group == null) return null;
+                if (lookup.Group == null || CardMemoryGuard.IsInCooldown()) return null;
                 try
                 {
                     var requestedPaths = useSelectedProvider && option != null
@@ -3481,6 +3510,11 @@ internal static partial class SkinService
                             ? ResourceLoader.CacheMode.Ignore
                             : ResourceLoader.CacheMode.IgnoreDeep)
                         : null;
+                }
+                catch (AppearanceResourceUnavailableException exception) when (IsCardMemoryPressure(exception))
+                {
+                    HandleCardMemoryPressure(exception, $"{lookup.GroupId}/{selection}/{path}");
+                    return null;
                 }
                 catch
                 {
@@ -3657,25 +3691,41 @@ internal static partial class SkinService
                 .Cast<CardPortraitRequest>()
                 .DistinctBy(request => request.CacheKey, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            foreach (var batch in requests.GroupBy(
-                         request => request.OverlayKey,
-                         StringComparer.OrdinalIgnoreCase))
+            // 证据（2026-11-30 16G 玩家 godot.log L5295-L5482）：
+            // 触发内存保护后，图鉴滚页仍持续进入 PreloadCardPortraits 批量隔离循环并连续 18 次写盘挂包。
+            // 冷却期内直接跳过批量隔离准备；首次遇内存不足也立即跳出，避免同帧继续给后续分组写包。
+            if (!CardMemoryGuard.IsInCooldown())
             {
-                var sample = batch.First();
-                try
+                foreach (var batch in requests.GroupBy(
+                             request => request.OverlayKey,
+                             StringComparer.OrdinalIgnoreCase))
                 {
-                    // Buffer-decoded portraits don't need a mounted root. A native slice that
-                    // depends on one still includes its page through its own dependency graph.
-                    var nativePaths = batch.Where(request => Catalog?.FindCardImageFile(request.GroupId,
-                            request.Selection, request.ResourcePath, request.UseSelectedProvider) == null)
-                        .Select(request => request.ResourcePath).ToArray();
-                    if (nativePaths.Length != 0)
-                        EnsureIsolatedCardOverlay(sample.GroupId, sample.Selection, sample.UseSelectedProvider, nativePaths);
-                }
-                catch
-                {
-                    // Individual portrait loads keep their existing fallback behavior and error
-                    // handling; preloading is only a latency optimization.
+                    if (CardMemoryGuard.IsInCooldown())
+                    {
+                        break;
+                    }
+
+                    var sample = batch.First();
+                    try
+                    {
+                        // Buffer-decoded portraits don't need a mounted root. A native slice that
+                        // depends on one still includes its page through its own dependency graph.
+                        var nativePaths = batch.Where(request => Catalog?.FindCardImageFile(request.GroupId,
+                                request.Selection, request.ResourcePath, request.UseSelectedProvider) == null)
+                            .Select(request => request.ResourcePath).ToArray();
+                        if (nativePaths.Length != 0)
+                            EnsureIsolatedCardOverlay(sample.GroupId, sample.Selection, sample.UseSelectedProvider, nativePaths);
+                    }
+                    catch (AppearanceResourceUnavailableException exception) when (IsCardMemoryPressure(exception))
+                    {
+                        HandleCardMemoryPressure(exception, $"{sample.GroupId}/{sample.Selection}");
+                        break;
+                    }
+                    catch
+                    {
+                        // Individual portrait loads keep their existing fallback behavior and error
+                        // handling; preloading is only a latency optimization.
+                    }
                 }
             }
 
@@ -3866,6 +3916,15 @@ internal static partial class SkinService
             }
             return portrait;
         }
+        catch (AppearanceResourceUnavailableException exception) when (IsCardMemoryPressure(exception))
+        {
+            // 证据（2026-11-30 16G 玩家 godot.log L5295-L5520）：
+            // 内存余量不足触发后原逻辑逐卡写入 FailedCardPortraitRequests 并刷出 134 条重复告警，
+            // 且不裁剪已驻留的 317-331 MiB 卡图缓存。改为进入短冷却、主动裁剪缓存，不永久负缓存单卡。
+            HandleCardMemoryPressure(exception, $"{request.GroupId}/{request.Selection}/{request.ResourcePath}");
+            CardPortraitMetrics.Fallback();
+            return null;
+        }
         catch (Exception exception)
         {
             if (FailedCardPortraitRequests.Add(request.CacheKey))
@@ -3889,7 +3948,128 @@ internal static partial class SkinService
         lock (Sync)
         {
             CardSourceChecks.Clear();
+            CardMemoryGuard.Reset();
             CardPortraitMetrics.ResetWindow();
+            _visitCardOverlayWrites = 0;
+            _visitCardOverlayMounts = 0;
+        }
+    }
+
+    internal static void EndCardLibraryVisit()
+    {
+        lock (Sync)
+        {
+            // 证据（2026-11-30 16G 玩家 godot.log L5448 / L5458 / L5539）：
+            // 三次 library_close 均为 reuse_evictions=0，reuse_bytes 维持 317-331 MiB 不释放，
+            // 且图鉴低内存期留下的 FailedCardPortraitRequests 会锁死后续开图鉴或实战卡图。
+            // 关闭图鉴时仅放弃缓存强引用（不强行 Dispose 活节点持有的纹理），并清掉失败负缓存与冷却。
+            CardPortraitCache.Clear();
+            ExternalCardProviderIdentityPaths.Clear();
+            FailedCardPortraitRequests.Clear();
+            PrivateCardPortraits.TrimToBudget(0, 0);
+            PrivateCardPortraits.ClearFailedPaths();
+            SessionCardPortraits.TrimToBudget(0, 0);
+            SessionCardPortraits.ClearFailedPaths();
+            RemoveCardPresentationCacheEntries();
+            CardSourceChecks.Clear();
+            CardMemoryGuard.Reset();
+        }
+    }
+
+    private static bool IsCardMemoryPressure(Exception exception) =>
+        exception is AppearanceResourceUnavailableException unavailable &&
+        RuntimeLoadSafety.IsMemoryPressureException(unavailable);
+
+    private static void TrimCardPortraitCachesForPressure()
+    {
+        // 证据（2026-11-30 16G 玩家 godot.log L5295-L5539）：
+        // 触发内存保护时两级卡图缓存仍保留 317-331 MiB 且 reuse_evictions=0；
+        // 按 LRU 收紧到低水位并至少减半，优先退让已滚出视野的旧页纹理。
+        CardPortraitCache.Clear();
+        ExternalCardProviderIdentityPaths.Clear();
+        PrivateCardPortraits.TrimForMemoryPressure(PressurePrivateCardTargetBytes);
+        SessionCardPortraits.TrimForMemoryPressure(PressureSessionCardTargetBytes);
+        RemoveCardPresentationCacheEntries();
+    }
+
+    private static void HandleCardMemoryPressure(Exception exception, string context)
+    {
+        // 证据（2026-11-30 16G 玩家 godot.log L5295-L5520）：
+        // 无全局冷却窗口导致 38 秒内刷出 134 条重复内存告警并持续 18 次隔离写包。
+        // 仅在刚进入冷却窗口时执行一次缓存裁剪、后台压力清理请求与汇总告警。
+        if (!CardMemoryGuard.TryEnterCooldown())
+        {
+            return;
+        }
+
+        var beforePrivate = PrivateCardPortraits.EstimatedBytes;
+        var beforeSession = SessionCardPortraits.EstimatedBytes;
+        TrimCardPortraitCachesForPressure();
+        RequestRuntimePressureCleanup();
+        const double mib = 1024d * 1024d;
+        ModLog.Warn(
+            $"卡图内存保护已触发，{CardPortraitMemoryGuard.DefaultCooldownMs / 1000} 秒内暂停新卡图隔离与解码并回退原版" +
+            $"（上下文={context}；私有卡图 {beforePrivate / mib:F1}->{PrivateCardPortraits.EstimatedBytes / mib:F1} MiB，" +
+            $"会话卡图 {beforeSession / mib:F1}->{SessionCardPortraits.EstimatedBytes / mib:F1} MiB，" +
+            $"隔离写包={_visitCardOverlayWrites}，隔离挂载={_visitCardOverlayMounts}）；" +
+            $"原因={exception.GetBaseException().Message}");
+    }
+
+    private static void EnsureCardOverlayPreparationAllowed(string context)
+    {
+        if (CardMemoryGuard.IsInCooldown())
+        {
+            throw new AppearanceResourceUnavailableException(
+                "内存余量不足，卡图内存保护冷却期内已跳过隔离资源包组装并回退原版。",
+                isMemoryPressure: true);
+        }
+
+        try
+        {
+            // 证据（2026-11-30 16G 玩家 godot.log L5295-L5519）：
+            // L5295 提交余量跌至 510 MiB 触发保护后，EnsureIsolatedCardOverlay 未检准备余量，
+            // 连续 18 次写盘新 *_card_*.pck 并永久 LoadResourcePack（L5305-L5482），将余量压至 417 MiB。
+            RuntimeLoadSafety.RequirePreparationHeadroom();
+        }
+        catch (AppearanceResourceUnavailableException exception) when (IsCardMemoryPressure(exception))
+        {
+            HandleCardMemoryPressure(exception, context);
+            throw;
+        }
+    }
+
+    private static void RemoveCardPresentationCacheEntries(string? groupId = null)
+    {
+        // 证据（2026-11-30 16G 玩家 godot.log L5258-L5539）：
+        // card-presentation:{groupId}:* 键与 "groupId\n" 前缀不匹配，原 ClearRuntimeResourceCache 删不掉它们。
+        var prefix = string.IsNullOrEmpty(groupId)
+            ? CardPresentationCachePrefix
+            : $"{CardPresentationCachePrefix}{groupId}:";
+        foreach (var key in RuntimeResourceCache.Keys
+                     .Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                     .ToArray())
+        {
+            RuntimeResourceCache.Remove(key);
+        }
+    }
+
+    internal readonly record struct CardLibraryMemorySnapshot(
+        long PrivateCacheBytes,
+        long SessionCacheBytes,
+        int OverlayWrites,
+        int OverlayMounts,
+        bool CooldownActive);
+
+    internal static CardLibraryMemorySnapshot GetCardLibraryMemorySnapshot()
+    {
+        lock (Sync)
+        {
+            return new CardLibraryMemorySnapshot(
+                PrivateCardPortraits.EstimatedBytes,
+                SessionCardPortraits.EstimatedBytes,
+                _visitCardOverlayWrites,
+                _visitCardOverlayMounts,
+                CardMemoryGuard.IsInCooldown());
         }
     }
 
@@ -4228,6 +4408,18 @@ internal static partial class SkinService
             selectionScoped = useSelectedProvider && identity == null;
             var rasterCache = identity == null ? SessionCardPortraits : PrivateCardPortraits;
             var rasterKey = identity?.Key ?? (selectionScoped ? $"unverified\n{groupId}\n{rawKey}" : rawKey);
+            if (rasterCache.TryGet(rasterKey, wrapAtlas, out var cachedRaster))
+            {
+                return cachedRaster;
+            }
+            if (CardMemoryGuard.IsInCooldown())
+            {
+                // 证据（2026-11-30 16G 玩家 godot.log L5295-L5520）：
+                // 冷却期内只放行已缓存卡图，未命中新卡跳过读盘与图片解码直接回退原版。
+                throw new AppearanceResourceUnavailableException(
+                    "内存余量不足，卡图内存保护冷却期内已跳过散图解码并回退原版。",
+                    isMemoryPressure: true);
+            }
             return rasterCache.GetOrLoad(rasterKey, wrapAtlas, () =>
             {
                 using var image = LoadRasterImageFromBuffer(file.Read(), resourcePath, rawKey);
@@ -4257,6 +4449,18 @@ internal static partial class SkinService
         }
         var nativeKey = identity?.Key ?? (selectionScoped ? $"unverified\n{groupId}\n{isolatedPath}" : isolatedPath);
         var nativeCache = privateChain ? PrivateCardPortraits : SessionCardPortraits;
+        if (nativeCache.TryGet(nativeKey, wrapAtlas, out var cachedNative))
+        {
+            return cachedNative;
+        }
+        if (CardMemoryGuard.IsInCooldown())
+        {
+            // 证据（2026-11-30 16G 玩家 godot.log L5295-L5520）：
+            // 冷却期内未命中缓存的新卡不再进入原生解码，直接回退原版。
+            throw new AppearanceResourceUnavailableException(
+                "内存余量不足，卡图内存保护冷却期内已跳过卡图加载并回退原版。",
+                isMemoryPressure: true);
+        }
         var shallowLoad = privateChain || (!selectionScoped && overlay.CanReuseExternalDependencies);
         return nativeCache.GetOrLoad(nativeKey, wrapAtlas, () =>
         {
@@ -4343,21 +4547,32 @@ internal static partial class SkinService
         var cacheKey = useSelectedProvider
             ? $"{groupId}\n{selection}\n{sourceName}"
             : $"{SkinCatalog.BaseOptionId}\n{sourceName}";
-        if (!IsolatedCardOverlayCache.TryGetValue(cacheKey, out var state))
-        {
-            state = new IsolatedCardOverlayState();
-            IsolatedCardOverlayCache.Add(cacheKey, state);
-        }
-
+        var hasState = IsolatedCardOverlayCache.TryGetValue(cacheKey, out var state);
         var missingPaths = resourcePaths
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(path => !state.ResourcePaths.ContainsKey(path) &&
-                           !state.UnavailablePaths.Contains(path))
+            .Where(path => !hasState ||
+                           (!state!.ResourcePaths.ContainsKey(path) &&
+                            !state.UnavailablePaths.Contains(path)))
             .ToArray();
         if (missingPaths.Length == 0)
         {
+            if (state == null)
+            {
+                state = new IsolatedCardOverlayState();
+                IsolatedCardOverlayCache.Add(cacheKey, state);
+            }
             return state;
+        }
+
+        // 仅当真正需要构建、写盘并挂载新的增量卡图隔离包时，在分配托管字节之前先过内存余量与冷却守卫
+        // （证据：2026-11-30 16G 玩家 godot.log L5295 后连续 18 次白做隔离写包与 LoadResourcePack）。
+        EnsureCardOverlayPreparationAllowed($"{groupId}/{selection}/{sourceName}");
+
+        if (state == null)
+        {
+            state = new IsolatedCardOverlayState();
+            IsolatedCardOverlayCache.Add(cacheKey, state);
         }
 
         RuntimeResourceOverlay overlay;
@@ -4388,10 +4603,12 @@ internal static partial class SkinService
                 SkinChangerPaths.CacheDirectory,
                 $"sts2_skin_overlay_{_sessionId}_{generation:D3}_card_{sourceName}.pck");
             SkinChangerPaths.WriteCache(overlayPath, () => PckArchive.Write(overlayPath, newFiles));
+            _visitCardOverlayWrites++;
             if (!SkinChangerPaths.LoadResourcePack(GlobalWriteSite.A01, overlayPath, replaceFiles: true))
             {
                 throw new InvalidOperationException("Godot 拒绝加载批量独立卡牌资源包。");
             }
+            _visitCardOverlayMounts++;
             if (overlay.CardFiles != null)
                 foreach (var path in newFiles.Keys)
                     if (overlay.CardFiles.TryGetValue(path, out var file)) state.PrivateGraph.Add(path, file);
@@ -8873,6 +9090,8 @@ internal static partial class SkinService
         {
             RuntimeResourceCache.Remove(key);
         }
+        // 同步清理 "card-presentation:{groupId}:*" 键，修复原 "groupId\n" 前缀匹配不到卡牌呈现缓存的问题。
+        RemoveCardPresentationCacheEntries(groupId);
         foreach (var key in PreparedRuntimeOverlays.Keys
                      .Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                      .ToArray())
@@ -8951,13 +9170,18 @@ internal static partial class SkinService
             FailedCardPortraitRequests.Clear();
             SessionCardPortraits.Clear();
             PrivateCardPortraits.Clear();
+            RemoveCardPresentationCacheEntries();
             CardSourceChecks.Clear();
+            CardMemoryGuard.Reset();
+            _visitCardOverlayWrites = 0;
+            _visitCardOverlayMounts = 0;
         }
     }
 
     private static void ClearCardPortraitCache(string groupId)
     {
         CardSourceChecks.Clear();
+        CardMemoryGuard.Reset();
         // Character priorities can change a portrait cached under its canonical Ancient
         // category. Clear dependent keys as well, without throwing away GPU resources for
         // unrelated providers or changing their ownership.
@@ -8974,7 +9198,11 @@ internal static partial class SkinService
             ExternalCardProviderIdentityPaths.Remove(key);
         }
 
-        foreach (var group in affectedGroups) SessionCardPortraits.Invalidate($"unverified\n{group}\n");
+        foreach (var group in affectedGroups)
+        {
+            SessionCardPortraits.Invalidate($"unverified\n{group}\n");
+            RemoveCardPresentationCacheEntries(group);
+        }
         FailedCardPortraitRequests.RemoveWhere(Affected);
     }
 
@@ -10046,6 +10274,45 @@ internal static partial class SkinService
         ApplyCompanionGroupSelection(groupId, SkinCatalog.BaseOptionId);
         ModLog.Info($"[奥斯提] 已在它自己的界面切到 {skinId}，本 Mod 下拉同步为{(isVanilla ? "游戏默认" : "对应独立选项")}。");
         CompanionSelectionChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// 随从回到“跟随角色皮肤”：清掉所有手动指定（普通皮肤、独立随从 Mod、提供者随从变体、随机），
+    /// 回到从未手动选过随从时的默认状态，并按主人当前皮肤推导随从外观。
+    /// 之前一旦手动选过随从就再也回不到跟随：自带随从的整包皮肤（如魔女的“母亲”）读
+    /// <see cref="CompanionAutoFollow"/> 判断随从是否归它画，于是在选人界面永远不显示
+    /// （2026-11-30 skin_changer.json：osty=__base__ 且 CompanionSelectionDecoupled=true）。
+    /// </summary>
+    internal static bool RestoreCompanionFollow(string groupId)
+    {
+        string resolved;
+        lock (Sync)
+        {
+            if (Catalog == null)
+            {
+                LastError = "皮肤目录尚未初始化。";
+                return false;
+            }
+
+            Config.CompanionSelectionDecoupled = false;
+            Catalog.CompanionAutoFollow = true;
+            OstyImpostorCompat.Decoupled = false;
+            Config.CompanionRandomEnabled = false;
+            Config.CompanionImpostorSkinId = null;
+            Config.CompanionProviderVariantId = null;
+            resolved = Catalog.BuildCompanionSelectionUpdates(Config.Selections).GetValueOrDefault(groupId) ??
+                       SkinCatalog.BaseOptionId;
+        }
+
+        OstyImpostorBridge.ApplyQuiet(null);
+        var applied = ApplyCompanionGroupSelection(groupId, resolved);
+        if (applied)
+        {
+            Config.Save(ConfigPath);
+        }
+
+        CompanionSelectionChanged?.Invoke();
+        return applied;
     }
 
     /// <summary>

@@ -9,13 +9,18 @@ namespace STS2SkinChanger.Ui;
 
 internal static class CacheWriteNotice
 {
+    internal static readonly long BannerDurationTicks = 12 * Stopwatch.Frequency;
     private static readonly CacheWriteNoticeState State = new();
+    private static readonly Action FrameCallback = OnFrameCore;
     private static SceneTree? _tree;
     private static PanelContainer? _banner;
     private static Label? _label;
-    private static long _hideAt;
+    private static long? _hideAt;
     private static string _language = "eng";
     private static string? _lastMessage;
+
+    internal static Func<long>? TimestampProviderForTests { get; set; }
+    internal static bool HasPendingHideDeadline => _hideAt.HasValue;
 
     // Writers may run off the main thread: enqueue data without touching Godot.
     internal static string Report(CacheWriteRejectionReason reason)
@@ -48,25 +53,32 @@ internal static class CacheWriteNotice
         tree.ProcessFrame += OnFrame;
     }
 
-    private static void OnFrame()
+    internal static bool ConsumeExpiredHideDeadline(long nowTimestamp)
     {
-        try
-        {
-            State.SetRun(NRun.Instance);
-            if (_banner != null && GodotObject.IsInstanceValid(_banner) && Stopwatch.GetTimestamp() >= _hideAt)
-                _banner.Hide();
-            if (!State.TryTake(out var reason, out var first)) return;
-            _language = ModLocalization.CurrentLanguage;
-            var message = ModLocalization.CacheWriteMessage(TextKey(reason), _language);
-            var inAppearance = CharacterAppearanceScreen.ShowCacheWriteWarning(message);
-            if (!first || inAppearance) return;
-            ShowBanner(message);
-        }
-        catch (Exception error)
-        {
-            ModLog.Warn("显示皮肤缓存提示失败：" + error.GetBaseException().Message);
-        }
+        if (_hideAt is not { } hideAt || nowTimestamp < hideAt) return false;
+        _hideAt = null;
+        return true;
     }
+
+    internal static void OnFrame() => UiInjectionGuard.Run("CacheWriteNotice.OnFrame", FrameCallback);
+
+    private static void OnFrameCore()
+    {
+        State.SetRun(NRun.Instance);
+        if (_hideAt.HasValue && ConsumeExpiredHideDeadline(NowTimestamp()) &&
+            _banner != null && GodotObject.IsInstanceValid(_banner))
+        {
+            _banner.Hide();
+        }
+        if (!State.TryTake(out var reason, out var first)) return;
+        _language = ModLocalization.CurrentLanguage;
+        var message = ModLocalization.CacheWriteMessage(TextKey(reason), _language);
+        var inAppearance = CharacterAppearanceScreen.ShowCacheWriteWarning(message);
+        if (!first || inAppearance) return;
+        ShowBanner(message);
+    }
+
+    private static long NowTimestamp() => TimestampProviderForTests?.Invoke() ?? Stopwatch.GetTimestamp();
 
     private static void ShowBanner(string message)
     {
@@ -98,8 +110,8 @@ internal static class CacheWriteNotice
             _banner.AddChild(_label);
         }
         _label!.Text = message;
-        _hideAt = Stopwatch.GetTimestamp() + 12 * Stopwatch.Frequency;
         _banner.Show();
+        _hideAt = NowTimestamp() + BannerDurationTicks;
     }
 }
 

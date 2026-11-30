@@ -1,7 +1,10 @@
-using System.Reflection;
 using System.Collections;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using STS2SkinChanger;
 
 internal static class OtherCompendiumUiTests
@@ -77,7 +80,207 @@ internal static class OtherCompendiumUiTests
         Require(Calls(AccessTools.Method(controller, "Connect"), typeof(Window), "add_WindowInput") &&
                 Calls(AccessTools.Method(controller, "Disconnect"), typeof(Window), "remove_WindowInput"),
             "面板只在可见时监听原生输入，隐藏和退出必须停止监听，不增加永久逐帧轮询。");
-        Console.WriteLine("Other compendium UI passed: event regions, full-height text and hover drawer policy/lifecycle.");
+        CheckReplacedCompendiumLayout(assembly);
+        Console.WriteLine("Other compendium UI passed: event regions, full-height text, hover drawer and replaced-layout overlay.");
+    }
+
+    private static NCompendiumSubmenu _compendium = null!;
+    private static HBoxContainer _nativeRow = null!;
+    private static Viewport _viewport = null!;
+    private static readonly Dictionary<Node, Node?> Parents = new();
+    private static readonly Dictionary<Node, List<Node>> Children = new();
+    private static readonly Dictionary<CanvasItem, bool> VisibleInTree = new();
+    private static readonly Dictionary<Node, string> Names = new();
+    private static readonly Dictionary<Control, Control.MouseFilterEnum> MouseFilters = new();
+    private static readonly Dictionary<CanvasItem, int> ZIndices = new();
+    private static readonly Dictionary<Control, bool> ClipContents = new();
+    private static readonly Dictionary<Control, Vector2> Scales = new();
+    private static readonly Dictionary<Control, Vector2> Sizes = new();
+    private static readonly ConditionalWeakTable<NodePath, string> NodePaths = new();
+    private static readonly ConditionalWeakTable<StringName, string> StringNames = new();
+
+    private static void CheckReplacedCompendiumLayout(Assembly assembly)
+    {
+        var entry = assembly.GetType("STS2SkinChanger.Ui.AncientCompendiumEntry", true)!;
+        var overlayName = (string)AccessTools.Field(entry, "OverlayName").GetRawConstantValue()!;
+        var tryAttach = AccessTools.Method(entry, "TryAttachToVisibleHost")!;
+        var tryOverlay = AccessTools.Method(entry, "TryAttachToOverlay")!;
+        var harmony = new Harmony("SkinChanger.Tests.OtherCompendiumLayout");
+        void Patch(MethodBase target, string prefix) =>
+            harmony.Patch(target, prefix: new HarmonyMethod(typeof(OtherCompendiumUiTests), prefix));
+        void Reset()
+        {
+            Parents.Clear(); Children.Clear(); VisibleInTree.Clear(); Names.Clear();
+            MouseFilters.Clear(); ZIndices.Clear(); ClipContents.Clear(); Scales.Clear(); Sizes.Clear();
+            NodePaths.Clear(); StringNames.Clear();
+        }
+        try
+        {
+            Patch(AccessTools.Method(typeof(GodotObject), nameof(GodotObject.IsInstanceValid), [typeof(GodotObject)])!, nameof(StubValid));
+            Patch(AccessTools.Method(typeof(NodePath), "op_Implicit", [typeof(string)])!, nameof(StubNodePath));
+            Patch(AccessTools.Method(typeof(StringName), "op_Implicit", [typeof(string)])!, nameof(StubStringName));
+            Patch(typeof(Node).GetMethod(nameof(Node.GetNodeOrNull), 0, [typeof(NodePath)])!, nameof(StubGetNodeOrNull));
+            Patch(typeof(Node).GetMethod(nameof(Node.GetParent), 0, Type.EmptyTypes)!, nameof(StubGetParent));
+            Patch(AccessTools.Method(typeof(Node), nameof(Node.AddChild))!, nameof(StubAddChild));
+            Patch(AccessTools.Method(typeof(Node), nameof(Node.RemoveChild))!, nameof(StubRemoveChild));
+            Patch(AccessTools.Method(typeof(Node), nameof(Node.MoveChild))!, nameof(StubMoveChild));
+            Patch(AccessTools.Method(typeof(Node), nameof(Node.GetIndex))!, nameof(StubGetIndex));
+            Patch(AccessTools.Method(typeof(Node), nameof(Node.GetChildCount))!, nameof(StubGetChildCount));
+            Patch(AccessTools.Method(typeof(Node), nameof(Node.GetViewport))!, nameof(StubGetViewport));
+            Patch(AccessTools.Method(typeof(Node), nameof(Node.GetPath))!, nameof(StubGetPath));
+            Patch(AccessTools.PropertySetter(typeof(Node), nameof(Node.Name))!, nameof(StubSetName));
+            Patch(AccessTools.Method(typeof(CanvasItem), nameof(CanvasItem.IsVisibleInTree))!, nameof(StubVisible));
+            Patch(AccessTools.PropertySetter(typeof(CanvasItem), nameof(CanvasItem.ZIndex))!, nameof(StubSetZIndex));
+            Patch(AccessTools.Method(typeof(CanvasItem), nameof(CanvasItem.GetGlobalTransformWithCanvas))!, nameof(StubTransform));
+            Patch(AccessTools.PropertySetter(typeof(Control), nameof(Control.MouseFilter))!, nameof(StubSetMouseFilter));
+            Patch(AccessTools.PropertySetter(typeof(Control), nameof(Control.ClipContents))!, nameof(StubSetClip));
+            Patch(AccessTools.PropertyGetter(typeof(Control), nameof(Control.ClipContents))!, nameof(StubGetClip));
+            Patch(AccessTools.PropertySetter(typeof(Control), nameof(Control.Scale))!, nameof(StubSetScale));
+            Patch(AccessTools.PropertyGetter(typeof(Control), nameof(Control.Scale))!, nameof(StubGetScale));
+            Patch(AccessTools.PropertySetter(typeof(Control), nameof(Control.Size))!, nameof(StubSetSize));
+            Patch(AccessTools.PropertyGetter(typeof(Control), nameof(Control.Size))!, nameof(StubGetSize));
+            Patch(AccessTools.Method(typeof(Viewport), nameof(Viewport.GetVisibleRect))!, nameof(StubViewportRect));
+            Patch(AccessTools.Method(entry, "GetVisibleArchiveRect")!, nameof(StubArchiveRect));
+            foreach (var ignored in new MethodBase[]
+                     {
+                         AccessTools.Method(typeof(CanvasItem), nameof(CanvasItem.Show))!,
+                         AccessTools.Method(typeof(Control), nameof(Control.SetAnchorsAndOffsetsPreset))!,
+                         AccessTools.PropertySetter(typeof(Control), nameof(Control.Position))!,
+                         AccessTools.PropertySetter(typeof(Control), nameof(Control.FocusNeighborLeft))!,
+                         AccessTools.PropertySetter(typeof(Control), nameof(Control.FocusNeighborRight))!,
+                         AccessTools.Method(entry, "ConfigureFocus")!
+                     })
+                Patch(ignored, nameof(Skip));
+            harmony.Patch(tryOverlay, transpiler: new HarmonyMethod(typeof(OtherCompendiumUiTests), nameof(ReplaceControlCtor)));
+            _viewport = Bare<Viewport>();
+
+            // Scenario A: visible vanilla BottomRow attaches directly to nativeHost with no overlay.
+            Reset();
+            _compendium = Bare<NCompendiumSubmenu>(); VisibleInTree[_compendium] = true;
+            _nativeRow = Bare<HBoxContainer>(); VisibleInTree[_nativeRow] = true;
+            var vanillaAnchor = Bare<NCompendiumBottomButton>(); VisibleInTree[vanillaAnchor] = true;
+            AttachChild(_nativeRow, vanillaAnchor);
+            var vanillaButton = Bare<NCompendiumBottomButton>();
+            Require((bool)tryAttach.Invoke(null, [_compendium, vanillaButton, vanillaAnchor, _nativeRow])!,
+                "原版 BottomRow 可见时 TryAttachToVisibleHost 应成功挂载。");
+            Require(ReferenceEquals(Parents.GetValueOrDefault(vanillaButton), _nativeRow) &&
+                    ChildList(_nativeRow).Contains(vanillaButton) &&
+                    !ChildList(_compendium).Any(c => Names.GetValueOrDefault(c) == overlayName),
+                "原版布局下入口应直接挂在 BottomRow，不能额外创建覆盖层。");
+
+            // Scenario B: hidden BottomRow + visible foreign clipped fixed-slot container routes to overlay,
+            // preserves foreign ClipContents & children, and reuses the overlay on re-entry without duplication.
+            Reset();
+            _compendium = Bare<NCompendiumSubmenu>(); VisibleInTree[_compendium] = true;
+            _nativeRow = Bare<HBoxContainer>(); VisibleInTree[_nativeRow] = false;
+            var foreignHost = Bare<GridContainer>(); VisibleInTree[foreignHost] = true; ClipContents[foreignHost] = true;
+            var foreignChild = Bare<Control>(); VisibleInTree[foreignChild] = true;
+            var foreignAnchor = Bare<NCompendiumBottomButton>(); VisibleInTree[foreignAnchor] = true; Sizes[foreignAnchor] = new(260f, 110f);
+            AttachChild(_compendium, foreignHost);
+            AttachChild(foreignHost, foreignChild);
+            AttachChild(foreignHost, foreignAnchor);
+            var foreignButton = Bare<NCompendiumBottomButton>();
+            AttachChild(_nativeRow, foreignButton);
+            Require((bool)tryAttach.Invoke(null, [_compendium, foreignButton, foreignAnchor, foreignHost])!,
+                "原版 BottomRow 隐藏且外部容器可见时，应经覆盖层完成挂载。");
+            var overlays = ChildList(_compendium).Where(c => Names.GetValueOrDefault(c) == overlayName).ToArray();
+            if (overlays.Length != 1 || overlays[0] is not Control overlay)
+                throw new InvalidOperationException("替换布局下应在 compendium 下创建唯一覆盖层节点。");
+            Require(ZIndices.TryGetValue(overlay, out var zIndex) && zIndex == 20 &&
+                    MouseFilters.TryGetValue(overlay, out var filter) && filter == Control.MouseFilterEnum.Ignore &&
+                    ReferenceEquals(Parents.GetValueOrDefault(foreignButton), overlay) &&
+                    ChildList(overlay).SequenceEqual(new Node[] { foreignButton }) &&
+                    !ChildList(_nativeRow).Contains(foreignButton),
+                "替换布局下应挂到 compendium 下的 OverlayName（ZIndex=20, MouseFilter=Ignore），不能塞进外部容器。");
+            Require(ClipContents.GetValueOrDefault(foreignHost) &&
+                    ChildList(foreignHost).SequenceEqual(new Node[] { foreignChild, foreignAnchor }),
+                "外部固定槽位容器的 ClipContents 与既有子项必须保持原封不动。");
+
+            Require((bool)tryAttach.Invoke(null, [_compendium, foreignButton, foreignAnchor, foreignHost])!,
+                "重进百科再次挂载应成功复用覆盖层。");
+            var overlaysAfter = ChildList(_compendium).Where(c => Names.GetValueOrDefault(c) == overlayName).ToArray();
+            Require(overlaysAfter.Length == 1 && ReferenceEquals(overlaysAfter[0], overlay) &&
+                    ReferenceEquals(Parents.GetValueOrDefault(foreignButton), overlay) &&
+                    ChildList(overlay).SequenceEqual(new Node[] { foreignButton }) &&
+                    ClipContents.GetValueOrDefault(foreignHost) &&
+                    ChildList(foreignHost).SequenceEqual(new Node[] { foreignChild, foreignAnchor }),
+                "重进不得重复创建覆盖层或重复挂接入口按钮，也不得改动外部容器。");
+        }
+        finally
+        {
+            harmony.UnpatchAll(harmony.Id);
+            Reset();
+            _compendium = null!; _nativeRow = null!; _viewport = null!;
+        }
+    }
+
+    private static T Bare<T>() where T : class { var v = (T)RuntimeHelpers.GetUninitializedObject(typeof(T)); GC.SuppressFinalize(v); return v; }
+    private static Control NewStubControl() => Bare<Control>();
+    private static List<Node> ChildList(Node parent) => Children.TryGetValue(parent, out var list) ? list : Children[parent] = [];
+    private static void AttachChild(Node parent, Node child) { ChildList(parent).Add(child); Parents[child] = parent; }
+    private static bool Skip() => false;
+    private static bool StubValid(GodotObject? instance, ref bool __result) { __result = instance != null; return false; }
+    private static bool StubNodePath(string from, ref NodePath __result) { var p = Bare<NodePath>(); NodePaths.AddOrUpdate(p, from ?? ""); __result = p; return false; }
+    private static bool StubStringName(string from, ref StringName __result) { var s = Bare<StringName>(); StringNames.AddOrUpdate(s, from ?? ""); __result = s; return false; }
+    private static bool StubGetNodeOrNull(Node __instance, NodePath? path, ref Node? __result)
+    {
+        var key = path != null && NodePaths.TryGetValue(path, out var text) ? text : null;
+        __result = ReferenceEquals(__instance, _compendium) && key == "MarginContainer/VBoxContainer/BottomRow"
+            ? _nativeRow
+            : key != null && Children.TryGetValue(__instance, out var list)
+                ? list.FirstOrDefault(c => Names.GetValueOrDefault(c) == key)
+                : null;
+        return false;
+    }
+    private static bool StubGetParent(Node __instance, ref Node? __result) { __result = Parents.GetValueOrDefault(__instance); return false; }
+    private static bool StubAddChild(Node __instance, Node node) { AttachChild(__instance, node); return false; }
+    private static bool StubRemoveChild(Node __instance, Node node)
+    {
+        if (Children.TryGetValue(__instance, out var list)) list.Remove(node);
+        if (Parents.TryGetValue(node, out var p) && ReferenceEquals(p, __instance)) Parents.Remove(node);
+        return false;
+    }
+    private static bool StubMoveChild(Node __instance, Node childNode, int toIndex)
+    {
+        var list = ChildList(__instance);
+        if (list.Remove(childNode)) list.Insert(Math.Clamp(toIndex, 0, list.Count), childNode);
+        return false;
+    }
+    private static bool StubGetIndex(Node __instance, ref int __result)
+    {
+        __result = Parents.TryGetValue(__instance, out var p) && p != null && Children.TryGetValue(p, out var list) ? list.IndexOf(__instance) : -1;
+        return false;
+    }
+    private static bool StubGetChildCount(Node __instance, ref int __result) { __result = Children.TryGetValue(__instance, out var list) ? list.Count : 0; return false; }
+    private static bool StubGetViewport(ref Viewport __result) { __result = _viewport; return false; }
+    private static bool StubGetPath(ref NodePath __result) { __result = null!; return false; }
+    private static bool StubSetName(Node __instance, StringName? value) { Names[__instance] = value != null && StringNames.TryGetValue(value, out var t) ? t : ""; return false; }
+    private static bool StubVisible(CanvasItem __instance, ref bool __result) { __result = VisibleInTree.GetValueOrDefault(__instance); return false; }
+    private static bool StubSetZIndex(CanvasItem __instance, int value) { ZIndices[__instance] = value; return false; }
+    private static bool StubTransform(ref Transform2D __result) { __result = Transform2D.Identity; return false; }
+    private static bool StubSetMouseFilter(Control __instance, Control.MouseFilterEnum value) { MouseFilters[__instance] = value; return false; }
+    private static bool StubSetClip(Control __instance, bool value) { ClipContents[__instance] = value; return false; }
+    private static bool StubGetClip(Control __instance, ref bool __result) { __result = ClipContents.GetValueOrDefault(__instance); return false; }
+    private static bool StubSetScale(Control __instance, Vector2 value) { Scales[__instance] = value; return false; }
+    private static bool StubGetScale(Control __instance, ref Vector2 __result) { __result = Scales.TryGetValue(__instance, out var s) ? s : Vector2.One; return false; }
+    private static bool StubSetSize(Control __instance, Vector2 value) { Sizes[__instance] = value; return false; }
+    private static bool StubGetSize(Control __instance, ref Vector2 __result) { __result = Sizes.GetValueOrDefault(__instance); return false; }
+    private static bool StubViewportRect(ref Rect2 __result) { __result = new(0f, 0f, 1920f, 1080f); return false; }
+    private static bool StubArchiveRect(ref Rect2? __result) { __result = null; return false; }
+    private static IEnumerable<CodeInstruction> ReplaceControlCtor(IEnumerable<CodeInstruction> instructions)
+    {
+        var replaced = false;
+        foreach (var op in instructions)
+        {
+            if (op.opcode == OpCodes.Newobj && op.operand is ConstructorInfo ctor && ctor.DeclaringType == typeof(Control))
+            {
+                op.opcode = OpCodes.Call;
+                op.operand = AccessTools.Method(typeof(OtherCompendiumUiTests), nameof(NewStubControl))!;
+                replaced = true;
+            }
+            yield return op;
+        }
+        Require(replaced, "TryAttachToOverlay 应创建原生 Control 覆盖层。");
     }
 
     private static bool Calls(MethodBase method, Type type, string name) => PatchProcessor.GetOriginalInstructions(method)

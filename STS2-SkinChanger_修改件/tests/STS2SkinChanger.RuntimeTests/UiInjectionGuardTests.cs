@@ -124,7 +124,9 @@ internal static class UiInjectionGuardTests
                 }
                 // The step that does not fail is skipped: both touch native Godot nodes, which do
                 // not exist without the engine.
-                harmony.Patch(AccessTools.Method(typeof(CharacterSelectUiScope), nameof(CharacterSelectUiScope.Leave)),
+                // 1.0.41.35 enters through BeginEmbark (keeps the selected background during the
+                // fade, then calls Leave); inject the failure at that entry.
+                harmony.Patch(AccessTools.Method(typeof(CharacterSelectUiScope), nameof(CharacterSelectUiScope.BeginEmbark)),
                     prefix: failLeave ? fail : skip);
                 harmony.Patch(AccessTools.Method(typeof(ContextualSkinControls), nameof(ContextualSkinControls.HideCharacterSelector)),
                     prefix: failLeave ? skip : fail);

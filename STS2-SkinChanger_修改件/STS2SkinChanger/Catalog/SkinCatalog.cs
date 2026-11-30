@@ -1872,11 +1872,30 @@ internal sealed partial class SkinCatalog : IDisposable
     /// assembly declares are read; no Mod name, Workshop ID or author namespace is involved, and the
     /// assembly is never loaded or executed.
     /// </summary>
-    internal static bool ReplacesCharacterVisualsAtRuntime(SkinModDescriptor mod)
+    internal static bool ReplacesCharacterVisualsAtRuntime(SkinModDescriptor mod) =>
+        ReadCharacterVisualPatchEvidence(mod)?.ReplacesCharacterVisuals == true;
+
+    /// <summary>
+    /// Whether a provider draws a pickable character itself at runtime, so the canonical icons it
+    /// also ships must not turn it into an icon-only supplement. Replacing the character's own
+    /// visual creation counts; so does the pairing <see cref="SkinProviderPatchEvidencePolicy"/>
+    /// already treats as a pickable character: a creature lifecycle hook (NCreature._Ready /
+    /// SetAnimationTrigger) together with a character-select presentation patch. A package that
+    /// builds its fighter on NCreature._Ready and its stage on SelectCharacter ships only the
+    /// top-panel / character-select / map icons as canonical files; reducing it to an icon pack
+    /// never activates its code or mounts its own files, so the player sees an empty model
+    /// (Hcxmmx_TomAndJerry_Skin 1.0.1, 2026-11-30: "场景实例化 … 资源数=5" followed by
+    /// "保留 0 个当前场景需要的 DLL 皮肤提供者"). Only metadata is read.
+    /// </summary>
+    internal static bool PresentsCharacterAtRuntime(SkinModDescriptor mod) =>
+        ReadCharacterVisualPatchEvidence(mod) is { } evidence &&
+        (evidence.ReplacesCharacterVisuals || evidence.DrawsPickableCharacterThroughLifecycle);
+
+    private static CharacterVisualPatchCacheEntry? ReadCharacterVisualPatchEvidence(SkinModDescriptor mod)
     {
         if (mod.RootPath == null || !mod.HasDll)
         {
-            return false;
+            return null;
         }
 
         string assemblyPath;
@@ -1886,7 +1905,7 @@ internal sealed partial class SkinCatalog : IDisposable
         }
         catch (ArgumentException)
         {
-            return false;
+            return null;
         }
 
         FileInfo info;
@@ -1897,12 +1916,12 @@ internal sealed partial class SkinCatalog : IDisposable
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            return false;
+            return null;
         }
 
         if (!info.Exists || info.Length <= 0)
         {
-            return false;
+            return null;
         }
 
         lock (CharacterVisualPatchCacheSync)
@@ -1911,23 +1930,26 @@ internal sealed partial class SkinCatalog : IDisposable
                 cached.Length == info.Length &&
                 cached.LastWriteTimeUtc == info.LastWriteTimeUtc)
             {
-                return cached.ReplacesCharacterVisuals;
+                return cached;
             }
         }
 
-        var replacesCharacterVisuals = HasCharacterVisualCreationPatch(assemblyPath);
+        var (replacesCharacterVisuals, drawsThroughLifecycle) = ScanCharacterVisualPatches(assemblyPath);
+        var entry = new CharacterVisualPatchCacheEntry(
+            info.Length,
+            info.LastWriteTimeUtc,
+            replacesCharacterVisuals,
+            drawsThroughLifecycle);
         lock (CharacterVisualPatchCacheSync)
         {
-            CharacterVisualPatchCache[assemblyPath] = new CharacterVisualPatchCacheEntry(
-                info.Length,
-                info.LastWriteTimeUtc,
-                replacesCharacterVisuals);
+            CharacterVisualPatchCache[assemblyPath] = entry;
         }
 
-        return replacesCharacterVisuals;
+        return entry;
     }
 
-    private static bool HasCharacterVisualCreationPatch(string assemblyPath)
+    private static (bool ReplacesCharacterVisuals, bool DrawsPickableCharacterThroughLifecycle)
+        ScanCharacterVisualPatches(string assemblyPath)
     {
         try
         {
@@ -1935,10 +1957,13 @@ internal sealed partial class SkinCatalog : IDisposable
             using var peReader = new PEReader(stream, PEStreamOptions.LeaveOpen);
             if (!peReader.HasMetadata)
             {
-                return false;
+                return (false, false);
             }
 
             var reader = peReader.GetMetadataReader();
+            var replacesCharacterVisuals = false;
+            var hooksCreatureLifecycle = false;
+            var patchesCharacterSelect = false;
             foreach (var typeHandle in reader.TypeDefinitions)
             {
                 var type = reader.GetTypeDefinition(typeHandle);
@@ -1958,18 +1983,55 @@ internal sealed partial class SkinCatalog : IDisposable
                 }
 
                 var value = patchMetadata.ToString();
-                if (value.Contains("CharacterModel", StringComparison.Ordinal) &&
-                    value.Contains("CreateVisuals", StringComparison.Ordinal))
-                {
-                    return true;
-                }
+                replacesCharacterVisuals |= HasPatchTarget(value, "CharacterModel", "CreateVisuals");
+                hooksCreatureLifecycle |= HasPatchTarget(value, "NCreature", "_Ready", "SetAnimationTrigger");
+                patchesCharacterSelect |=
+                    HasPatchTarget(value, "NCharacterSelectScreen", "SelectCharacter") ||
+                    HasPatchTarget(value, "NCharacterSelectButton", "Init");
             }
 
-            return false;
+            // A Harmony class may choose its target in TargetMethod(s) instead of the attribute
+            // (Hcxmmx_TomAndJerry_Skin: AccessTools.DeclaredMethod(typeof(NCharacterSelectScreen),
+            // "SelectCharacter")). The attribute then names no target, but the assembly still
+            // references the screen type and names the method.
+            patchesCharacterSelect |= hooksCreatureLifecycle &&
+                                      ReferencesType(reader, "NCharacterSelectScreen") &&
+                                      ContainsUserString(reader, "SelectCharacter");
+            return (
+                replacesCharacterVisuals,
+                SkinProviderPatchEvidencePolicy.IsSkinEvidence(
+                    replacesCharacterVisualCreation: false,
+                    hooksCreatureLifecycle,
+                    patchesCharacterSelect));
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or BadImageFormatException)
         {
+            return (false, false);
+        }
+
+        static bool HasPatchTarget(string metadata, string typeName, params string[] members) =>
+            metadata.Contains(typeName, StringComparison.Ordinal) &&
+            members.Any(member => metadata.Contains(member, StringComparison.Ordinal));
+
+        static bool ReferencesType(MetadataReader reader, string typeName) =>
+            reader.TypeReferences.Any(handle =>
+                reader.GetString(reader.GetTypeReference(handle).Name)
+                    .Equals(typeName, StringComparison.Ordinal));
+
+        static bool ContainsUserString(MetadataReader reader, string value)
+        {
+            var handle = System.Reflection.Metadata.Ecma335.MetadataTokens.UserStringHandle(1);
+            while (!handle.IsNil)
+            {
+                if (reader.GetUserString(handle).Equals(value, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                handle = System.Reflection.Metadata.Ecma335.MetadataReaderExtensions.GetNextHandle(reader, handle);
+            }
+
             return false;
         }
     }
@@ -6824,7 +6886,7 @@ internal sealed partial class SkinCatalog : IDisposable
                         knownCharacterGroupIds.Contains(identity.Id) &&
                         !anchoredCharacterGroupIds.Contains(identity.Id) &&
                         assets.Keys.Any(IsCharacterIconSourcePath),
-                        ReplacesCharacterVisualsAtRuntime(index.Mod))));
+                        PresentsCharacterAtRuntime(index.Mod))));
             }
         }
 
@@ -8849,7 +8911,7 @@ internal sealed partial class SkinCatalog : IDisposable
                         IsCharacterIconOnly = CharacterGroupEvidencePolicy.IsIconOnlySupplement(
                             existing.IsCharacterIconOnly &&
                             mappedAssets.Keys.All(IsCharacterIconSourcePath),
-                            ReplacesCharacterVisualsAtRuntime(index.Mod))
+                            PresentsCharacterAtRuntime(index.Mod))
                     };
                     continue;
                 }
@@ -8862,7 +8924,7 @@ internal sealed partial class SkinCatalog : IDisposable
                     IsCharacterIconOnly: CharacterGroupEvidencePolicy.IsIconOnlySupplement(
                         knownCharacterGroupIds.Contains(identity.Id) &&
                         mappedAssets.Keys.All(IsCharacterIconSourcePath),
-                        ReplacesCharacterVisualsAtRuntime(index.Mod))));
+                        PresentsCharacterAtRuntime(index.Mod))));
             }
         }
     }
@@ -10417,7 +10479,8 @@ internal sealed record ManagedScriptCountCacheEntry(
 internal sealed record CharacterVisualPatchCacheEntry(
     long Length,
     DateTime LastWriteTimeUtc,
-    bool ReplacesCharacterVisuals);
+    bool ReplacesCharacterVisuals,
+    bool DrawsPickableCharacterThroughLifecycle);
 
 internal sealed record BackgroundPackCandidate(
     string ProviderId,

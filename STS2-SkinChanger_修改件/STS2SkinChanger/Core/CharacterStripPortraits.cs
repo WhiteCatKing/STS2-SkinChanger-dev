@@ -17,7 +17,13 @@ internal static class CharacterStripPortraits
     {
         if (Contracts.TryGetValue(assembly, out var cached)) return cached;
         var result = new List<Callback>();
-        foreach (var type in assembly.GetTypes())
+        foreach (var type in assembly.GetTypes()) result.AddRange(ReadTypeContracts(type));
+        return Contracts[assembly] = result.OrderByDescending(c => c.Priority).ToArray();
+    }
+
+    internal static List<Callback> ReadTypeContracts(Type type)
+    {
+        var result = new List<Callback>();
         foreach (var method in type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
         {
             if (!method.IsDefined(typeof(HarmonyPostfix)) && method.Name != "Postfix") continue;
@@ -36,24 +42,30 @@ internal static class CharacterStripPortraits
                 if (name is "get_CharacterSelectIcon" or "get_CharacterSelectLockedIcon")
                     targets.Add(AccessTools.Method(typeof(CharacterModel), name));
             }
+            // A button-portrait postfix may also name its targets through TargetMethods
+            // (BlueWitchNecrobinder.SelectionPortraitPatch: Init and four lock/saturation methods).
+            var buttonPostfix = parameters.Any(p => p.Name == "__instance" && p.ParameterType != typeof(object) &&
+                p.ParameterType.IsAssignableFrom(typeof(NCharacterSelectButton)));
             // Harmony's explicit TargetMethods contract is used by packed/embedded icon skins.
-            // Only inspect it for a texture-result postfix, never unrelated gameplay patch classes.
-            if (getter && info.declaringType == null &&
+            // Only inspect it for a texture-result or button postfix, never unrelated gameplay patch classes.
+            if ((getter || buttonPostfix) && info.declaringType == null &&
                 AccessTools.DeclaredMethod(type, "TargetMethods", Type.EmptyTypes) is { } resolver &&
                 resolver.IsStatic && typeof(IEnumerable<MethodBase>).IsAssignableFrom(resolver.ReturnType))
             {
                 try
                 {
                     if (resolver.Invoke(null, null) is IEnumerable<MethodBase> originals)
-                        targets.AddRange(originals.Where(t => t.DeclaringType == typeof(CharacterModel) &&
-                            t.Name is "get_CharacterSelectIcon" or "get_CharacterSelectLockedIcon"));
+                        targets.AddRange(originals.Where(t => t != null && (getter
+                            ? t.DeclaringType == typeof(CharacterModel) &&
+                              t.Name is "get_CharacterSelectIcon" or "get_CharacterSelectLockedIcon"
+                            : t.DeclaringType == typeof(NCharacterSelectButton) && t.Name == "Init")));
                 }
                 catch (Exception e) { ModLog.Warn("读取头像声明失败：" + e.GetBaseException().Message); }
             }
             result.AddRange(targets.Distinct().Select(t => new Callback(method, t,
                 info.priority < 0 ? Priority.Normal : info.priority)));
         }
-        return Contracts[assembly] = result.OrderByDescending(c => c.Priority).ToArray();
+        return result;
     }
 
     internal static Texture2D? ReplayGetter(Assembly assembly, CharacterModel character, bool locked,

@@ -30,6 +30,11 @@ internal static class CharacterStripPortraitTests
             "Init" or "get_CharacterSelectIcon" or "get_CharacterSelectLockedIcon"),
             "Icon read acquired gameplay/background callbacks.");
         Require(ReferenceEquals(waifuContracts, CharacterStripPortraits.ReadContracts(waifu)), "Uncached declarations.");
+        // BlueWitchNecrobinder names its button-portrait targets through TargetMethods rather than
+        // [HarmonyPatch(typeof(NCharacterSelectButton), "Init")]; dormant, it must still be replayed.
+        var own = CharacterStripPortraits.ReadTypeContracts(typeof(TargetMethodsButtonPortrait));
+        Require(own.Count == 1 && own[0].Target.DeclaringType == typeof(NCharacterSelectButton) &&
+            own[0].Target.Name == "Init", "TargetMethods button portrait postfix not discovered as an Init contract.");
         if (typeof(CharacterModel).Assembly.GetType("MegaCrit.Sts2.Core.Models.Characters.Fool") == null)
         {
             Console.WriteLine("Character strip portrait metadata passed on stable; beta-only Fool callback execution deferred to beta runner.");
@@ -76,6 +81,13 @@ internal static class CharacterStripPortraitTests
     {
         Require(ReferenceEquals(__0, _button) && ReferenceEquals(__1, _character), "Init binding changed character/button.");
         _init++; return false;
+    }
+    private static class TargetMethodsButtonPortrait
+    {
+        private static IEnumerable<MethodBase> TargetMethods() =>
+            new[] { "Init", "AnimateSaturationToCurrentState" }
+                .Select(name => (MethodBase)AccessTools.Method(typeof(NCharacterSelectButton), name));
+        private static void Postfix(NCharacterSelectButton __instance) { }
     }
     private static T Fake<T>() where T : class
     { var value = (T)RuntimeHelpers.GetUninitializedObject(typeof(T)); GC.SuppressFinalize(value); return value; }

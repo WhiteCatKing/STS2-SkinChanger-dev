@@ -2888,11 +2888,6 @@ internal static class MultiplayerCreatureReadyScopePatch
     [HarmonyPriority(Priority.Last)]
     private static void Postfix(NCreature __instance)
     {
-        if (__instance.Entity?.Monster is MegaCrit.Sts2.Core.Models.Monsters.Osty)
-        {
-            try { BlueWitchHandCompat.BindBattleVisual(__instance.Visuals); }
-            catch (Exception error) { CombatAppearanceBoundary.Warn("BlueWitch Osty", error); }
-        }
         if (CombatAppearanceBoundary.SkipAppearance) return;
         try
         {
@@ -2905,6 +2900,10 @@ internal static class MultiplayerCreatureReadyScopePatch
         {
             CombatAppearanceBoundary.SkipAfterFailure(error);
         }
+
+        if (__instance.Entity == null) return;
+        try { BlueWitchHandCompat.BindBattleVisual(__instance.Entity, __instance.Visuals); }
+        catch (Exception error) { CombatAppearanceBoundary.Warn("BlueWitch Osty", error); }
     }
 
     private static Exception? Finalizer(Exception? __exception, CombatAppearanceBoundary? __state)

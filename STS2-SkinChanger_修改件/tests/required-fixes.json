@@ -533,5 +533,40 @@
       { "suite": "Runtime", "name": "PostReviewFixesTests", "args": "" },
       { "suite": "Runtime", "name": "UiInjectionGuardTests", "args": "" }
     ]
+  },
+  {
+    "id": "card-library-memory-guards",
+    "title": "隔离卡图写盘前过内存守卫、保护触发后短冷却与两级缓存裁剪、关闭图鉴释放缓存并清负缓存、卡牌呈现资源补守卫与清理 card-presentation:* 键",
+    "since": "1.0.41.36",
+    "symbols": [
+      "CardPortraitMemoryGuard",
+      "CardPortraitSessionCache.TrimToBudget",
+      "CardPortraitSessionCache.TrimForMemoryPressure",
+      "SkinService.EnsureIsolatedCardOverlay",
+      "SkinService.EndCardLibraryVisit",
+      "SkinService.LoadCardPresentationResource",
+      "SkinService.ClearRuntimeResourceCache",
+      "CardPortraitPerformanceView.OnLibraryClosed"
+    ],
+    "tests": [
+      { "suite": "Logic", "name": "CardPortraitMemoryGuardTests", "args": "" },
+      { "suite": "Runtime", "name": "CardLibraryMemoryTests", "args": "" }
+    ]
+  },
+  {
+    "id": "bluewitch-osty-ownership",
+    "title": "骨手归属：整包魔女只在跟随时挂母亲与站位，独立手部只按显式选择绑定且不登记其 DLL 行为",
+    "since": "1.0.41.36",
+    "symbols": [
+      "BlueWitchCompanionCompat.Prepare",
+      "BlueWitchCompanionCompat.CompanionFollowsOwner",
+      "BlueWitchCompanionCompat.ReleaseMother",
+      "BlueWitchHandCompat.BindBattleVisual",
+      "BlueWitchHandCompat.HandSelectionSource",
+      "ManagedSkinModLoader.RememberProviderAssembly"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "BlueWitchCompanionGateTests", "args": "" }
+    ]
   }
 ]

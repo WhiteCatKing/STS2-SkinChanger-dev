@@ -2240,6 +2240,17 @@ internal static class FakeMerchantAppearancePatch
                 return;
             }
 
+            // The shop and the rest site replay the selected character skin's isolated room
+            // callbacks (MerchantRoomPlayerAppearancePatch / RestSitePlayerAppearancePatch); the
+            // Fake Merchant only replayed the merchant skin. A character pack that places its
+            // figure from NFakeMerchant._Ready (Hcxmmx_TomAndJerry_Skin, BlueWitchNecrobinder)
+            // therefore left the player original in this event (2026-11-30).
+            var characterProviderId = MerchantRuntimeAppearance.GetSelectedLocalCharacterProvider();
+            if (!string.IsNullOrEmpty(characterProviderId))
+            {
+                ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(__instance, characterProviderId);
+            }
+
             if (CharacterAppearanceRuntime.GetLocalPlayer() is { } player &&
                 RoomPlayerAppearance.GetFakeMerchantVisual(__instance) is { } visual)
                 RoomPlayerAppearance.DecorateFakeMerchantPlayer(player, visual);

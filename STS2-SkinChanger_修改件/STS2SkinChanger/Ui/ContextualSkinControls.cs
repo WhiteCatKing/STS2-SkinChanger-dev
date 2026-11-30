@@ -1187,6 +1187,7 @@ internal static partial class ContextualSkinControls
 
     /// <summary>随从下拉里"非皮肤"的条目（游戏默认 / 随机 / 创意工坊）用强调色，皮肤用正文色。</summary>
     private static bool IsAccentedOstyOption(string optionId) =>
+        OstySkinChoices.IsFollowOwner(optionId) ||
         optionId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) ||
         RandomCharacterSkinPolicy.IsRandom(optionId) ||
         optionId.Equals(WorkshopCatalogPolicy.CommandId, StringComparison.OrdinalIgnoreCase);
@@ -2299,6 +2300,13 @@ internal static partial class ContextualSkinControls
         ProviderModeSelectOverlayBridge.Attach(screen, character);
         ProviderModeSelectOverlayBridge.SyncModeBackgroundClickPassthrough(screen, character);
         ModLog.Info($"已完整重建 {character.Id.Entry} 的选角展示。");
+        // A whole-character pack can draw the owner's companion itself (BlueWitchNecrobinder's
+        // "mother" on OstyModelPreviewPanel.RefreshModel). Switching the owner's skin did not
+        // refresh the companion preview, so it kept the previous look until something else did.
+        if (OstyModelPreviewControls.IsAllowed(screen))
+        {
+            OstyModelPreviewControls.Refresh(screen);
+        }
         DescribeCharacterSelectBackground(screen, groupId, character);
         CharSelectPackRebindCompat.AfterRebuild(screen, groupId, SkinService.GetSelectedRuntimeProvider(groupId));
         CrossbowFoolSelectCompat.AfterRebuild(screen, groupId);
@@ -3440,8 +3448,8 @@ internal static partial class ContextualSkinControls
             creature,
             ref result);
         visuals = result;
-        if (creature.Monster is MegaCrit.Sts2.Core.Models.Monsters.Osty)
-            BlueWitchHandCompat.BindBattleVisual(result);
+        try { BlueWitchHandCompat.BindBattleVisual(creature, result); }
+        catch (Exception error) { CombatAppearanceBoundary.Warn("BlueWitch Osty", error); }
     }
 
     internal static void ApplySelectedProviderVisualPostfix(
