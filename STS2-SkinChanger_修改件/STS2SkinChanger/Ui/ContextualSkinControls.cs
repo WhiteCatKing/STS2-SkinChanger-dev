@@ -13,6 +13,7 @@ using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Multiplayer;
 using MegaCrit.Sts2.Core.Nodes.Screens.Bestiary;
+using MegaCrit.Sts2.Core.Nodes.Screens.CardLibrary;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Saves;
@@ -3157,6 +3158,7 @@ internal static partial class ContextualSkinControls
         MonsterModel monster,
         string groupId)
     {
+        using var previewMemory = RuntimeLoadSafety.BeginSmallBestiaryPreview();
         var visualsPath = GetMonsterVisualsPath(monster);
         // The canonical shared group (decimillipede/kaiser_crab) owns the real artwork, while
         // the scene path belongs to a per-model sibling group. Load the scene through the group
@@ -3438,6 +3440,8 @@ internal static partial class ContextualSkinControls
             creature,
             ref result);
         visuals = result;
+        if (creature.Monster is MegaCrit.Sts2.Core.Models.Monsters.Osty)
+            BlueWitchHandCompat.BindBattleVisual(result);
     }
 
     internal static void ApplySelectedProviderVisualPostfix(
@@ -4140,6 +4144,26 @@ internal static partial class ContextualSkinControls
         return refreshed;
     }
 
+    private static CompressedTexture2D? _lihuoMapMarker;
+
+    internal static bool IsLihuoMapMarker(Texture2D? texture) =>
+        texture != null && ReferenceEquals(texture, _lihuoMapMarker);
+
+    private static CompressedTexture2D? LoadLihuoMapMarker()
+    {
+        if (GodotObject.IsInstanceValid(_lihuoMapMarker)) return _lihuoMapMarker;
+        var directory = Path.GetDirectoryName(typeof(ContextualSkinControls).Assembly.Location)!;
+        var path = Path.Combine(directory, "lihuo-map-marker.ctex");
+        if (!File.Exists(path)) return null;
+        var marker = new CompressedTexture2D();
+        if (marker.Load(path) != Error.Ok)
+        {
+            marker.Dispose();
+            return null;
+        }
+        return _lihuoMapMarker = marker;
+    }
+
     internal static void ReplaceCharacterMapMarker(
         CharacterModel character,
         ref CompressedTexture2D result)
@@ -4148,6 +4172,15 @@ internal static partial class ContextualSkinControls
         var resourcePath = CanonicalImagePath("packed/map/icons/map_marker_" + characterId + ".png");
         Texture2D texture = result;
         ReplaceCharacterTexture(character, resourcePath, ref texture);
+        if (characterId == "silent" && ReferenceEquals(texture, result) &&
+            SkinService.Catalog?.ResolveVisualProviderId(SkinService.GetDisplayedSelection(characterId))
+                .Equals("SilentLihuoAnimnsfw", StringComparison.OrdinalIgnoreCase) == true &&
+            !SkinService.SelectedSkinProvidesResource(characterId, resourcePath) &&
+            LoadLihuoMapMarker() is { } marker)
+        {
+            texture = marker;
+        }
+
         if (texture is CompressedTexture2D compressedTexture)
         {
             result = compressedTexture;
@@ -4252,7 +4285,7 @@ internal static class SingleplayerEmbarkSkinSelectorPatch
     private static void Prefix(Control __instance)
     {
         // 开局前的界面清理出错时只记日志，不能拦住原版开局。
-        UiInjectionGuard.Run("SingleplayerEmbark.LeaveCharacterSelect", () => CharacterSelectUiScope.Leave(__instance));
+        UiInjectionGuard.Run("SingleplayerEmbark.LeaveCharacterSelect", () => CharacterSelectUiScope.BeginEmbark(__instance));
         try
         {
             var groupId = ContextualSkinControls.GetLocalLobbyCharacter(CharacterSelectScreenAccess.Lobby(__instance)).Id.Entry.ToLowerInvariant();
@@ -4284,7 +4317,7 @@ internal static class MultiplayerEmbarkSkinSelectorPatch
     private static void Prefix(Control __instance)
     {
         // 开局前的界面清理出错时只记日志，不能拦住原版开局。
-        UiInjectionGuard.Run("MultiplayerEmbark.LeaveCharacterSelect", () => CharacterSelectUiScope.Leave(__instance));
+        UiInjectionGuard.Run("MultiplayerEmbark.LeaveCharacterSelect", () => CharacterSelectUiScope.BeginEmbark(__instance));
         try
         {
             var groupId = ContextualSkinControls.GetLocalLobbyCharacter(CharacterSelectScreenAccess.Lobby(__instance)).Id.Entry.ToLowerInvariant();
@@ -4466,7 +4499,12 @@ internal static class MonsterVisualResultPatch
     [HarmonyPriority(Priority.Last)]
     private static void Postfix(MonsterModel __instance, ref NCreatureVisuals __result)
     {
-        if (__result == null || CombatAppearanceBoundary.SkipAppearance) return;
+        if (__result == null) return;
+        if (CombatAppearanceBoundary.SkipAppearance)
+        {
+            TryApplyScale(__instance, __result);
+            return;
+        }
         using var boundary = CombatAppearanceBoundary.BeginIfNeeded();
         var original = __result;
         var candidate = original;
@@ -4492,11 +4530,6 @@ internal static class MonsterVisualResultPatch
                 __instance.GetType().Name,
                 __instance,
                 ref candidate, original);
-            if (!CombatAppearanceBoundary.SkipAppearance)
-                ContextualSkinControls.MarkAndApplyMonsterScale(
-                    __instance.Id.Entry,
-                    __instance.GetType().Name,
-                    candidate);
         }
         catch (Exception error)
         {
@@ -4505,7 +4538,17 @@ internal static class MonsterVisualResultPatch
         finally
         {
             __result = CombatAppearanceBoundary.FinishVisual(original, candidate);
+            TryApplyScale(__instance, __result);
         }
+    }
+
+    private static void TryApplyScale(MonsterModel monster, NCreatureVisuals visuals)
+    {
+        try
+        {
+            ContextualSkinControls.MarkAndApplyMonsterScale(monster.Id.Entry, monster.GetType().Name, visuals);
+        }
+        catch (Exception error) { CombatAppearanceBoundary.Warn("Monster scale", error); }
     }
 }
 
@@ -4587,6 +4630,78 @@ internal static class CharacterIconOutlineTextureResultPatch
         var characterId = __instance.Id.Entry.ToLowerInvariant();
         var path = ContextualSkinControls.CanonicalImagePath("ui/top_panel/character_icon_" + characterId + "_outline.png");
         ContextualSkinControls.ReplaceCharacterTexture(__instance, path, ref __result);
+    }
+}
+
+[HarmonyPatch(typeof(MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapMarker), "Initialize")]
+internal static class LihuoMapMarkerSizePatch
+{
+    private const string OriginalSize = "sc_lihuo_marker_original_size";
+    private const string OriginalOffset = "sc_lihuo_marker_original_offset";
+    private const string NativeOffset = "_posOffset";
+
+    private static void Postfix(TextureRect __instance) => Refresh(__instance);
+
+    internal static void Refresh(TextureRect marker)
+    {
+        try
+        {
+            var usingLihuo = ContextualSkinControls.IsLihuoMapMarker(marker.Texture);
+            var hasOriginal = marker.HasMeta(OriginalSize);
+            if (!usingLihuo && !hasOriginal) return;
+            var previousOffset = marker.Get(NativeOffset).AsVector2();
+            var originalSize = hasOriginal ? marker.GetMeta(OriginalSize).AsVector2() : marker.Size;
+            var originalOffset = hasOriginal ? marker.GetMeta(OriginalOffset).AsVector2() : previousOffset;
+            if (usingLihuo)
+            {
+                marker.SetMeta(OriginalSize, originalSize);
+                marker.SetMeta(OriginalOffset, originalOffset);
+            }
+            else
+            {
+                marker.RemoveMeta(OriginalSize);
+                marker.RemoveMeta(OriginalOffset);
+            }
+
+            marker.Size = usingLihuo ? marker.Texture.GetSize() : originalSize;
+            // NMapMarker adds this offset to the top-center of the current map point.
+            var offset = usingLihuo
+                ? new Vector2(-marker.Size.X * 0.5f, originalOffset.Y + originalSize.Y - marker.Size.Y)
+                : originalOffset;
+            marker.Set(NativeOffset, offset);
+            if (marker.Visible) marker.Position += offset - previousOffset;
+        }
+        catch (Exception error) { ModLog.Warn("Lihuo map marker sizing: " + error.GetBaseException().Message); }
+    }
+}
+
+[HarmonyPatch(typeof(MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapMarker), "SetMapPoint")]
+internal static class LihuoMapMarkerPointAnchorPatch
+{
+    private static void Prefix(TextureRect __instance, Control __0)
+    {
+        if (!ContextualSkinControls.IsLihuoMapMarker(__instance.Texture)) return;
+        try
+        {
+            var icon = __0.GetNodeOrNull<Control>("%Icon") ??
+                       __0.GetNodeOrNull<Control>("Icon") ??
+                       __0.GetNodeOrNull<Control>("%PlaceholderImage");
+            if (icon == null || !icon.IsInsideTree() ||
+                __instance.GetParent() is not CanvasItem parent) return;
+
+            // Map points sit inside a separate Points container. Their button bounds
+            // can be wider or offset from the artwork the player sees.
+            var center = icon.GetGlobalTransformWithCanvas() * (icon.Size * 0.5f);
+            var centerInMarkerParent = parent.GetGlobalTransformWithCanvas().AffineInverse() * center;
+            var offset = __instance.Get("_posOffset").AsVector2();
+            offset.X = centerInMarkerParent.X - __0.Position.X -
+                       (__0.Size.X + __instance.Size.X) * 0.5f;
+            __instance.Set("_posOffset", offset);
+        }
+        catch (Exception error)
+        {
+            ModLog.Warn("Lihuo map marker anchor: " + error.GetBaseException().Message);
+        }
     }
 }
 
@@ -4698,6 +4813,156 @@ internal static class SkinPopupBackgroundMutePatch
 {
     private static bool Prefix(NMuteInBackgroundHandler __instance, int what) =>
         !ContextualSkinControls.ShouldIgnoreBackgroundMute(__instance, what);
+}
+
+/// <summary>
+/// 卡牌总览左侧的职业筛选头像。原版场景（<c>card_library.tscn</c> 的 <c>PoolFilters</c> 网格）
+/// 直接把 <c>res://images/ui/top_panel/character_icon_&lt;id&gt;.png</c> 烘在 <c>Image/Shadow</c> 上，
+/// 而 <see cref="CharacterIconTextureResultPatch"/> 只能改写 <c>CharacterModel</c> 的取值器，
+/// 碰不到这条静态文本路径，所以换了角色皮肤后筛选头像仍是原版（骨妹选小红帽仍显示骷髅）。
+/// 这里沿用同一套局内头像规则给每个池换图，并记住场景原图，切回原版时原样退回。
+/// 只换贴图，不碰点击、<c>IsSelected</c> 与高亮逻辑。
+/// </summary>
+internal static class CardPoolFilterPortraits
+{
+    private const string ContainerPath = "Sidebar/MarginContainer/TopVBox/PoolFilters";
+    private const string ImagePath = "Image";
+    private const string ShadowPath = "Image/Shadow";
+
+    /// <summary>只有这些池的头像是角色头像；无色/先古/其他三池是各自主图，保持原版。</summary>
+    private static readonly HashSet<string> CharacterIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ironclad",
+        "silent",
+        "defect",
+        "regent",
+        "necrobinder",
+        "fool"
+    };
+
+    private static readonly ConditionalWeakTable<NCardPoolFilter, PortraitState> States = new();
+
+    internal static void Sync(NCardLibrary screen)
+    {
+        if (screen == null || !GodotObject.IsInstanceValid(screen))
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var filter in Enumerate(screen))
+            {
+                Apply(filter);
+            }
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("同步卡牌总览职业筛选头像失败：" + exception.GetBaseException().Message);
+        }
+    }
+
+    private static IEnumerable<NCardPoolFilter> Enumerate(NCardLibrary screen)
+    {
+        var container = screen.GetNodeOrNull<Node>(ContainerPath);
+        var collected = new List<NCardPoolFilter>();
+        Collect(container ?? screen, collected);
+        return collected;
+    }
+
+    private static void Collect(Node root, List<NCardPoolFilter> sink)
+    {
+        foreach (var child in root.GetChildren())
+        {
+            if (child is NCardPoolFilter filter && GodotObject.IsInstanceValid(filter))
+            {
+                sink.Add(filter);
+                continue;
+            }
+
+            Collect(child, sink);
+        }
+    }
+
+    private static void Apply(NCardPoolFilter filter)
+    {
+        if (!GodotObject.IsInstanceValid(filter) ||
+            filter.GetNodeOrNull<TextureRect>(ImagePath) is not { } image)
+        {
+            return;
+        }
+
+        var state = States.GetOrCreateValue(filter);
+        if (!state.Captured)
+        {
+            // 场景原图只取一次：后面所有皮肤都从它回退，切回原版就靠它复原。
+            state.Vanilla = image.Texture;
+            state.Captured = true;
+        }
+
+        var target = Resolve(filter.Name.ToString()) ?? state.Vanilla;
+        if (!ReferenceEquals(image.Texture, target))
+        {
+            image.Texture = target;
+        }
+
+        // Shadow 是 Image 的子节点、与原图同源，必须跟着一起换，否则会留一层旧阴影。
+        if (filter.GetNodeOrNull<TextureRect>(ShadowPath) is { } shadow &&
+            !ReferenceEquals(shadow.Texture, target))
+        {
+            shadow.Texture = target;
+        }
+    }
+
+    private static Texture2D? Resolve(string filterName)
+    {
+        var characterId = CharacterIdOf(filterName);
+        if (characterId == null)
+        {
+            return null;
+        }
+
+        var group = ContextualSkinControls.FindGroup(characterId);
+        if (group == null)
+        {
+            return null;
+        }
+
+        // 与 ReplaceCharacterTexture 同序：变体立绘优先，其次才是皮肤包自带的顶栏头像。
+        if (VariantPortraits.Resolve(group.Id, "run", 1) is { } variant)
+        {
+            return variant;
+        }
+
+        var path = ContextualSkinControls.CanonicalImagePath(
+            "ui/top_panel/character_icon_" + characterId + ".png");
+        if (!SkinService.SelectedSkinProvidesResource(group.Id, path) ||
+            SkinService.ShouldDeferCharacterIconResourceToExternalRuntime(group.Id, path))
+        {
+            return null;
+        }
+
+        return SkinService.GetOrLoadCharacterIconResource(group.Id, path) as Texture2D;
+    }
+
+    private static string? CharacterIdOf(string filterName)
+    {
+        var id = filterName;
+        if (id.EndsWith("Pool", StringComparison.OrdinalIgnoreCase))
+        {
+            id = id[..^4];
+        }
+
+        id = id.ToLowerInvariant();
+        return CharacterIds.Contains(id) ? id : null;
+    }
+
+    private sealed class PortraitState
+    {
+        internal Texture2D? Vanilla { get; set; }
+
+        internal bool Captured { get; set; }
+    }
 }
 
 

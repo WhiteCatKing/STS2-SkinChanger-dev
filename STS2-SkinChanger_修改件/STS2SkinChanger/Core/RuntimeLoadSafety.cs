@@ -95,6 +95,17 @@ internal static partial class RuntimeLoadSafety
     internal static bool HasPreparationHeadroom(long physical, long commit) =>
         physical >= MinimumHeadroom && HasHeadroom(commit, OverlayPreparationBytes);
 
+    [ThreadStatic] private static bool _smallBestiaryPreview;
+
+    internal static IDisposable BeginSmallBestiaryPreview() => new BestiaryPreviewScope();
+
+    private sealed class BestiaryPreviewScope : IDisposable
+    {
+        private readonly bool _previous = _smallBestiaryPreview;
+        internal BestiaryPreviewScope() => _smallBestiaryPreview = true;
+        public void Dispose() => _smallBestiaryPreview = _previous;
+    }
+
     internal static void RequirePreparationHeadroom() =>
         RequireMemory(OverlayPreparationBytes, preparingOverlay: true);
 
@@ -118,8 +129,11 @@ internal static partial class RuntimeLoadSafety
         var commit = (long)status.AvailablePageFile;
         // Overlay staging allocates managed buffers. Require their commit budget plus a physical
         // floor, then check the actual native decode estimate against both limits separately.
-        var allowed = preparingOverlay ? HasPreparationHeadroom(physical, commit) :
-            HasHeadroom(Math.Min(physical, commit), estimated);
+        const long previewReserve = 128L * 1024 * 1024;
+        var reserve = _smallBestiaryPreview && estimated <= OverlayPreparationBytes ? previewReserve : MinimumHeadroom;
+        var allowed = preparingOverlay
+            ? physical >= MinimumHeadroom && commit >= reserve + estimated
+            : Math.Min(physical, commit) >= reserve + estimated;
         if (!allowed)
         {
             const long mib = 1024 * 1024;
@@ -127,7 +141,7 @@ internal static partial class RuntimeLoadSafety
             throw new AppearanceResourceUnavailableException(
                 $"内存余量不足，已停止{stage}并保留现有模型。可用物理内存 {physical / mib} MiB，" +
                 $"可用提交量 {commit / mib} MiB，本阶段需约 {(long)Math.Ceiling(estimated / (double)mib)} MiB，" +
-                $"保护预留 {MinimumHeadroom / mib} MiB。");
+                $"保护预留 {reserve / mib} MiB。");
         }
     }
 

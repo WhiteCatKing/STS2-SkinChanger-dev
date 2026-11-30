@@ -2852,6 +2852,7 @@ internal static class MultiplayerCreatureVisualScopePatch
                 if (!CombatAppearanceBoundary.SkipAppearance)
                 {
                     ContextualSkinControls.ApplySelectedCreatureVisualPostfix(__instance, ref replacement);
+                    if (replacement != null) IndependentFoolSkinCompat.BindAbandonedRunVisual(__instance, replacement);
                 }
             }
             catch (Exception error)
@@ -2887,6 +2888,11 @@ internal static class MultiplayerCreatureReadyScopePatch
     [HarmonyPriority(Priority.Last)]
     private static void Postfix(NCreature __instance)
     {
+        if (__instance.Entity?.Monster is MegaCrit.Sts2.Core.Models.Monsters.Osty)
+        {
+            try { BlueWitchHandCompat.BindBattleVisual(__instance.Visuals); }
+            catch (Exception error) { CombatAppearanceBoundary.Warn("BlueWitch Osty", error); }
+        }
         if (CombatAppearanceBoundary.SkipAppearance) return;
         try
         {

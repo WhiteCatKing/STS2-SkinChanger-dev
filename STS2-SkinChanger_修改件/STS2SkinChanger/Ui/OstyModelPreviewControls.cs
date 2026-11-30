@@ -170,6 +170,13 @@ internal static class OstyModelPreviewControls
             return false;
         }
 
+        if (BlueWitchHandCompat.CreatePreviewScene(option) is { } hand)
+        {
+            scene = hand;
+            path = option.Id;
+            return true;
+        }
+
         var scenePath = option.Assets.Keys.FirstOrDefault(key =>
                              key.Equals(OstyScenePath, StringComparison.OrdinalIgnoreCase)) ??
                          option.Assets.Keys

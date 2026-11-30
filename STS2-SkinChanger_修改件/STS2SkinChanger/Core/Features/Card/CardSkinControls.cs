@@ -1760,6 +1760,7 @@ internal static class CardSkinControls
             BuildPriorityOverlay(screen, selector, overlay);
             var rebuilt = Stopwatch.GetTimestamp();
             RefreshVisibleCards(screen, groupId, before);
+            CardPoolFilterPortraits.Sync(screen);
             ModLog.Info($"卡牌优先级耗时：{groupId}；选择快照={Stopwatch.GetElapsedTime(started, captured).TotalMilliseconds:F1} ms，" +
                 $"资源与保存={Stopwatch.GetElapsedTime(captured, changed).TotalMilliseconds:F1} ms，" +
                 $"列表={Stopwatch.GetElapsedTime(changed, rebuilt).TotalMilliseconds:F1} ms，" +
@@ -1869,6 +1870,10 @@ internal static class CardSkinControls
         {
             UpdateLibrarySourceIndicators(card);
         }
+
+        // 左侧职业筛选头像和卡面一样会被皮肤改写：初次进入、切筛选、回库都经过这里，
+        // 顺手把池头像同步一次，省掉一个只做这件事的补丁类。
+        CardPoolFilterPortraits.Sync(screen);
     }
 
     private static CardSkinGroup? FindGroup(string? groupId) =>

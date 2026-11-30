@@ -18,6 +18,7 @@ internal static class CharacterSelectUiScope
     {
         public HashSet<Node> ExternalUi { get; } = [];
         public bool Leaving { get; set; }
+        public bool Embarking { get; set; }
         public long Departure { get; set; }
         public CharacterModel? Character { get; set; }
     }
@@ -29,13 +30,13 @@ internal static class CharacterSelectUiScope
             var state = new Scope();
             owner.VisibilityChanged += () =>
             {
-                if (!owner.IsVisibleInTree()) Leave(owner);
+                if (!owner.IsVisibleInTree()) FinishLeave(owner, state);
             };
-            owner.TreeExiting += () => Leave(owner);
+            owner.TreeExiting += () => FinishLeave(owner, state);
             return state;
         });
         scope.Character = character;
-        if (screen.IsVisibleInTree()) scope.Leaving = false;
+        if (screen.IsVisibleInTree()) scope.Leaving = scope.Embarking = false;
         AdoptKnownNativeLayer(screen, scope);
     }
 
@@ -71,6 +72,18 @@ internal static class CharacterSelectUiScope
         return new CaptureLease(screen.GetTree().Root, scope, background);
     }
 
+    internal static void BeginEmbark(Control screen)
+    {
+        if (Scopes.TryGetValue(screen, out var scope)) scope.Embarking = true;
+        Leave(screen);
+    }
+
+    private static void FinishLeave(Control screen, Scope scope)
+    {
+        scope.Embarking = false;
+        Leave(screen);
+    }
+
     internal static void Leave(Control screen)
     {
         if (!Scopes.TryGetValue(screen, out var scope)) return;
@@ -79,7 +92,8 @@ internal static class CharacterSelectUiScope
         AdoptKnownNativeLayer(screen, scope);
         foreach (var node in scope.ExternalUi) Retire(node);
         scope.ExternalUi.Clear();
-        ManagedSkinModLoader.RestoreCharacterPresentation(screen);
+        // The fade still renders the selected background after the start callback.
+        if (!scope.Embarking) ManagedSkinModLoader.RestoreCharacterPresentation(screen);
     }
 
     private static void AdoptKnownNativeLayer(Control screen, Scope scope)

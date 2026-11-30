@@ -9997,7 +9997,7 @@ internal static partial class SkinService
     }
 
     /// <summary>随从组当前选中的皮肤选项（可能为 null = 游戏原版）。</summary>
-    internal static SkinOption? GetCompanionSelectedOption(string groupId)
+    internal static SkinOption? GetCompanionSelectedOption(string groupId, string? scopedSelection = null)
     {
         var group = Catalog?.Groups.FirstOrDefault(candidate =>
             candidate.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase));
@@ -10006,7 +10006,7 @@ internal static partial class SkinService
             return null;
         }
 
-        var selection = Config.GetSelection(groupId);
+        var selection = scopedSelection ?? Config.GetSelection(groupId);
         return group.Options.FirstOrDefault(option =>
             !option.IsComposition && option.Id.Equals(selection, StringComparison.OrdinalIgnoreCase));
     }

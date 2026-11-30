@@ -2,6 +2,10 @@ using System.Reflection;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
+using MegaCrit.Sts2.Core.Runs;
+using STS2SkinChanger.Ui;
 
 namespace STS2SkinChanger.Core;
 
@@ -31,7 +35,6 @@ internal static class IndependentFoolSkinCompat
         if (screen is MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect.NCharacterSelectScreen ||
             groupId != "fool" || SkinService.GetSelectedCreatureRuntimeProvider(groupId) is not { } provider ||
             ManagedSkinModLoader.GetActiveProviderAssembly(provider) is not { } assembly ||
-            SelectionBackgroundContract(assembly) is not { } build ||
             STS2SkinChanger.Ui.CharacterSelectScreenAccess.Background(screen) is not { } container) return;
         foreach (var background in container.GetChildren().OfType<Control>().Where(c => c.Visible))
         {
@@ -43,11 +46,42 @@ internal static class IndependentFoolSkinCompat
 
     internal static bool BuildSelectionBackground(Assembly assembly, Node background)
     {
+        if (assembly.GetName().Name == "NonoFoolSkin")
+            return BuildNonoModeBackground(assembly, background);
+
         if (SelectionBackgroundContract(assembly) is not { } build) return false;
         var patches = build.DeclaringType!;
         AccessTools.Method(patches, "EnsurePortrait").Invoke(null, null);
         if (AccessTools.Field(patches, "_portrait").GetValue(null) is not Texture2D) return false;
         build.Invoke(null, [background]);
+        return true;
+    }
+
+    private static bool BuildNonoModeBackground(Assembly assembly, Node background)
+    {
+        // Nono's native callback accepts NCharacterSelectScreen only. Use its cached
+        // portrait frames in the mode screen's existing background scene and material.
+        const string portraitName = "NonoFoolSkin_Portrait";
+        if (background.GetNodeOrNull<AnimatedSprite2D>(portraitName) is { } current &&
+            !current.IsQueuedForDeletion()) return true;
+
+        var patches = assembly.GetType("NonoFoolSkin.UiPatches");
+        if (patches == null ||
+            AccessTools.Method(patches, "BuildFrames", [typeof(string)])?.Invoke(null, ["portrait"])
+                is not SpriteFrames frames ||
+            !frames.HasAnimation("default") || frames.GetFrameCount("default") == 0 ||
+            frames.GetFrameTexture("default", 0) is not { } firstFrame || firstFrame.GetWidth() <= 0) return false;
+
+        var portrait = new AnimatedSprite2D
+        {
+            Name = portraitName,
+            SpriteFrames = frames,
+            Position = new Vector2(960f, 540f),
+            Scale = Vector2.One * (1920f / firstFrame.GetWidth()),
+            TextureFilter = CanvasItem.TextureFilterEnum.Linear
+        };
+        background.AddChild(portrait);
+        portrait.Play("default");
         return true;
     }
 
@@ -82,7 +116,27 @@ internal static class IndependentFoolSkinCompat
         GameBranchApi.CurrentBody(visuals)?.Hide();
     }
 
-    private static void ApplyNonoFoolPreview(Assembly assembly, NCreatureVisuals visuals)
+    internal static void BindAbandonedRunVisual(Creature creature, NCreatureVisuals visuals)
+    {
+        if (creature.Player is not { } player || player.Character.Id.Entry != "FOOL" ||
+            !RunManager.Instance.IsAbandoned ||
+            SkinService.GetSelectedCreatureRuntimeProvider("fool") is not { } provider ||
+            ManagedSkinModLoader.GetActiveProviderAssembly(provider) is not { } assembly ||
+            assembly.GetName().Name != "NonoFoolSkin") return;
+
+        // The non-combat defeat screen attaches bare visuals rather than an NCreature.
+        visuals.Ready += () => UiInjectionGuard.Run("NonoFoolSkin.AbandonedRunVisual", () =>
+        {
+            for (Node? ancestor = visuals.GetParent(); ancestor != null; ancestor = ancestor.GetParent())
+            {
+                if (ancestor is not NGameOverScreen) continue;
+                ApplyNonoFoolPreview(assembly, visuals, "dead");
+                break;
+            }
+        });
+    }
+
+    private static void ApplyNonoFoolPreview(Assembly assembly, NCreatureVisuals visuals, string animation = "idle")
     {
         // NonoFoolSkin applies its animated SpriteFrames rig in NCreature._Ready, which
         // FrameworkModelPreview deliberately skips for menu previews (to protect combat-bound
@@ -111,7 +165,8 @@ internal static class IndependentFoolSkinCompat
         var artGet = artStoreType.GetMethod("Get", staticFlags, null, [typeof(string)], null);
         if (layout == null || artGet == null) return;
 
-        var idleDef = animations != null && animations.Contains("idle") ? animations["idle"] : null;
+        var idleDef = animations != null && animations.Contains(animation) ? animations[animation] : null;
+        if (animation != "idle" && idleDef == null) return;
         var prefix = idleDef?.GetType().GetProperty("Prefix", instanceFlags)?.GetValue(idleDef) as string;
         var file = idleDef?.GetType().GetProperty("File", instanceFlags)?.GetValue(idleDef) as string;
         var eyesClosedName = idleDef?.GetType().GetProperty("EyesClosed", instanceFlags)?.GetValue(idleDef) as string;
@@ -152,7 +207,7 @@ internal static class IndependentFoolSkinCompat
         if (mode == "frames" && idleDef != null)
         {
             var buildFrames = directorType.GetMethod("BuildFrames", staticFlags);
-            var frames = buildFrames?.Invoke(null, ["idle", idleDef]) as SpriteFrames;
+            var frames = buildFrames?.Invoke(null, [animation, idleDef]) as SpriteFrames;
             var showFrames = rigType.GetMethod("ShowFrames", instanceFlags);
             if (frames != null && showFrames != null)
             {
@@ -164,7 +219,7 @@ internal static class IndependentFoolSkinCompat
                     : true;
                 var targetHeight = idleDef.GetType().GetProperty("TargetHeight", instanceFlags)?.GetValue(idleDef) as float?;
                 var returnTo = idleDef.GetType().GetProperty("ReturnTo", instanceFlags)?.GetValue(idleDef) as string;
-                showFrames.Invoke(rig, [frames, speed, loop, targetHeight, returnTo]);
+                showFrames.Invoke(rig, [frames, speed, animation == "idle" && loop, targetHeight, animation == "idle" ? returnTo : "hold"]);
                 played = true;
             }
         }
@@ -188,7 +243,7 @@ internal static class IndependentFoolSkinCompat
                 }
             }
 
-            rigType.GetMethod("ShowStatic", instanceFlags)?.Invoke(rig, [staticOpen, true]);
+            rigType.GetMethod("ShowStatic", instanceFlags)?.Invoke(rig, [staticOpen, animation == "idle"]);
         }
 
         GameBranchApi.CurrentBody(visuals)?.Hide();
