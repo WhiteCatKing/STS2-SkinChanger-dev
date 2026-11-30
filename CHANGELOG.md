@@ -6,6 +6,7 @@
 - 1.0.41.36（云，`90b522d`，交接 `docs/handoff/2026-12-01_云_1.0.42迁移与骨手兼容.md`）：猫和老鼠等生命周期整包按角色运行时皮肤识别（`SkinCatalog.PresentsCharacterAtRuntime`）；骨手「跟随角色皮肤」与手选不被整包重画；群青的魔女母亲只在跟随时出现（`BlueWitchCompanionCompat`）；假商人回放房间回调；小红帽 SceneTree 信号归属（`ProviderSceneTreeSignals`，csproj 开 `AllowUnsafeBlocks`）；卡牌图鉴内存保护（`CardPortraitMemoryGuard`）；按钮头像认 `TargetMethods` 写法的 `Init` 补丁（`CharacterStripPortraits`）。
 - 版本：公开 1.0.42，内测 1.0.42.0（csproj 四字段、`Entry.InternalTestVersion`、`SkinChanger.json`、`workshop.json`）；14 语言 `localizations.json` 与英文简介只改版本行，测试版游戏版本写成 v0.114.0；`featureUpdate` 未动。
 - 门禁：45 项双引用（正式版 v0.111.1、测试版 v0.114.0）全过，受保护角色两端通过。Release（正式版引用）`Gurio.SkinChanger.dll` 4,162,560 B / `822A1B9665D9D38C`，`thunninoiSkinManager.dll` `C45944135454DFB6`，`SkinChanger.json` `A11D5A8644E487C7`；两份安装包与 `STS2_Work/workshop_content_1.0.20` 三处一致。
+- 发布包第一层附《皮肤切换器兼容指南》中英两份（`FOR_MOD_AUTHORS.md`、`皮肤切换器兼容指南_给Mod作者.md`），供其他 Mod 作者和他们的 AI 自查兼容。
 - 实机：云在测试版 v0.114.0 上验收 1.0.41.36（ReleaseBeta 构建）通过；Release 产物本身尚未实机，由白猫实测后上传。
 ## 1.0.41（2026-11-24，工坊正式版）
 小红帽本体与下拉第一次进战斗不同步：下拉选了「原皮 / 女仆」，第一场战斗里本体却按皮肤包自己保存的旧档出图，要再动一次下拉才对上。
