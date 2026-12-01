@@ -937,6 +937,7 @@ internal static class ManagedSkinModLoader
         mods.Where(IsProviderLoadCandidate)
             .Where(mod => !Entry.IsSelfModId(mod.manifest?.id))
             .Select(ToDescriptor)
+            .Where(mod => !StandaloneMapMarkers.TryDescribe(mod, out _))
             .ToArray();
 
     public static Mod[] GetCatalogMods() =>
@@ -5681,6 +5682,11 @@ internal static class ManagedSkinModLoader
             }
 
             var identity = ProviderLookupKey(mod.path, mod.manifest.id);
+            if (StandaloneMapMarkers.TryDescribe(ToDescriptor(mod), out _))
+            {
+                provider = null!;
+                return false;
+            }
             if (ProvidersByIdentity.TryGetValue(identity, out provider!))
             {
                 return true;

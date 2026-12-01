@@ -4174,43 +4174,15 @@ internal static partial class ContextualSkinControls
         return refreshed;
     }
 
-    private static CompressedTexture2D? _lihuoMapMarker;
-
-    internal static bool IsLihuoMapMarker(Texture2D? texture) =>
-        texture != null && ReferenceEquals(texture, _lihuoMapMarker);
-
-    private static CompressedTexture2D? LoadLihuoMapMarker()
-    {
-        if (GodotObject.IsInstanceValid(_lihuoMapMarker)) return _lihuoMapMarker;
-        var directory = Path.GetDirectoryName(typeof(ContextualSkinControls).Assembly.Location)!;
-        var path = Path.Combine(directory, "lihuo-map-marker.ctex");
-        if (!File.Exists(path)) return null;
-        var marker = new CompressedTexture2D();
-        if (marker.Load(path) != Error.Ok)
-        {
-            marker.Dispose();
-            return null;
-        }
-        return _lihuoMapMarker = marker;
-    }
-
     internal static void ReplaceCharacterMapMarker(
         CharacterModel character,
         ref CompressedTexture2D result)
     {
         var characterId = character.Id.Entry.ToLowerInvariant();
+        if (StandaloneMapMarkers.TryPrefer(characterId, ref result)) return;
         var resourcePath = CanonicalImagePath("packed/map/icons/map_marker_" + characterId + ".png");
         Texture2D texture = result;
         ReplaceCharacterTexture(character, resourcePath, ref texture);
-        if (characterId == "silent" && ReferenceEquals(texture, result) &&
-            SkinService.Catalog?.ResolveVisualProviderId(SkinService.GetDisplayedSelection(characterId))
-                .Equals("SilentLihuoAnimnsfw", StringComparison.OrdinalIgnoreCase) == true &&
-            !SkinService.SelectedSkinProvidesResource(characterId, resourcePath) &&
-            LoadLihuoMapMarker() is { } marker)
-        {
-            texture = marker;
-        }
-
         if (texture is CompressedTexture2D compressedTexture)
         {
             result = compressedTexture;
@@ -4660,78 +4632,6 @@ internal static class CharacterIconOutlineTextureResultPatch
         var characterId = __instance.Id.Entry.ToLowerInvariant();
         var path = ContextualSkinControls.CanonicalImagePath("ui/top_panel/character_icon_" + characterId + "_outline.png");
         ContextualSkinControls.ReplaceCharacterTexture(__instance, path, ref __result);
-    }
-}
-
-[HarmonyPatch(typeof(MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapMarker), "Initialize")]
-internal static class LihuoMapMarkerSizePatch
-{
-    private const string OriginalSize = "sc_lihuo_marker_original_size";
-    private const string OriginalOffset = "sc_lihuo_marker_original_offset";
-    private const string NativeOffset = "_posOffset";
-
-    private static void Postfix(TextureRect __instance) => Refresh(__instance);
-
-    internal static void Refresh(TextureRect marker)
-    {
-        try
-        {
-            var usingLihuo = ContextualSkinControls.IsLihuoMapMarker(marker.Texture);
-            var hasOriginal = marker.HasMeta(OriginalSize);
-            if (!usingLihuo && !hasOriginal) return;
-            var previousOffset = marker.Get(NativeOffset).AsVector2();
-            var originalSize = hasOriginal ? marker.GetMeta(OriginalSize).AsVector2() : marker.Size;
-            var originalOffset = hasOriginal ? marker.GetMeta(OriginalOffset).AsVector2() : previousOffset;
-            if (usingLihuo)
-            {
-                marker.SetMeta(OriginalSize, originalSize);
-                marker.SetMeta(OriginalOffset, originalOffset);
-            }
-            else
-            {
-                marker.RemoveMeta(OriginalSize);
-                marker.RemoveMeta(OriginalOffset);
-            }
-
-            marker.Size = usingLihuo ? marker.Texture.GetSize() : originalSize;
-            // NMapMarker adds this offset to the top-center of the current map point.
-            var offset = usingLihuo
-                ? new Vector2(-marker.Size.X * 0.5f, originalOffset.Y + originalSize.Y - marker.Size.Y)
-                : originalOffset;
-            marker.Set(NativeOffset, offset);
-            if (marker.Visible) marker.Position += offset - previousOffset;
-        }
-        catch (Exception error) { ModLog.Warn("Lihuo map marker sizing: " + error.GetBaseException().Message); }
-    }
-}
-
-[HarmonyPatch(typeof(MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapMarker), "SetMapPoint")]
-internal static class LihuoMapMarkerPointAnchorPatch
-{
-    private static void Prefix(TextureRect __instance, Control __0)
-    {
-        if (!ContextualSkinControls.IsLihuoMapMarker(__instance.Texture)) return;
-        try
-        {
-            var icon = __0.GetNodeOrNull<Control>("%Icon") ??
-                       __0.GetNodeOrNull<Control>("Icon") ??
-                       __0.GetNodeOrNull<Control>("%PlaceholderImage");
-            if (icon == null || !icon.IsInsideTree() ||
-                __instance.GetParent() is not CanvasItem parent) return;
-
-            // Map points sit inside a separate Points container. Their button bounds
-            // can be wider or offset from the artwork the player sees.
-            var center = icon.GetGlobalTransformWithCanvas() * (icon.Size * 0.5f);
-            var centerInMarkerParent = parent.GetGlobalTransformWithCanvas().AffineInverse() * center;
-            var offset = __instance.Get("_posOffset").AsVector2();
-            offset.X = centerInMarkerParent.X - __0.Position.X -
-                       (__0.Size.X + __instance.Size.X) * 0.5f;
-            __instance.Set("_posOffset", offset);
-        }
-        catch (Exception error)
-        {
-            ModLog.Warn("Lihuo map marker anchor: " + error.GetBaseException().Message);
-        }
     }
 }
 

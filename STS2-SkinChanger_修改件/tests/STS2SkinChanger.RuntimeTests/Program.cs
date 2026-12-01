@@ -209,6 +209,22 @@ if (args.Length == 3 && args[0] == "--test-private-merchant")
     return;
 }
 
+if (args.Length == 2 && args[0] == "--test-standalone-map-markers")
+{
+    var pack = args[1];
+    if (!STS2SkinChanger.Core.StandaloneMapMarkers.TryDescribe(
+            new STS2SkinChanger.Catalog.SkinModDescriptor("fixture", "fixture", pack, false), out var markers) ||
+        !new HashSet<string>(markers.Keys, StringComparer.OrdinalIgnoreCase).SetEquals(
+            ["ironclad", "silent", "regent", "necrobinder", "defect", "fool"]) ||
+        markers.Values.Any(string.IsNullOrEmpty) ||
+        STS2SkinChanger.Core.StandaloneMapMarkers.Classify(
+            [.. markers.Values, "res://scenes/creature_visuals/silent.tscn"]) != null)
+        throw new InvalidOperationException("Standalone marker detection or exclusion of mixed skin packs failed.");
+
+    Console.WriteLine("Standalone map marker pack: six original textures found; mixed skin pack excluded.");
+    return;
+}
+
 if (args.Length == 3 && args[0] == "--test-kaiser-crab-startup")
 {
     KaiserCrabStartupTests.Run(args[1], args[2]);

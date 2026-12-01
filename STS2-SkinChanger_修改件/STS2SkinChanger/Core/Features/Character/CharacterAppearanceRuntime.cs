@@ -2359,7 +2359,6 @@ internal static class CharacterAppearanceRuntime
             if (MapMarkerField?.GetValue(NMapScreen.Instance) is TextureRect marker)
             {
                 marker.Texture = player.Character.MapMarker;
-                LihuoMapMarkerSizePatch.Refresh(marker);
             }
         }
         catch (Exception exception)

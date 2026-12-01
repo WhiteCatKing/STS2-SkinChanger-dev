@@ -1293,6 +1293,8 @@ internal static partial class SkinService
                     .Select(IndependentFoolSkinContract.Normalize)
                     .ToArray();
 
+                StandaloneMapMarkers.RegisterLoaded(mods);
+                mods = mods.Where(mod => !StandaloneMapMarkers.TryDescribe(mod, out _)).ToArray();
                 Catalog = SkinCatalog.BuildWithGlobalWriteAudit(gamePckPath, mods);
                 // 外观覆盖包的跨会话缓存：材质戳 = 游戏主包 + 每个皮肤包的大小/修改时间。
                 // 任何一方更新都会让它变化，从而整目录作废——这是"缓存不会挂到旧皮肤"的保证。
