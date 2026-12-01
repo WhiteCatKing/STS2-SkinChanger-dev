@@ -10801,6 +10801,25 @@ internal static partial class SkinService
                 groupId,
                 StringComparer.OrdinalIgnoreCase))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A categorized part must not displace the full runtime skin chosen manually
+        // on another part, including a parent absent from the compendium category.
+        var manuallySelectedFullProviders = Config.MonsterGroupsWithManualSelection
+            .Select(groupId => catalog.ResolveGroupVisualProviderId(
+                groupId, previousSelections.GetValueOrDefault(groupId)))
+            .Where(catalog.ProviderUsesFullRuntime)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var groupId in managedGroupIds.ToArray())
+        {
+            var providerId = catalog.ResolveGroupVisualProviderId(
+                groupId, previousSelections.GetValueOrDefault(groupId));
+            if (manuallySelectedFullProviders.Contains(providerId) &&
+                catalog.GetFullRuntimeProviderGroups(providerId).Contains(groupId, StringComparer.OrdinalIgnoreCase))
+            {
+                managedGroupIds.Remove(groupId);
+                ModLog.Info($"怪物分类 {categoryId} 保留手动选择的整套皮肤 {providerId}，跳过分组 {groupId} 的优先级覆盖。");
+            }
+        }
+
         var excludedFullProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, string> desiredSelections;
         var priorityPasses = 0;

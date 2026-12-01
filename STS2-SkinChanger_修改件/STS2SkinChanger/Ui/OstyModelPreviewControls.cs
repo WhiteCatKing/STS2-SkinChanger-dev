@@ -383,7 +383,6 @@ internal partial class OstyModelPreviewPanel : Control
         _info = info;
         _frame = info.GetNodeOrNull<Control>("NinePatchRect") ?? info;
         MouseFilter = MouseFilterEnum.Pass;
-        ClipContents = true;
         BuildInterface();
         BuildDockHint();
         DraggableSkinControl.AttachWithHandle(screen, this, _dragHandle,
@@ -789,6 +788,24 @@ internal partial class OstyModelPreviewPanel : Control
             }
         }
 
+        try
+        {
+            if (TomJerryOstyCompat.AttachPreview(_visualContainer, SkinService.GetCompanionSelectedOption(groupId)) is { } tom)
+            {
+                _sceneMode = true;
+                _spine = tom;
+                _loadedKey = key;
+                _fitAttempts = 0;
+                ScheduleFit();
+                ModLog.Info("奥斯提预览：已加载独立剑客汤姆。");
+                return;
+            }
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn($"奥斯提预览：加载独立剑客汤姆失败：{exception.GetBaseException().Message}");
+        }
+
         // 帧动画皮肤（只提供 creature_visuals 场景、没有 Spine 骨架）：
         // 必须按场景实例化，否则骨架分支只会画出原版奥斯提。
         if (OstyModelPreviewControls.TryLoadSceneForCurrentSelection(groupId, out var scene, out var scenePath))
@@ -1062,14 +1079,12 @@ internal partial class OstyModelPreviewPanel : Control
     /// 场景型外观的包围盒：优先用 creature_visuals 约定的 <c>Bounds</c> 控件（与局内一致），
     /// 没有就按所有精灵的帧贴图算出局部矩形。
     /// </summary>
-    internal static Rect2 MeasureSceneBounds(Node2D root)
+    internal static Rect2 MeasureSceneBounds(Node2D root, bool preferDrawnBounds = false)
     {
         var boundsNode = root.GetNodeOrNull<Control>("Bounds");
-        if (boundsNode != null && boundsNode.Size.X > 1f && boundsNode.Size.Y > 1f)
-        {
-            return new Rect2(boundsNode.Position, boundsNode.Size);
-        }
-
+        var authoredBounds = boundsNode is { Size.X: > 1f, Size.Y: > 1f }
+            ? new Rect2(boundsNode.Position, boundsNode.Size) : default;
+        if (!preferDrawnBounds && authoredBounds.HasArea()) return authoredBounds;
         Transform2D inverse;
         try
         {
@@ -1084,7 +1099,8 @@ internal partial class OstyModelPreviewPanel : Control
         var any = false;
         void Accumulate(Node2D node, Rect2 local)
         {
-            if (local.Size.X <= 1f || local.Size.Y <= 1f)
+            if ((preferDrawnBounds && (!node.IsVisibleInTree() || node.Modulate.A <= 0 || node.SelfModulate.A <= 0)) ||
+                !local.Position.IsFinite() || !local.Size.IsFinite() || local.Size.X <= 1f || local.Size.Y <= 1f)
             {
                 return;
             }
@@ -1143,7 +1159,8 @@ internal partial class OstyModelPreviewPanel : Control
             }
         }
 
-        return any ? result : default;
+        if (any) return result;
+        return authoredBounds;
     }
 
     private bool FitScene()
@@ -1153,21 +1170,14 @@ internal partial class OstyModelPreviewPanel : Control
             return false;
         }
 
-        var bounds = MeasureSceneBounds(root);
+        var bounds = MeasureSceneBounds(root, preferDrawnBounds: true);
         var size = bounds.Size;
         if (size.X <= 1f || size.Y <= 1f)
         {
             return false;
         }
 
-        var box = Size;
-        var availableW = Math.Max(32f, box.X - ModelInset * 2);
-        var availableH = Math.Max(32f, box.Y);
-        var scale = Math.Min(availableW / size.X, availableH / size.Y) * 0.85f;
-        root.Scale = Vector2.One * scale;
-        root.Position = new Vector2(
-            box.X / 2f - bounds.GetCenter().X * scale,
-            box.Y / 2f - bounds.GetCenter().Y * scale);
+        if (!TryFrameModel(root, bounds, out var scale)) return false;
         if (!_loggedFit)
         {
             _loggedFit = true;
@@ -1206,14 +1216,7 @@ internal partial class OstyModelPreviewPanel : Control
                 return false;
             }
 
-            var box = Size;
-            var availableW = Math.Max(32f, box.X - ModelInset * 2);
-            var availableH = Math.Max(32f, box.Y);
-            var scale = Math.Min(availableW / size.X, availableH / size.Y) * 0.85f;
-            _spine.Scale = Vector2.One * scale;
-            _spine.Position = new Vector2(
-                box.X / 2f - bounds.GetCenter().X * scale,
-                box.Y / 2f - bounds.GetCenter().Y * scale);
+            if (!TryFrameModel(_spine, bounds, out var scale)) return false;
             if (!_loggedFit)
             {
                 _loggedFit = true;
@@ -1226,6 +1229,23 @@ internal partial class OstyModelPreviewPanel : Control
         {
             return false;
         }
+    }
+
+    private bool TryFrameModel(Node2D model, Rect2 bounds, out float scale)
+    {
+        var panel = new Rect2(ModelInset, 0, Size.X - ModelInset, Size.Y);
+        var area = FrameworkModelPreview.ExpandSelectPreviewWidth(panel.Grow(-8));
+        scale = 0;
+        if (FrameworkModelPreview.FitBounds(bounds, area) is not { } fit) return false;
+
+        scale = fit.Scale;
+        model.Scale = Vector2.One * scale;
+        model.Position = area.GetCenter() - bounds.GetCenter() * scale;
+        var choice = OstySkinChoices.Current("osty");
+        if (choice == RandomCharacterSkinPolicy.OptionId)
+            choice = SkinService.GetDisplayedSelection("osty");
+        SelectPreviewAdjustments.Apply("osty", choice, model, this);
+        return true;
     }
 
     private void ClearModel()

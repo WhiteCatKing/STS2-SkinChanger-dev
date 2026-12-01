@@ -2675,7 +2675,7 @@ internal sealed partial class SkinCatalog : IDisposable
                     // 否则它的激活门槛（所有分组同时选中）永远满足不了。这条日志是玩家反馈
                     // “调一个分组、另一个分组跟着还原”时的唯一线索。
                     ModLog.Info(
-                        $"分组 {ownedGroupId} 的皮肤 {displacedProviderId} 被 {requestedProviderId} 接管，退回原版。");
+                        $"分组 {ownedGroupId} 的皮肤 {displacedProviderId} 被 {requestedProviderId} 接管，退回原版。触发分组：{groupId}。");
                     updates[ownedGroupId] = BaseOptionId;
                 }
             }
@@ -6899,6 +6899,16 @@ internal sealed partial class SkinCatalog : IDisposable
             knownCharacterGroupIds);
         foreach (var index in indexes)
         {
+            if (knownGroupIds.Contains("osty") && TomJerryOstyCompat.FindActor(index) is { } tom)
+            {
+                if (!groups.TryGetValue("osty", out var companion))
+                    groups.Add("osty", companion = new SkinGroup("osty", DisplayName("osty")));
+                companion.Options.RemoveAll(option =>
+                    option.Id.Equals(index.Mod.Id, StringComparison.OrdinalIgnoreCase));
+                companion.Options.Add(new SkinOption(index.Mod.Id, index.Mod.Name,
+                    new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase) { [tom.SourcePath] = tom },
+                    IsRuntimeProvider: true) { ProviderRootPath = index.Mod.RootPath });
+            }
             if (!knownGroupIds.Contains("osty") || BlueWitchHandCompat.FindAssets(index) is not { } hand)
                 continue;
             if (groups.TryGetValue("necrobinder", out var owner))

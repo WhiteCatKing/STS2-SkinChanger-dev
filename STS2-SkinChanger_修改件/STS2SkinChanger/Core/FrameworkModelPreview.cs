@@ -175,6 +175,13 @@ internal static class FrameworkModelPreview
         return area;
     }
 
+    // Give wide poses some room for weapons and wings without giving up the vertical limit.
+    internal static Rect2 ExpandSelectPreviewWidth(Rect2 area)
+    {
+        var overflow = Math.Min(area.Size.X * 0.14f, 36f);
+        return area.GrowSide(Side.Left, overflow).GrowSide(Side.Right, overflow);
+    }
+
     internal static Rect2 MeasureCaptureSeed(NCreatureVisuals visuals)
     {
         Rect2? result = null;

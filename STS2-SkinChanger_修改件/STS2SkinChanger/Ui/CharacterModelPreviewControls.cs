@@ -106,7 +106,6 @@ internal partial class CharacterModelPreviewPanel : Control
         _frame = info.GetNodeOrNull<Control>("NinePatchRect") ?? info;
         // A passive hover target for the grip; clicks still propagate and do not change skins.
         MouseFilter = MouseFilterEnum.Pass;
-        ClipContents = true;
         BuildInterface();
         BuildDockHint();
         DraggableSkinControl.AttachWithHandle(screen, this, _dragHandle,

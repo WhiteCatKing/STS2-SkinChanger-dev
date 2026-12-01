@@ -45,6 +45,10 @@ internal static class FrameworkModelPreviewTests
             [new Rect2(-161, -337, 308, 429), new Rect2(-142, 10, 275.8f, 52.5f)])!;
         Require(nativeArea.IsEqualApprox(new Rect2(-149, -325, 284, 323)),
             "实际原管理器使用负坐标背景和缩放过的页脚，适配必须避开名称与箭头。");
+        var expandWidth = AccessTools.Method(preview, "ExpandSelectPreviewWidth");
+        var selectArea = (Rect2)expandWidth.Invoke(null, [nativeArea])!;
+        Require(selectArea.IsEqualApprox(new Rect2(-185, -325, 356, 323)),
+            "选人预览只允许有限横向溢出，垂直范围仍须避开页脚。");
         var pathResolver = AccessTools.Method(preview, "ResolveCombatSpinePath")
             ?? throw new InvalidOperationException("预览没有消费按角色分发的战斗骨骼资源。");
         var routes = typeof(PreviewPathFixture).GetMethods(BindingFlags.Public | BindingFlags.Static);

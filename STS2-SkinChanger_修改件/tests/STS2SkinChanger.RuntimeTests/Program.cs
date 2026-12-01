@@ -209,6 +209,12 @@ if (args.Length == 3 && args[0] == "--test-private-merchant")
     return;
 }
 
+if (args.Length == 3 && args[0] == "--test-kaiser-crab-startup")
+{
+    KaiserCrabStartupTests.Run(args[1], args[2]);
+    return;
+}
+
 if (args.Length == 4 && args[0] == "--test-decimillipede-isolation")
 {
     DecimillipedeSkinIsolationTests.Run(args[1], args[2], args[3]);

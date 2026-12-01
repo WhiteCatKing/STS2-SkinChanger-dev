@@ -2904,6 +2904,8 @@ internal static class MultiplayerCreatureReadyScopePatch
         if (__instance.Entity == null) return;
         try { BlueWitchHandCompat.BindBattleVisual(__instance.Entity, __instance.Visuals); }
         catch (Exception error) { CombatAppearanceBoundary.Warn("BlueWitch Osty", error); }
+        try { TomJerryOstyCompat.BindBattleVisual(__instance.Entity, __instance.Visuals); }
+        catch (Exception error) { CombatAppearanceBoundary.Warn("Fencer Tom Osty", error); }
     }
 
     private static Exception? Finalizer(Exception? __exception, CombatAppearanceBoundary? __state)

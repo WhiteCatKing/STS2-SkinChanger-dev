@@ -3450,6 +3450,8 @@ internal static partial class ContextualSkinControls
         visuals = result;
         try { BlueWitchHandCompat.BindBattleVisual(creature, result); }
         catch (Exception error) { CombatAppearanceBoundary.Warn("BlueWitch Osty", error); }
+        try { TomJerryOstyCompat.BindBattleVisual(creature, result); }
+        catch (Exception error) { CombatAppearanceBoundary.Warn("Fencer Tom Osty", error); }
     }
 
     internal static void ApplySelectedProviderVisualPostfix(
@@ -3882,29 +3884,49 @@ internal static partial class ContextualSkinControls
             info.GetNodeOrNull<TextureRect>("%CharacterIcon") is not { } destination)
             return;
 
-        Control? avatar = null;
         try
         {
             var character = ModelDb.GetById<CharacterModel>(characterId);
-            // Match NTopBarPortrait by asking the same getter, including the selected
-            // provider's icon scene and the current variant's portrait override.
-            avatar = character.Icon;
+            if (ResolveRunPortrait(character) is { } portrait) destination.Texture = portrait;
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("Continue run portrait: " + exception.GetBaseException().Message);
+        }
+    }
+
+    internal static Texture2D? ResolveRunPortrait(CharacterModel character)
+    {
+        var group = character.Id.Entry.ToLowerInvariant();
+        if (VariantPortraits.Resolve(group, "run", 1) is { } variant) return variant;
+        var provider = SkinService.GetSelectedRuntimeProvider(group);
+        var path = CanonicalImagePath($"ui/top_panel/character_icon_{group}.png");
+        if (provider != null && SkinService.ShouldDeferCharacterIconResourceToExternalRuntime(group, path) &&
+            ManagedSkinModLoader.GetActiveProviderAssembly(provider) == null &&
+            ManagedSkinModLoader.TryGetProviderAssemblyForInspection(provider, out var assembly) &&
+            assembly != null)
+        {
+            var replayed = SkinService.WithRuntimeResources(group, Array.Empty<string>(), _ =>
+                CharacterStripPortraits.ReplayRunIcon(assembly, character, null),
+                includeProviderDependencies: true);
+            if (replayed != null) return replayed;
+        }
+
+        var avatar = character.Icon;
+        if (avatar == null) return character.IconTexture;
+        try
+        {
             var textures = EnumerateTextureRects(avatar)
                 .Where(rect => rect.Visible && rect.Texture != null)
                 .Select(rect => rect.Texture!)
                 .Distinct()
                 .Take(2)
                 .ToArray();
-            if (textures.Length == 1) destination.Texture = textures[0];
-        }
-        catch (Exception exception)
-        {
-            ModLog.Warn("刷新继续游戏提示框头像失败：" + exception.GetBaseException().Message);
+            return textures.Length == 1 ? textures[0] : character.IconTexture;
         }
         finally
         {
-            if (avatar != null && GodotObject.IsInstanceValid(avatar) && avatar.GetParent() == null)
-                avatar.Free();
+            if (GodotObject.IsInstanceValid(avatar) && avatar.GetParent() == null) avatar.Free();
         }
     }
 
@@ -4861,7 +4883,11 @@ internal static class CardPoolFilterPortraits
         {
             foreach (var filter in Enumerate(screen))
             {
-                Apply(filter);
+                try { Apply(filter); }
+                catch (Exception exception)
+                {
+                    ModLog.Warn($"Card pool portrait {filter.Name}: {exception.GetBaseException().Message}");
+                }
             }
         }
         catch (Exception exception)
@@ -4931,26 +4957,12 @@ internal static class CardPoolFilterPortraits
         }
 
         var group = ContextualSkinControls.FindGroup(characterId);
-        if (group == null)
-        {
+        if (group == null || SkinService.GetDisplayedSelection(group.Id) == SkinCatalog.BaseOptionId)
             return null;
-        }
 
-        // 与 ReplaceCharacterTexture 同序：变体立绘优先，其次才是皮肤包自带的顶栏头像。
-        if (VariantPortraits.Resolve(group.Id, "run", 1) is { } variant)
-        {
-            return variant;
-        }
-
-        var path = ContextualSkinControls.CanonicalImagePath(
-            "ui/top_panel/character_icon_" + characterId + ".png");
-        if (!SkinService.SelectedSkinProvidesResource(group.Id, path) ||
-            SkinService.ShouldDeferCharacterIconResourceToExternalRuntime(group.Id, path))
-        {
-            return null;
-        }
-
-        return SkinService.GetOrLoadCharacterIconResource(group.Id, path) as Texture2D;
+        var character = ModelDb.AllCharacters.FirstOrDefault(model =>
+            model.Id.Entry.Equals(characterId, StringComparison.OrdinalIgnoreCase));
+        return character == null ? null : ContextualSkinControls.ResolveRunPortrait(character);
     }
 
     private static string? CharacterIdOf(string filterName)

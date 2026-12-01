@@ -55,9 +55,14 @@ internal static class QuitCacheCleanup
                 // 引擎关停时会等后台加载任务收尾；先把皮肤预加载队列清空，
                 // 避免「点退出后卡在 Steamworks shutdown 之后」的那种死等。
                 SkinPreloader.CancelAll();
+                ModLog.Info("[退出诊断] 已取消皮肤预加载，开始后台缓存清理。");
                 return Task.Run(() => QuitExitCleanup.Clean(SkinChangerPaths.Storage));
             },
-            () => { if (GodotObject.IsInstanceValid(__instance)) __instance.Quit(); },
+            // The cleanup continuation may run on a worker. Re-enter Godot on its main thread.
+            () => Callable.From(() =>
+            {
+                if (GodotObject.IsInstanceValid(__instance)) __instance.Quit();
+            }).CallDeferred(),
             ModLog.Info);
         if (canQuit) SkinService.ResetCardPortraitSession();
         return canQuit;

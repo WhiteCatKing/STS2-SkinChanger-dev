@@ -39,7 +39,7 @@ internal static class CharacterStripPortraits
             {
                 var name = info.methodName;
                 if (info.methodType == MethodType.Getter) name = "get_" + name;
-                if (name is "get_CharacterSelectIcon" or "get_CharacterSelectLockedIcon")
+                if (IsSupportedIconGetter(name))
                     targets.Add(AccessTools.Method(typeof(CharacterModel), name));
             }
             // A button-portrait postfix may also name its targets through TargetMethods
@@ -57,7 +57,7 @@ internal static class CharacterStripPortraits
                     if (resolver.Invoke(null, null) is IEnumerable<MethodBase> originals)
                         targets.AddRange(originals.Where(t => t != null && (getter
                             ? t.DeclaringType == typeof(CharacterModel) &&
-                              t.Name is "get_CharacterSelectIcon" or "get_CharacterSelectLockedIcon"
+                              IsSupportedIconGetter(t.Name)
                             : t.DeclaringType == typeof(NCharacterSelectButton) && t.Name == "Init")));
                 }
                 catch (Exception e) { ModLog.Warn("读取头像声明失败：" + e.GetBaseException().Message); }
@@ -68,10 +68,19 @@ internal static class CharacterStripPortraits
         return result;
     }
 
+    private static bool IsSupportedIconGetter(string? name) =>
+        name is "get_CharacterSelectIcon" or "get_CharacterSelectLockedIcon" or "get_IconTexture";
+
     internal static Texture2D? ReplayGetter(Assembly assembly, CharacterModel character, bool locked,
-        Texture2D? baseline)
+        Texture2D? baseline) => ReplayTextureGetter(assembly, character,
+        locked ? "get_CharacterSelectLockedIcon" : "get_CharacterSelectIcon", baseline);
+
+    internal static Texture2D? ReplayRunIcon(Assembly assembly, CharacterModel character, Texture2D? baseline) =>
+        ReplayTextureGetter(assembly, character, "get_IconTexture", baseline);
+
+    private static Texture2D? ReplayTextureGetter(Assembly assembly, CharacterModel character,
+        string name, Texture2D? baseline)
     {
-        var name = locked ? "get_CharacterSelectLockedIcon" : "get_CharacterSelectIcon";
         foreach (var callback in ReadContracts(assembly).Where(c => c.Target.Name == name))
         {
             var parameters = callback.Method.GetParameters();

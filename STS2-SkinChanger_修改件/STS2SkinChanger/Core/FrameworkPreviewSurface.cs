@@ -1,5 +1,6 @@
 using Godot;
 using MegaCrit.Sts2.Core.Helpers;
+using STS2SkinChanger.Ui;
 
 namespace STS2SkinChanger.Core;
 
@@ -12,6 +13,7 @@ internal partial class FrameworkPreviewSurface : Node2D
     private SubViewport _viewport = null!;
     private Sprite2D _display = null!;
     private string _groupId = "";
+    private string _skinId = "";
     private RenderedPreviewFraming? _framing;
     private bool _subscribed;
     private bool _started;
@@ -26,6 +28,7 @@ internal partial class FrameworkPreviewSurface : Node2D
         _container = container;
         _owner = owner;
         _groupId = groupId;
+        _skinId = SkinService.GetDisplayedSelection(groupId);
         var parentViewport = selector.GetViewport();
         _viewport = new SubViewport
         {
@@ -160,6 +163,8 @@ internal partial class FrameworkPreviewSurface : Node2D
         Rect2? footerRect = footer == null ? null :
             (inverse * footer.GetGlobalTransform()) * new Rect2(Vector2.Zero, footer.Size);
         var area = FrameworkModelPreview.PreviewArea(panelRect, footerRect);
+        if (_selector is CharacterModelPreviewPanel)
+            area = FrameworkModelPreview.ExpandSelectPreviewWidth(area);
         if (!area.HasArea() || !area.Position.IsFinite() || !area.Size.IsFinite())
             throw new InvalidOperationException("小模型预览区域尚未就绪。");
         var screenTransform = _container.GetScreenTransform();
@@ -171,6 +176,8 @@ internal partial class FrameworkPreviewSurface : Node2D
         _viewport.Size = resolution;
         _display.Position = area.Position;
         _display.Scale = area.Size / (Vector2)resolution;
+        if (_selector is CharacterModelPreviewPanel)
+            SelectPreviewAdjustments.Apply(_groupId, _skinId, _display, _selector);
     }
 
     private void Present()

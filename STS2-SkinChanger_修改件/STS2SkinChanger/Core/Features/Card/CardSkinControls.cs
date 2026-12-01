@@ -561,13 +561,13 @@ internal static class CardSkinControls
         // UI mods can add their own overlays after baseline capture. Keep our node ownership
         // across repeated UpdateVisuals/tree re-entry until a real refresh releases it.
         PresentationLayouts.GetValue(card, static _ => new CardPresentationState([]));
-        ApplyManagedCardPresentation(card, presentation, externalOwnership.Text);
+        ApplyManagedCardPresentation(card, presentation, externalOwnership);
     }
 
     private static void ApplyManagedCardPresentation(
         NCard card,
         CardPresentationDefinition presentation,
-        bool preserveExternalText)
+        ExternalCardVisualOwnership externalOwnership)
     {
         var portrait = card.GetNodeOrNull<TextureRect>("%Portrait");
         var portraitBorder = card.GetNodeOrNull<TextureRect>("%PortraitBorder");
@@ -615,6 +615,8 @@ internal static class CardSkinControls
             SetVisible(frame, false);
             SetVisible(banner, false);
             SetVisible(ancientPortrait, true);
+            if (ancientPortrait != null && !externalOwnership.Portrait)
+                ancientPortrait.StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered;
             SetVisible(ancientGlass, true);
             SetVisible(ancientBorder, true);
             SetVisible(ancientTextBg, true);
@@ -792,7 +794,7 @@ internal static class CardSkinControls
             SetVisible(highlight, highlightVisible && layout == CardPresentationLayout.Normal);
             SetVisible(ancientHighlight, highlightVisible && useAncientLayout);
         }
-        if (!preserveExternalText)
+        if (!externalOwnership.Text)
         {
             ApplyTypePlaqueVisibility(card, presentation);
             SetVisible(
