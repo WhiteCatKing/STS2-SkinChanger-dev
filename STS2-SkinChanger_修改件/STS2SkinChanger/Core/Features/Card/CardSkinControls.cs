@@ -43,6 +43,7 @@ internal static class CardSkinControls
     private const float CardVisualBottomEdge = 211f;
     private const string NormalTextBackgroundOverlayName = "STS2ManagedNormalTextBackgroundOverlay";
     private const string FullFrameOverlayName = "STS2ManagedFullFrameOverlay";
+    private const string FullFrameArtworkName = "STS2ManagedFullFrameArtwork";
     private const string AncientBorderPath =
         "res://images/atlases/compressed.sprites/card_template/ancient_card_border.tres";
     private const string AncientBannerPath =
@@ -832,13 +833,9 @@ internal static class CardSkinControls
         TextureRect? ancientTextBg,
         TextureRect? ancientBanner)
     {
-        ApplyTexture(card, frame, presentation.Frame);
-        if (frame != null)
-        {
-            frame.Material = null;
-        }
-
-        SetVisible(frame, presentation.FrameVisible ?? true);
+        var artwork = BindFullFrameArtwork(card, frame, presentation);
+        if (artwork == null) return;
+        SetVisible(frame, false);
         SetVisible(portrait, presentation.PortraitVisible ?? false);
         SetVisible(portraitBorder, presentation.PortraitBorderVisible ?? false);
         SetVisible(ancientPortrait, false);
@@ -898,6 +895,7 @@ internal static class CardSkinControls
 
         foreach (var node in new Node?[]
                  {
+                     artwork,
                      ancientBorder,
                      ancientTextBg,
                      overlay,
@@ -914,6 +912,51 @@ internal static class CardSkinControls
                 parent.MoveChild(node, parent.GetChildCount() - 1);
             }
         }
+        if (artwork != null) SendPresentationBehindCardVfx(card, artwork);
+    }
+
+    private static TextureRect? BindFullFrameArtwork(
+        NCard card, TextureRect? frame, CardPresentationDefinition presentation)
+    {
+        if (frame?.GetParent() is not Control parent) return null;
+        var texture = string.IsNullOrWhiteSpace(presentation.Frame) ? null :
+            SkinService.LoadCardPresentationResource<Texture2D>(card.Model!, presentation.Frame);
+        var artwork = parent.GetNodeOrNull<TextureRect>(FullFrameArtworkName);
+        if (texture == null)
+        {
+            if (artwork != null) artwork.Visible = false;
+            return null;
+        }
+        if (artwork == null)
+        {
+            artwork = new TextureRect
+            {
+                Name = FullFrameArtworkName,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            parent.AddChild(artwork);
+            TrackAddedPresentationNode(card, artwork);
+        }
+
+        artwork.AnchorLeft = frame.AnchorLeft;
+        artwork.AnchorTop = frame.AnchorTop;
+        artwork.AnchorRight = frame.AnchorRight;
+        artwork.AnchorBottom = frame.AnchorBottom;
+        artwork.OffsetLeft = frame.OffsetLeft;
+        artwork.OffsetTop = frame.OffsetTop;
+        artwork.OffsetRight = frame.OffsetRight;
+        artwork.OffsetBottom = frame.OffsetBottom;
+        artwork.ExpandMode = frame.ExpandMode;
+        artwork.StretchMode = frame.StretchMode;
+        artwork.PivotOffset = frame.PivotOffset;
+        artwork.Scale = frame.Scale;
+        artwork.Rotation = frame.Rotation;
+        artwork.ZIndex = frame.ZIndex;
+        artwork.ZAsRelative = frame.ZAsRelative;
+        artwork.SelfModulate = frame.SelfModulate;
+        artwork.Texture = texture;
+        artwork.Visible = presentation.FrameVisible ?? true;
+        return artwork;
     }
 
     private static string DefaultAncientTextBackgroundPath(CardModel card)

@@ -127,7 +127,12 @@ internal static class CardPresentationLifecycleTests
         CardSkinControls.RestoreBaselineLayout(_card);
         Require(!Removed.Contains(_foreign), "presentation cleanup destroyed another mod's late-added UI root");
         Require(Removed.Contains(owned), "repeated refresh lost ownership of our own overlay");
-        foreach (var factory in new[] { "ApplyManagedFullFrameArt", "ApplyNormalTextBackground" })
+        var fullFrame = PatchProcessor.GetOriginalInstructions(AccessTools.Method(Controls, "ApplyManagedFullFrameArt"));
+        Require(fullFrame.Any(instruction => Equals(instruction.operand, AccessTools.Method(Controls, "BindFullFrameArtwork"))),
+            "full-frame packs must use the shared artwork layer, including cards not used by the regression report");
+        Require(!fullFrame.Any(instruction => Equals(instruction.operand, AccessTools.Method(Controls, "ApplyTexture"))),
+            "full-frame art must not render through the native Frame, which UI mods may hide");
+        foreach (var factory in new[] { "ApplyManagedFullFrameArt", "BindFullFrameArtwork", "ApplyNormalTextBackground" })
             Require(PatchProcessor.GetOriginalInstructions(AccessTools.Method(Controls, factory))
                 .Any(instruction => Equals(instruction.operand, AccessTools.Method(Controls, "TrackAddedPresentationNode"))),
                 factory + " must register the nodes it actually creates");
