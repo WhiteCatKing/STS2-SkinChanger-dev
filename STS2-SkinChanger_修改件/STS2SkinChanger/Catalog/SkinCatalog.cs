@@ -9411,7 +9411,12 @@ internal sealed partial class SkinCatalog : IDisposable
         string providerId,
         string sourcePath)
     {
-        var canonicalPath = CanonicalizeRuntimeProviderPath(providerId, sourcePath);
+        // The Workshop provider routes CharacterModel.CreateVisuals to this private scene.
+        // Map it into the selected overlay before filtering the provider's original prefix.
+        var canonicalPath = providerId.Equals("NecrobinderSkinMod", StringComparison.OrdinalIgnoreCase) &&
+                            sourcePath.Equals("res://NecrobinderSkinMod/necrobinder_skin.tscn", StringComparison.OrdinalIgnoreCase)
+            ? "res://scenes/creature_visuals/necrobinder.tscn"
+            : CanonicalizeRuntimeProviderPath(providerId, sourcePath);
         var identity = TryGetRuntimeProviderGroup(sourcePath) ??
                        TryGetPrimaryGroup(canonicalPath) ??
                        TryGetCharacterSelectIconGroup(canonicalPath) ??
