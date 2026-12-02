@@ -14,7 +14,9 @@ namespace STS2SkinChanger.Core;
 internal static class BlueWitchHandCompat
 {
     internal const string Provider = "BlueWitchNecroHand__";
-    private const string Media = "res://BlueWitchNecroHand__/media/";
+    internal const string FullProvider = "BlueWitchNecrobinder";
+
+    private static string Media(string providerId) => $"res://{providerId}/media/";
     private const string SpriteName = "SkinChangerBlueWitchHand";
     private static readonly (string Animation, string Source)[] Clips =
     [
@@ -25,12 +27,13 @@ internal static class BlueWitchHandCompat
 
     internal static Dictionary<string, ResourceAsset>? FindAssets(PckResourceIndex index)
     {
-        if (!index.Mod.Id.Equals(Provider, StringComparison.OrdinalIgnoreCase)) return null;
+        var providerId = index.Mod.ResourceNamespaceId;
+        if (!IsHandProvider(providerId) && !IsFullProvider(providerId)) return null;
         var paths = Clips.Select(clip => clip.Source + ".png").Append("sprites.dat");
         var assets = new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in paths)
         {
-            var path = Media + name;
+            var path = Media(providerId) + name;
             if (index.TryBuildAsset(path) is not { } asset ||
                 !asset.Files.Any(file => file.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
                 return null;
@@ -54,8 +57,11 @@ internal static class BlueWitchHandCompat
     }
 
     private static bool IsHand(SkinOption option) =>
-        option.EffectiveProviderId.Equals(Provider, StringComparison.OrdinalIgnoreCase) &&
-        option.Assets.ContainsKey(Media + "sprites.dat");
+        option.Assets.ContainsKey(Media(Provider) + "sprites.dat") ||
+        option.Assets.ContainsKey(Media(FullProvider) + "sprites.dat");
+
+    internal static bool IsFullProvider(string? providerId) =>
+        string.Equals(providerId, FullProvider, StringComparison.OrdinalIgnoreCase);
 
     // SkinChanger draws this package from its PCK frames. Its own DLL is the same author code as
     // the whole-character pack (AttachMother, MotherPositionPatch), so it must never be registered
@@ -65,9 +71,11 @@ internal static class BlueWitchHandCompat
 
     private static AnimatedSprite2D CreateSprite(SkinOption option)
     {
+        var media = option.Assets.ContainsKey(Media(FullProvider) + "sprites.dat")
+            ? Media(FullProvider) : Media(Provider);
         byte[] Read(string name)
         {
-            var path = Media + name;
+            var path = media + name;
             return option.Assets[path].Files.First(file =>
                 file.Path.Equals(path, StringComparison.OrdinalIgnoreCase)).Read();
         }

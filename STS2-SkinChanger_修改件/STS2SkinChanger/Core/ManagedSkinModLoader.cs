@@ -1556,6 +1556,7 @@ internal static class ManagedSkinModLoader
             IndependentFoolSkinCompat.Prepare(assembly);
             RedHoodCompanionCompat.Prepare(assembly);
             BlueWitchCompanionCompat.Prepare(assembly);
+            StagePalettePages.Prepare(assembly);
             var initializerTypes = runsAuthorInitializer
                 ? GetLoadableTypes(assembly)
                     .Select(type => (Type: type, Attribute: type.GetCustomAttribute<ModInitializerAttribute>()))

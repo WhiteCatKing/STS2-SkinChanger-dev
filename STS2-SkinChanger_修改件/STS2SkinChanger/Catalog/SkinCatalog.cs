@@ -6911,12 +6911,14 @@ internal sealed partial class SkinCatalog : IDisposable
             }
             if (!knownGroupIds.Contains("osty") || BlueWitchHandCompat.FindAssets(index) is not { } hand)
                 continue;
-            if (groups.TryGetValue("necrobinder", out var owner))
+            var isLocalHand = BlueWitchHandCompat.IsHandProvider(index.Mod.ResourceNamespaceId);
+            if (isLocalHand && groups.TryGetValue("necrobinder", out var owner))
                 owner.Options.RemoveAll(option => option.EffectiveProviderId.Equals(index.Mod.Id, StringComparison.OrdinalIgnoreCase));
             if (!groups.TryGetValue("osty", out var osty))
                 groups.Add("osty", osty = new SkinGroup("osty", DisplayName("osty")));
             osty.Options.RemoveAll(option => option.EffectiveProviderId.Equals(index.Mod.Id, StringComparison.OrdinalIgnoreCase));
-            osty.Options.Add(new SkinOption(index.Mod.Id, "小魔女单独手部", hand, ProviderId: index.Mod.Id));
+            osty.Options.Add(new SkinOption(index.Mod.Id, isLocalHand ? "小魔女单独手部" : index.Mod.Name,
+                hand, ProviderId: index.Mod.Id));
         }
         AddManagedMonsterSceneOptions(indexes, groups, knownGroupIds);
         AddRuntimeMonsterVisualModeOptions(indexes, groups);

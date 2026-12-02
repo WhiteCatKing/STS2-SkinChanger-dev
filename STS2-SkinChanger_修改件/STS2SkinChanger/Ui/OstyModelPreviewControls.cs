@@ -25,6 +25,7 @@ internal static class OstyModelPreviewControls
     internal const string PanelName = "STS2OstyModelPreview";
     private const string OstySkeletonPath = "res://animations/monsters/osty/osty_skel_data.tres";
     private const string OstyScenePath = "res://scenes/creature_visuals/osty.tscn";
+    private const string TlipocaProvider = "Tlipoca";
     private const string ImpostorDisplayPath = "res://osty_defect/display_select.tres";
 
     internal static bool IsEnabled => CharacterModelPreviewControls.IsEnabled;
@@ -116,6 +117,27 @@ internal static class OstyModelPreviewControls
         }
 
         var option = string.IsNullOrEmpty(groupId) ? null : SkinService.GetCompanionSelectedOption(groupId);
+        if (option?.EffectiveProviderId.Equals(TlipocaProvider, StringComparison.OrdinalIgnoreCase) == true &&
+            LoadSceneForPreview(groupId, OstyScenePath) is { } tlipocaScene)
+        {
+            // Tlipoca declares its Spine resource inside the scene instead of replacing osty_skel_data.tres.
+            var instance = tlipocaScene.Instantiate();
+            try
+            {
+                if (instance.GetNodeOrNull<Node2D>("Visuals") is { } spine &&
+                    spine.IsClass("SpineSprite"))
+                {
+                    using var declared = spine.Get("skeleton_data_res");
+                    if (declared.AsGodotObject() is Resource skeleton)
+                    {
+                        path = OstyScenePath;
+                        return skeleton;
+                    }
+                }
+            }
+            finally { instance.Free(); }
+        }
+
         var own = option?.Assets.Keys.FirstOrDefault(key =>
             key.EndsWith(".tres", StringComparison.OrdinalIgnoreCase) &&
             key.Contains("skel_data", StringComparison.OrdinalIgnoreCase));
@@ -165,7 +187,7 @@ internal static class OstyModelPreviewControls
         }
 
         var option = SkinService.GetCompanionSelectedOption(groupId);
-        if (option == null)
+        if (option == null || option.EffectiveProviderId.Equals(TlipocaProvider, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -1221,6 +1243,15 @@ internal partial class OstyModelPreviewPanel : Control
         if (_spine is not { } root || !GodotObject.IsInstanceValid(root) || !Alive())
         {
             return false;
+        }
+
+        // The saved Tom adjustment was calibrated against the original 0.4x centered preview.
+        if (root.HasMeta(TomJerryOstyCompat.PreviewActorMeta))
+        {
+            root.Scale = Vector2.One * 0.4f;
+            root.Position = Size / 2f;
+            SelectPreviewAdjustments.Apply("osty", TomJerryOstyCompat.ProviderId, root, this);
+            return true;
         }
 
         var bounds = MeasureSceneBounds(root, preferDrawnBounds: true);

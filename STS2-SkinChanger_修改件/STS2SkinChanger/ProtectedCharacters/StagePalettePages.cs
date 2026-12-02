@@ -10,9 +10,29 @@ namespace STS2SkinChanger.Core;
 
 internal static class StagePalettePages
 {
+    private const string JoanAssembly = "JoanofArcIroncladHpwear";
+    private static readonly Harmony Patcher = new(Entry.ModId + ".joan-palette-pages");
+
+    internal static void Prepare(Assembly assembly)
+    {
+        if (!string.Equals(assembly.GetName().Name, JoanAssembly, StringComparison.OrdinalIgnoreCase) ||
+            assembly.GetType(JoanAssembly + ".Palette") is not { } palette ||
+            AccessTools.DeclaredMethod(palette, "BuildPage", [typeof(Shader), typeof(string)]) is not { } buildPage ||
+            Harmony.GetPatchInfo(buildPage)?.Owners.Contains(Patcher.Id) == true)
+            return;
+
+        Patcher.Patch(buildPage, prefix: new HarmonyMethod(typeof(StagePalettePages), nameof(AllowBuildPage)));
+    }
+
+    // The shared executor can start with the one-stage SFW pack mounted. A missing second
+    // stage must not put the author's palette into its permanent failed state.
+    private static bool AllowBuildPage(string __1) =>
+        __1 is not ("s2_ironclad" or "s2_restsite") ||
+        Godot.FileAccess.FileExists($"res://joanofarcironcladhpwear/palette/{__1}/index.png");
+
     internal static void Ensure(ProviderSettingsVariantOptions.SettingsVariantContract selected, Type palette, string? skeletonPath)
     {
-        if (!selected.AssemblyName.Equals("JoanofArcIroncladHpwear", StringComparison.OrdinalIgnoreCase)) return;
+        if (!selected.AssemblyName.Equals(JoanAssembly, StringComparison.OrdinalIgnoreCase)) return;
         var key = System.IO.Path.GetFileNameWithoutExtension(skeletonPath);
         if (key is not ("s1_charselect" or "s2_charselect" or "s3_charselect")) return;
         if (AccessTools.Field(palette, "Pages")?.GetValue(null) is not IDictionary pages || pages.Contains(key)) return;

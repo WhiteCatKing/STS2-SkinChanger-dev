@@ -114,8 +114,14 @@ internal static class TomJerryOstyCompat
             PlaceBehindOwner: backRow);
     }
 
-    internal static Node2D? AttachPreview(Node parent, SkinOption? option) =>
-        AttachActor(parent, option, "OstyPreviewScene", 1f, false);
+    internal const string PreviewActorMeta = "sts2sc_tom_preview";
+
+    internal static Node2D? AttachPreview(Node parent, SkinOption? option)
+    {
+        var actor = AttachActor(parent, option, "OstyPreviewScene", 1f, false);
+        actor?.SetMeta(PreviewActorMeta, true);
+        return actor;
+    }
 
     internal static void BindBattleVisual(Creature creature, NCreatureVisuals visuals)
     {
