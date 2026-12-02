@@ -1,10 +1,11 @@
-## 1.0.43（2026-12-02，工坊正式版候选：云实测通过，待云上传）
+## 1.0.43（2026-12-02，工坊正式版：云于 2026-12-02 19:52(+08) 上传）
 汇总 1.0.42 上线后的全部内测（1.0.42.5–1.0.42.7）；工坊改动说明（中英）在 `workshop/workshop.json` 的 `changeNote`。
 - 1.0.42.5（白猫，`0a1a22c`，交接 `docs/handoff/2026-12-01_白猫_1.0.42.5维修日志与审核交接.md`）：扩展提供者头像回放、帝皇蟹重启保留整套选择、剑客汤姆作为独立奥斯提、选人预览取景与按 ID 微调（`SelectPreviewAdjustments`）、退出清理回主线程、先古卡面 `KeepAspectCovered`。
 - 12-02（白猫，`2372da6`、`e80b023`、`414b2a5`）：独立地图标记包原生加载并优先（`StandaloneMapMarkers`）、整卡底图独立图层（`BindFullFrameArtwork`）、亡灵契约师私有场景映射（`TryGetRuntimeProviderAsset`）。
 - 1.0.42.7（云，`b7f5f0c`、`862e234`、`7cd7e3a`，交接 `docs/handoff/2026-12-02_云_1.0.42.7低内存与剑客汤姆.md`）：低内存时纯代码皮肤沿用原版场景、内存压力不写 30 秒熔断、奥斯提预览刷新；剑客汤姆跟随 / 读档 / 篝火 / 取景。
 - 版本：公开 1.0.43，内测 1.0.43.0（csproj 四字段、`Entry.InternalTestVersion`、`SkinChanger.json`、`workshop.json`）；14 语言 `localizations.json` 与英文简介只改版本行；`featureUpdate` 未动。
 - 实机：云在测试版 v0.114.0 上验收 1.0.42.7（ReleaseBeta 构建）通过。
+- 工坊：WorkshopPublisher 上传并核对 15 种语言简介通过；服务器文件大小 4,213,927 B（三文件之和），简介协助开发名单加上 Claude 与 Gemini。
 ## 1.0.42（2026-12-01，工坊正式版：白猫已上传）
 汇总 1.0.41 上线后的全部内测（1.0.41.1–1.0.41.36）。逐项说明见各内测提交与 `STS2-SkinChanger_修改件/docs/维修日志_1.0.41.21.md`、`_22`、`_23`、`_35`、`_36`；工坊改动说明（中英）在 `workshop/workshop.json` 的 `changeNote`。
 - 1.0.41.1–1.0.41.16（白猫，`2833695`、`05edf34`）：假商人售货背景与图鉴购物预览、火堆与假商人局内换肤、蒂菲拉与 Orchis 选人适配、选人 UI 退场（`CharacterSelectUiScope`）与缓存重开、继续游戏头像。
