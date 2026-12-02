@@ -2302,6 +2302,7 @@ internal static class RestSitePlayerAppearancePatch
     {
         var providerId = MerchantRuntimeAppearance.GetSelectedLocalCharacterProvider();
         ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(__instance, providerId);
+        TomJerryOstyCompat.DeduplicateRestSiteRoom(__instance);
     }
 }
 

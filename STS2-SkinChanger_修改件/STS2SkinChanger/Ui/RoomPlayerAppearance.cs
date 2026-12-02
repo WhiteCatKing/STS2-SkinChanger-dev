@@ -76,6 +76,7 @@ internal static class RoomPlayerAppearance
         if (index % 2 == 1) replacement.FlipX();
         ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(
             room, MerchantRuntimeAppearance.GetSelectedLocalCharacterProvider());
+        TomJerryOstyCompat.DeduplicateRestSiteRoom(room);
         return replacement;
     }
 

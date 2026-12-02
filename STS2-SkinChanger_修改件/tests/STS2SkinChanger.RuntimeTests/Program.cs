@@ -2012,6 +2012,7 @@ Gate.Run("CompanionManualChoiceTests", () => CompanionManualChoiceTests.Run());
 Gate.Run("InRunCompanionFollowDropdownTests", () => InRunCompanionFollowDropdownTests.Run());
 Gate.Run("CompanionImpostorFollowOwnershipTests", () => CompanionImpostorFollowOwnershipTests.Run());
 Gate.Run("BlueWitchCompanionGateTests", () => BlueWitchCompanionGateTests.Run());
+Gate.Run("TomJerryOstyCompatTests", () => TomJerryOstyCompatTests.Run());
 Gate.Run("CardLibraryMemoryTests", () => CardLibraryMemoryTests.Run());
 Console.WriteLine("Skin Changer runtime patch target tests passed.");
 Gate.Run("RequiredLibraryVisualGuardTests", () => RequiredLibraryVisualGuardTests.Run(args));

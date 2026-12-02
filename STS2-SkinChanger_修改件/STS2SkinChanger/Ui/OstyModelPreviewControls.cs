@@ -1159,8 +1159,61 @@ internal partial class OstyModelPreviewPanel : Control
             }
         }
 
+        if (!any)
+        {
+            // Custom-drawn Node2D actors (e.g. GDScript polygon renderers with no Sprite2D) may
+            // expose a local `bounds: Rect2` property computed from their rendered geometry.
+            foreach (var node2D in EnumerateNode2Ds(root))
+            {
+                if (TryReadNodeBounds(node2D) is { } localBounds)
+                {
+                    Accumulate(node2D, localBounds);
+                }
+            }
+        }
+
         if (any) return result;
         return authoredBounds;
+    }
+
+    private static readonly StringName BoundsPropertyName = new("bounds");
+
+    private static IEnumerable<Node2D> EnumerateNode2Ds(Node root)
+    {
+        if (root is Node2D self)
+        {
+            yield return self;
+        }
+
+        foreach (var child in root.GetChildren())
+        {
+            foreach (var descendant in EnumerateNode2Ds(child))
+            {
+                yield return descendant;
+            }
+        }
+    }
+
+    internal static Rect2? TryReadNodeBounds(Node2D node)
+    {
+        try
+        {
+            using var raw = node.Get(BoundsPropertyName);
+            if (raw.VariantType != Variant.Type.Rect2)
+            {
+                return null;
+            }
+
+            var bounds = raw.AsRect2();
+            return bounds.Position.IsFinite() && bounds.Size.IsFinite() &&
+                   bounds.Size.X > 1f && bounds.Size.Y > 1f
+                ? bounds
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private bool FitScene()
@@ -1242,7 +1295,8 @@ internal partial class OstyModelPreviewPanel : Control
         model.Scale = Vector2.One * scale;
         model.Position = area.GetCenter() - bounds.GetCenter() * scale;
         var choice = OstySkinChoices.Current("osty");
-        if (choice == RandomCharacterSkinPolicy.OptionId)
+        if (choice == RandomCharacterSkinPolicy.OptionId ||
+            choice == OstySkinChoices.FollowOwnerOptionId)
             choice = SkinService.GetDisplayedSelection("osty");
         SelectPreviewAdjustments.Apply("osty", choice, model, this);
         return true;

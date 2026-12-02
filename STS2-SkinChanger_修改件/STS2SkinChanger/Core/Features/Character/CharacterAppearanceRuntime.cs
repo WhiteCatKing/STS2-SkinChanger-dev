@@ -1393,11 +1393,20 @@ internal static class CharacterAppearanceRuntime
                         selection,
                         SkinService.Config.CompanionSelectionDecoupled))
                 {
+                    if (groupId.Equals("osty", StringComparison.OrdinalIgnoreCase))
+                    {
+                        TomJerryOstyCompat.RefreshActiveRestSite();
+                    }
+
                     return;
                 }
             }
 
             var errors = ApplyRunAppearanceRefresh(groups, "随从外观切换");
+            if (groupId.Equals("osty", StringComparison.OrdinalIgnoreCase))
+            {
+                TomJerryOstyCompat.RefreshActiveRestSite();
+            }
             if (errors.Count > 0)
             {
                 ModLog.Warn("随从外观已保存，但部分实战外观将在下次创建时生效：" +
@@ -2164,6 +2173,7 @@ internal static class CharacterAppearanceRuntime
         {
             ManagedSkinModLoader.ReplaySelectedNodeReadyBehavior(providerId, creature);
         }
+        TomJerryOstyCompat.DeduplicateBattleActor(creature);
         ManagedSlotVisibilityBridge.BindPlayerScene(creature.Visuals, creature.Entity.Player);
     }
 

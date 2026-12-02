@@ -15,7 +15,6 @@ internal static class SelectPreviewAdjustments
         ["ironclad|战士哥 驼鹿NSFW全脱"] = new(50, -37, 1.19f),
         ["ironclad|ironcladSkin"] = new(-92, -75, 1.38f),
         ["osty|guwang"] = new(-45, 0, 1f),
-        ["osty|Hcxmmx_TomAndJerry_Skin"] = new(66, 121, 1.74f),
     };
 
     internal static void Apply(string groupId, string skinId, Node2D model, Control panel)
