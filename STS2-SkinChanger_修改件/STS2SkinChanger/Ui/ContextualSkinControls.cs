@@ -2183,6 +2183,7 @@ internal static partial class ContextualSkinControls
             CharSelectStageCycle.Attach(screen, character);
             ProviderModeSelectOverlayBridge.Attach(screen, character);
             ProviderModeSelectOverlayBridge.SyncModeBackgroundClickPassthrough(screen, character);
+            RefreshAllowedOstyPreview(screen);
             return;
         }
 
@@ -2226,6 +2227,7 @@ internal static partial class ContextualSkinControls
                 CharSelectStageCycle.Attach(screen, character);
                 ProviderModeSelectOverlayBridge.Attach(screen, character);
                 ProviderModeSelectOverlayBridge.SyncModeBackgroundClickPassthrough(screen, character);
+                RefreshAllowedOstyPreview(screen);
                 return;
             }
             catch (AppearanceResourceUnavailableException exception)
@@ -2243,8 +2245,9 @@ internal static partial class ContextualSkinControls
         }
 
         // 需要包含提供者依赖：DLL 提供者的场景可能引用其 PCK 里的编译脚本(.gdc)、导出场景(.scn)等。
-        SkinService.WithRuntimeResources(
+        SkinService.WithCharacterSelectBackgroundResources(
             groupId,
+            characterSelectPath,
             resourcePaths,
             resources =>
             {
@@ -2265,7 +2268,7 @@ internal static partial class ContextualSkinControls
                 }
                 else
                 {
-                    var scene = resources[characterSelectPath] as PackedScene;
+                    var scene = resources.GetValueOrDefault(characterSelectPath) as PackedScene;
                     if (scene == null && ProviderShipsCanonicalBackground(groupId, characterId))
                     {
                         throw new InvalidOperationException($"角色选角资源不是场景：{characterSelectPath}");
@@ -2292,7 +2295,8 @@ internal static partial class ContextualSkinControls
                 ReplaySelectedCharacterPresentation(screen, character, groupId);
                 return true;
             },
-            includeProviderDependencies: true);
+            () => RebuildCharacterSelectBackgroundWithoutRefreshingPortraits(
+                screen, character, groupId, characterSelectPath));
         RefreshLocalLobbyAvatar(screen);
         if (!CharacterModelPreviewControls.BindNow(screen, character))
             throw new AppearanceResourceUnavailableException("角色预览尚未就绪，停止提交不完整外观。");
@@ -2303,13 +2307,16 @@ internal static partial class ContextualSkinControls
         // A whole-character pack can draw the owner's companion itself (BlueWitchNecrobinder's
         // "mother" on OstyModelPreviewPanel.RefreshModel). Switching the owner's skin did not
         // refresh the companion preview, so it kept the previous look until something else did.
-        if (OstyModelPreviewControls.IsAllowed(screen))
-        {
-            OstyModelPreviewControls.Refresh(screen);
-        }
+        RefreshAllowedOstyPreview(screen);
         DescribeCharacterSelectBackground(screen, groupId, character);
         CharSelectPackRebindCompat.AfterRebuild(screen, groupId, SkinService.GetSelectedRuntimeProvider(groupId));
         CrossbowFoolSelectCompat.AfterRebuild(screen, groupId);
+    }
+
+    private static void RefreshAllowedOstyPreview(Control screen)
+    {
+        if (OstyModelPreviewControls.IsAllowed(screen))
+            OstyModelPreviewControls.Refresh(screen);
     }
 
     /// <summary>
@@ -2343,20 +2350,38 @@ internal static partial class ContextualSkinControls
     /// 按 getter 当前返回值补做一次背景替换。游戏只在进入选人界面时按该 getter 实例化一次背景，
     /// 换皮肤不会重跑，所以不做这一步就会一直显示上一个皮肤或原版的背景。
     /// </summary>
-    private static void ReplaceProviderDeclaredBackground(
+    private static bool ReplaceProviderDeclaredBackground(
         Control screen,
         CharacterModel character,
         string canonicalScenePath)
     {
         if (!TryResolveProviderDeclaredBackground(character, canonicalScenePath, out var scenePath, out var scene))
         {
-            return;
+            return false;
         }
 
         TakeOverCharacterSelectSceneCache(scenePath, scene);
         // 提供者场景的贴图、骨骼都在它自己的命名空间下，不能按规范路径的隔离资源去重绑。
         ReplaceCharacterBackground(screen, character, scene);
         ModLog.Info($"已按提供者声明的背景场景替换选角背景：{scenePath}");
+        return true;
+    }
+
+    private static bool RebuildCharacterSelectBackgroundWithoutRefreshingPortraits(
+        Control screen, CharacterModel character, string groupId, string scenePath)
+    {
+        if (!ReplaceProviderDeclaredBackground(screen, character, scenePath))
+        {
+            // Ignore the scene entry cached by the previous selection. Keep the original
+            // dependencies shared and leave the portraits in place during this rebuild.
+            var scene = ResourceLoader.Load<PackedScene>(scenePath, null, ResourceLoader.CacheMode.Ignore) ??
+                throw new InvalidOperationException($"角色选角资源不是场景：{scenePath}");
+            TakeOverCharacterSelectSceneCache(scenePath, scene);
+            ReplaceCharacterBackground(screen, character, scene);
+        }
+
+        ReplaySelectedCharacterPresentation(screen, character, groupId);
+        return true;
     }
 
     /// <summary>
@@ -2455,8 +2480,9 @@ internal static partial class ContextualSkinControls
             .Concat(texturePaths)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        SkinService.WithRuntimeResources(
+        SkinService.WithCharacterSelectBackgroundResources(
             groupId,
+            scenePath,
             resourcePaths,
             resources =>
             {
@@ -2493,9 +2519,9 @@ internal static partial class ContextualSkinControls
                 ReplaySelectedCharacterPresentation(screen, character, groupId);
                 return true;
             },
-            includeProviderDependencies: true);
+            () => RebuildCharacterSelectBackgroundWithoutRefreshingPortraits(screen, character, groupId, scenePath));
 
-        ModLog.Info($"已从隔离依赖路径重建完整 DLL 皮肤 {character.Id.Entry} 的选角展示。");
+        ModLog.Info($"已重建完整 DLL 皮肤 {character.Id.Entry} 的选角展示。");
         CharSelectPackRebindCompat.AfterRebuild(screen, groupId, SkinService.GetSelectedRuntimeProvider(groupId));
         CrossbowFoolSelectCompat.AfterRebuild(screen, groupId);
         DescribeCharacterSelectBackground(screen, groupId, character);
@@ -2521,32 +2547,27 @@ internal static partial class ContextualSkinControls
 
         var characterId = character.Id.Entry.ToLowerInvariant();
         var scenePath = CanonicalScenePath("screens/char_select/char_select_bg_" + characterId);
-        SkinService.WithRuntimeResources(
+        SkinService.WithCharacterRuntimeResources(
             group.Id,
             [scenePath],
             resources =>
             {
-                var scene = resources[scenePath] as PackedScene;
+                var scene = resources.GetValueOrDefault(scenePath) as PackedScene;
                 if (scene == null)
                 {
-                    // 这个包没有规范背景场景（它自己画一层），但可能通过 CharacterSelectBg 声明了自己的场景。
-                    if (TryResolveProviderDeclaredBackground(
-                            character,
-                            scenePath,
-                            out var declaredPath,
-                            out var declaredScene))
-                    {
-                        TakeOverCharacterSelectSceneCache(declaredPath, declaredScene);
-                        ReplaceCharacterBackground(screen, character, declaredScene);
-                        ModLog.Info($"已按提供者声明的背景场景替换选角背景：{declaredPath}");
-                        return true;
-                    }
-
+                    // A provider can draw its own layer or declare a private CharacterSelectBg.
+                    ReplaceProviderDeclaredBackground(screen, character, scenePath);
                     return false;
                 }
-
                 TakeOverCharacterSelectSceneCache(scenePath, scene);
                 ReplaceCharacterBackground(screen, character, scene, resources);
+                return true;
+            },
+            nativeFallback: () =>
+            {
+                // This postfix runs after the mode screen creates its native background.
+                ReplaceProviderDeclaredBackground(screen, character, scenePath);
+                ReplaySelectedCharacterPresentation(screen, character, group.Id);
                 return true;
             });
     }
@@ -3350,10 +3371,14 @@ internal static partial class ContextualSkinControls
             // owns the path so the overlay contains it, while runtime-provider gating stays on
             // the canonical family group.
             var sceneGroupId = SkinService.Catalog?.FindGroupIdForResourcePath(visualsPath) ?? group.Id;
-            replacement = SkinService.InstantiateRuntimeScene<NCreatureVisuals>(
+            replacement = SkinService.InstantiateRuntimeSceneOrKeepNative<NCreatureVisuals>(
                 sceneGroupId,
                 visualsPath,
                 () => RuntimeMonsterVisualModeBridge.ApplySelected(group.Id));
+            if (replacement == null)
+            {
+                return;
+            }
             var copied = ManagedSceneCompatibility.CopyMissingUniqueNodes(result, replacement);
             var selection = SkinService.GetDisplayedSelection(sceneGroupId);
             var providerId = SkinService.Catalog?.ResolveVisualProviderId(selection) ?? selection;
@@ -3483,7 +3508,7 @@ internal static partial class ContextualSkinControls
                     : CanonicalScenePath("creature_visuals/" + modelId.ToLowerInvariant());
                 try
                 {
-                    resourceScope = SkinService.BeginRuntimeResourceScope(group.Id, scenePath);
+                    resourceScope = SkinService.BeginCharacterRuntimeResourceScope(group.Id, scenePath);
                 }
                 catch (Exception exception)
                 {
@@ -3906,9 +3931,9 @@ internal static partial class ContextualSkinControls
             ManagedSkinModLoader.TryGetProviderAssemblyForInspection(provider, out var assembly) &&
             assembly != null)
         {
-            var replayed = SkinService.WithRuntimeResources(group, Array.Empty<string>(), _ =>
+            var replayed = SkinService.WithCharacterRuntimeResources(group, Array.Empty<string>(), _ =>
                 CharacterStripPortraits.ReplayRunIcon(assembly, character, null),
-                includeProviderDependencies: true);
+                includeProviderDependencies: true, nativeFallbackCheckPaths: [path]);
             if (replayed != null) return replayed;
         }
 

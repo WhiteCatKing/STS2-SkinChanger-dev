@@ -121,7 +121,7 @@ internal static class CharacterStripPortraits
         if (assembly == null && provider != null &&
             ManagedSkinModLoader.TryGetProviderAssemblyForInspection(provider, out var inspected)) assembly = inspected;
         if (assembly == null || ReadContracts(assembly).Length == 0) { baseline(); return; }
-        SkinService.WithRuntimeResources(groupId, Array.Empty<string>(), _ =>
+        SkinService.WithCharacterRuntimeResources(groupId, Array.Empty<string>(), _ =>
         {
             baseline();
             var icon = button.GetNodeOrNull<TextureRect>("%Icon");
@@ -134,6 +134,6 @@ internal static class CharacterStripPortraits
                     ManagedSkinModLoader.ReplayCharacterButtonIcon(callback.Method, callback.Target, button, character);
             if (icon.Texture is { } texture) Ui.ContextualSkinControls.SetCharacterButtonIcon(button, texture);
             return true;
-        }, includeProviderDependencies: true);
+        }, includeProviderDependencies: true, nativeFallbackCheckPaths: [canonical]);
     }
 }

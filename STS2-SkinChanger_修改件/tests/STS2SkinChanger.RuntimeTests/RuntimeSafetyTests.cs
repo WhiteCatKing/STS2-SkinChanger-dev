@@ -4,12 +4,194 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
+using STS2SkinChanger.Catalog;
 using STS2SkinChanger.Core;
+using STS2SkinChanger.Pck;
 
 internal static class RuntimeSafetyTests
 {
+    private static void CheckNativeCharacterResourcesUnderPressure()
+    {
+        const string groupId = "ironclad";
+        const string combat = "res://scenes/creature_visuals/ironclad.tscn";
+        const string background = "res://scenes/screens/char_select/char_select_bg_ironclad.tscn";
+        const string portrait = "res://images/packed/character_select/char_select_ironclad.png";
+        const string lockedPortrait = "res://images/packed/character_select/char_select_ironclad_locked.png";
+        const string privateScene = "res://code_only/body.tscn";
+        var temp = Directory.CreateTempSubdirectory("sc-native-pressure-");
+        var originalWriter = PckArchive.WriteOutput;
+        var log = AuditLogSilencer.Install();
+        try
+        {
+            PckArchive.WriteOutput = null;
+            var game = Path.Combine(temp.FullName, "game.pck");
+            var codePack = Path.Combine(temp.FullName, "code_only.pck");
+            var overridePack = Path.Combine(temp.FullName, "scene_override.pck");
+            var scene = "[gd_scene format=3]\n[node name=\"Body\" type=\"Node2D\"]\n"u8.ToArray();
+            PckArchive.Write(game, new Dictionary<string, byte[]>
+            {
+                [combat] = scene, [background] = scene, [portrait] = [0], [lockedPortrait] = [0]
+            });
+            PckArchive.Write(codePack, new Dictionary<string, byte[]>
+            {
+                [privateScene] = scene, [portrait] = [1], [lockedPortrait] = [1]
+            });
+            PckArchive.Write(overridePack, new Dictionary<string, byte[]> { [combat] = scene });
+            using var catalog = SkinCatalog.Build(game,
+                [new("code_only", "Code only", codePack, false), new("scene_override", "Override", overridePack, false)]);
+            var group = catalog.Groups.Single(group => group.Id == groupId);
+            group.Options.Add(new SkinOption("code_only", "Code only", new Dictionary<string, ResourceAsset>(),
+                IsRuntimeProvider: true));
+            // The option omits the combat scene, but its own PCK still claims the canonical path.
+            group.Options.RemoveAll(option => option.Id == "scene_override");
+            group.Options.Add(new SkinOption("scene_override", "Override", new Dictionary<string, ResourceAsset>(),
+                IsRuntimeProvider: true));
+            group.Options.Add(new SkinOption("mapped", "Mapped background",
+                new Dictionary<string, ResourceAsset> { [background] = new ResourceAsset(background) },
+                IsRuntimeProvider: true, ProviderId: "code_only"));
+
+            var pressure = new AppearanceResourceUnavailableException("pressure", isMemoryPressure: true);
+            bool CanUse(Exception error, string selection, string local, string[] paths, bool mounted = true) =>
+                SkinService.CanUseNativeCharacterResources(error, catalog, groupId, selection, local, paths,
+                    _ => mounted);
+
+            Require(CanUse(pressure, "code_only", "code_only", [combat, background]),
+                "Mounted code-only selection should retain native roots and behavior under memory pressure.");
+            Require(!CanUse(pressure, "scene_override", "scene_override", [combat, background]),
+                "Any requested root present in the selected provider index must block native reuse.");
+            Require(!CanUse(pressure, "mapped", "mapped", [combat, background]),
+                "A selection's own mapped asset must block native reuse even with no canonical file in the PCK.");
+            Require(!CanUse(pressure, "code_only", "scene_override", [combat]),
+                "A remote selection different from the locally mounted choice must stay isolated.");
+            Require(!CanUse(new InvalidOperationException("bad scene"), "code_only", "code_only", [combat]),
+                "Ordinary resource errors must keep the existing failure behavior.");
+            Require(!CanUse(pressure, "code_only", "code_only", [combat], mounted: false) &&
+                    !CanUse(pressure, "code_only", "code_only", [privateScene]),
+                "Unconfirmed mounts and explicitly requested private roots must stay isolated.");
+            Require(!CanUse(pressure, "code_only", "code_only", [background, portrait, lockedPortrait]),
+                "Shipped portrait roots cannot be served as native resources.");
+            CheckCachedCharacterSelectPressure(catalog, groupId, "code_only", codePack,
+                background, [background, portrait, lockedPortrait]);
+        }
+        finally
+        {
+            log.UnpatchAll(log.Id);
+            PckArchive.WriteOutput = originalWriter;
+            temp.Delete(recursive: true);
+        }
+    }
+
+    private static void CheckCachedCharacterSelectPressure(SkinCatalog catalog, string groupId, string selection,
+        string pack, string background, string[] paths)
+    {
+        var service = typeof(SkinService);
+        var setCatalog = AccessTools.PropertySetter(service, nameof(SkinService.Catalog));
+        var setConfig = AccessTools.PropertySetter(service, nameof(SkinService.Config));
+        var oldCatalog = SkinService.Catalog;
+        var oldConfig = SkinService.Config;
+        var config = new SkinConfig();
+        config.Selections[groupId] = selection;
+        var prepared = (IDictionary)AccessTools.Field(service, "PreparedRuntimeOverlays").GetValue(null)!;
+        var last = (IDictionary)AccessTools.Field(service, "LastPreparedRuntimeOverlays").GetValue(null)!;
+        var decoded = (IDictionary)AccessTools.Field(service, "RuntimeResourceBundles").GetValue(null)!;
+        var failures = (ResourceFailureCircuit)AccessTools.Field(service, "RuntimeFailures").GetValue(null)!;
+        var failureTimes = (IDictionary)AccessTools.Field(typeof(ResourceFailureCircuit), "_failures").GetValue(failures)!;
+        var mounted = (HashSet<string>)AccessTools.Field(service, "MountedScopedRuntimeProviderPacks").GetValue(null)!;
+        var notices = (Dictionary<string, long>)AccessTools.Field(service, "NativeCharacterResourceLogTimes").GetValue(null)!;
+        var cleanup = AccessTools.Field(service, "_runtimePressureCleanupPending");
+        var cleanupWasPending = cleanup.GetValue(null);
+        var hadPreviousNotice = notices.TryGetValue(groupId, out var previousNotice);
+        var previous = last[groupId];
+        var newlyMounted = mounted.Add(pack);
+        var guard = new Harmony("sc.tests.cached-character-select-pressure");
+        var key = (string)AccessTools.Method(service, "RuntimeOverlayKey").Invoke(null,
+            [groupId, selection, paths.Order(StringComparer.OrdinalIgnoreCase).ToArray(), true,
+                catalog.ProviderRequiresCoherentRuntimePackage(selection), false])!;
+        var requireHeadroom = AccessTools.Method(typeof(RuntimeLoadSafety), "RequireHeadroom");
+        try
+        {
+            setCatalog.Invoke(null, [catalog]);
+            setConfig.Invoke(null, [config]);
+            var overlay = Activator.CreateInstance(AccessTools.Inner(service, "PreparedRuntimeOverlay"),
+                key, "cached-select", null,
+                new Dictionary<string, string>(), new HashSet<string>(), new HashSet<string>(), 0, 0L, 0L,
+                false, Array.Empty<string>(), new Dictionary<string, long>(), true)!;
+            prepared.Add(key, overlay);
+            guard.Patch(AccessTools.Method(typeof(RuntimeLoadSafety), "RequirePreparationHeadroom"),
+                prefix: new HarmonyMethod(typeof(RuntimeSafetyTests), nameof(UnexpectedPreparation)));
+            SetDecodeGuard(nameof(DenySelectDecode));
+
+            var fallbackCalls = 0;
+            var rebuilt = RebuildBackground();
+            Require(rebuilt == 1 && fallbackCalls == 1 && ReferenceEquals(last[groupId], overlay),
+                "A cached overlay with cold textures must rebuild its native background exactly once without loading portraits.");
+
+            // The provider owns both portraits, so a request requiring all roots cannot use the
+            // native path. Both attempts must still reach the actual memory guard.
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var error = ExpectUnavailable(() => LoadIsolated(() =>
+                    throw new InvalidOperationException("The decode estimate should reject the request.")));
+                Require(RuntimeLoadSafety.IsMemoryPressureException(error) && !failures.IsBlocked(key, DateTime.UtcNow),
+                    "Decode pressure must allow an immediate retry even without a native fallback.");
+            }
+
+            SetDecodeGuard(nameof(Skip));
+            var callbackPressure = new AppearanceResourceUnavailableException("callback under pressure", isMemoryPressure: true);
+            Require(ReferenceEquals(ExpectUnavailable(() => LoadIsolated(() => throw callbackPressure)), callbackPressure),
+                "Memory pressure raised inside the resource callback must propagate.");
+            var badResource = new AppearanceResourceUnavailableException("ordinary resource failure");
+            Require(ReferenceEquals(ExpectUnavailable(() => LoadIsolated(() => throw badResource)), badResource) &&
+                    failures.IsBlocked(key, DateTime.UtcNow),
+                "After callback pressure, ordinary loading can retry immediately and a real failure still opens the circuit.");
+            var blocked = ExpectUnavailable(() => RebuildBackground());
+            Require(blocked.Message.Contains("30 秒", StringComparison.Ordinal) && fallbackCalls == 1,
+                "With enough memory, a real failure must still block the isolated load.");
+
+            SetDecodeGuard(nameof(DenySelectDecode));
+            Require(RebuildBackground() == 2 && failures.IsBlocked(key, DateTime.UtcNow),
+                "Under memory pressure, an eligible background may bypass a blocked isolated bundle.");
+
+            int RebuildBackground() => SkinService.WithCharacterSelectBackgroundResources(groupId, background, paths,
+                _ => throw new InvalidOperationException("The isolated callback should be skipped."),
+                () => ++fallbackCalls);
+
+            bool LoadIsolated(Func<bool> load) => SkinService.WithCharacterRuntimeResources(groupId, paths,
+                _ => load(), includeProviderDependencies: true);
+        }
+        finally
+        {
+            guard.UnpatchAll(guard.Id);
+            prepared.Remove(key);
+            decoded.Remove(key);
+            failureTimes.Remove(key);
+            if (previous == null) last.Remove(groupId);
+            else last[groupId] = previous;
+            if (newlyMounted) mounted.Remove(pack);
+            if (hadPreviousNotice) notices[groupId] = previousNotice;
+            else notices.Remove(groupId);
+            cleanup.SetValue(null, cleanupWasPending);
+            setConfig.Invoke(null, [oldConfig]);
+            setCatalog.Invoke(null, [oldCatalog]);
+        }
+
+        void SetDecodeGuard(string method)
+        {
+            guard.Unpatch(requireHeadroom, HarmonyPatchType.Prefix, guard.Id);
+            guard.Patch(requireHeadroom, prefix: new HarmonyMethod(typeof(RuntimeSafetyTests), method));
+        }
+
+        static AppearanceResourceUnavailableException ExpectUnavailable(Action load)
+        {
+            try { load(); }
+            catch (AppearanceResourceUnavailableException error) { return error; }
+            throw new InvalidOperationException("Expected the resource load to fail.");
+        }
+    }
+
     internal static void Run()
     {
+        CheckNativeCharacterResourcesUnderPressure();
         var texture = new byte[52];
         "GST2"u8.CopyTo(texture);
         BinaryPrimitives.WriteUInt16LittleEndian(texture.AsSpan(40), 4096);
@@ -145,6 +327,14 @@ internal static class RuntimeSafetyTests
     }
 
     private static bool Skip() => false;
+    private static void UnexpectedPreparation() =>
+        throw new InvalidOperationException("The select overlay must already be prepared.");
+    private static void DenySelectDecode(long __0)
+    {
+        Require(__0 == 32L * 1024 * 1024, "The cached select overlay must reach the decode estimate guard.");
+        throw new AppearanceResourceUnavailableException("select decode under pressure", isMemoryPressure: true);
+    }
+
     private sealed class Link { internal Link? Next; }
     private static bool MissingResource(ref Resource? __result) { __result = null; return false; }
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }

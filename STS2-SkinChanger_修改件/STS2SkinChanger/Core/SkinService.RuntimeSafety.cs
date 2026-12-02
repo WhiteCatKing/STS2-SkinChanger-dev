@@ -18,6 +18,35 @@ internal static partial class SkinService
     private static readonly ConditionalWeakTable<Resource, SourceAlias> RuntimeSourceAliases = new();
     private static long _retainedRuntimePathGeneration;
     private static bool _runtimePressureCleanupPending;
+    private static readonly Dictionary<string, long> NativeCharacterResourceLogTimes = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static bool CanUseNativeCharacterResources(
+        Exception exception, SkinCatalog catalog, string groupId, string selection, string localSelection,
+        IReadOnlyCollection<string> paths, Func<string, bool> isProviderPackMounted) =>
+        exception is AppearanceResourceUnavailableException unavailable &&
+        RuntimeLoadSafety.IsMemoryPressureException(unavailable) &&
+        selection.Equals(localSelection, StringComparison.OrdinalIgnoreCase) &&
+        catalog.CanReuseNativeCharacterResources(groupId, selection, paths, isProviderPackMounted);
+
+    private static bool CanUseNativeCharacterResources(
+        Exception exception, SkinCatalog catalog, string groupId, string selection,
+        IReadOnlyCollection<string> paths)
+    {
+        var localSelection = Config.GetSelection(groupId);
+        return !CharacterCombatSceneInstantiationPolicy.ShouldRestoreCanonicalOwnership(
+                   MultiplayerSkinSync.GetScopedSelection(groupId), localSelection) &&
+               CanUseNativeCharacterResources(exception, catalog, groupId, selection, localSelection,
+                   paths, path => MountedScopedRuntimeProviderPacks.Contains(path) ||
+                                  MountedLargeRuntimeProviderPacks.ContainsKey(path));
+    }
+
+    private static void LogNativeCharacterResources(string groupId)
+    {
+        var now = System.Environment.TickCount64;
+        if (NativeCharacterResourceLogTimes.TryGetValue(groupId, out var next) && now < next) return;
+        NativeCharacterResourceLogTimes[groupId] = now + 30_000;
+        ModLog.Info($"内存紧张，{groupId} 沿用原版资源并保留皮肤行为。");
+    }
 
     private static void RequestRuntimePressureCleanup() =>
         Volatile.Write(ref _runtimePressureCleanupPending, true);

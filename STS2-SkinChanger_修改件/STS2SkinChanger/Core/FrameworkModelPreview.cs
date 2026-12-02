@@ -39,7 +39,7 @@ internal static class FrameworkModelPreview
         try
         {
             // Keep the selected private dependencies mounted through creation AND Ready.
-            using var scope = groupId == null ? null : SkinService.BeginRuntimeResourceScope(groupId, scenePath);
+            using var scope = groupId == null ? null : SkinService.BeginCharacterRuntimeResourceScope(groupId, scenePath);
             var player = CreatePreviewPlayer(character, UnlockState.all);
             visuals = CreateVisuals(character, groupId, scenePath, player.Creature);
             CznPresentationBridge.ApplyPreviewBody(visuals, character, groupId);

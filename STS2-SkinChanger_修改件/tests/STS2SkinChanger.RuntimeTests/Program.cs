@@ -1195,7 +1195,7 @@ var managedSceneMarkerIndex = Array.FindIndex(
     instruction => instruction.operand is string text && text == "sts2_skin_managed_combat_scene");
 var replacementInstantiationIndex = Array.FindIndex(
     replaceCreatedInstructions,
-    instruction => instruction.operand is MethodInfo method && method.Name == "InstantiateRuntimeScene");
+    instruction => instruction.operand is MethodInfo method && method.Name == "InstantiateRuntimeSceneOrKeepNative");
 if (managedSceneMarkerIndex < 0 ||
     replacementInstantiationIndex < 0 ||
     managedSceneMarkerIndex > replacementInstantiationIndex)

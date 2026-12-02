@@ -4832,7 +4832,15 @@ internal static partial class SkinService
         string groupId,
         string scenePath,
         Action? beforeInstantiate = null)
-        where T : Node
+        where T : Node =>
+        InstantiateRuntimeSceneCore<T>(groupId, scenePath, beforeInstantiate, keepNativeOnPressure: false)!;
+
+    internal static T? InstantiateRuntimeSceneOrKeepNative<T>(
+        string groupId, string scenePath, Action? beforeInstantiate = null) where T : Node =>
+        InstantiateRuntimeSceneCore<T>(groupId, scenePath, beforeInstantiate, keepNativeOnPressure: true);
+
+    private static T? InstantiateRuntimeSceneCore<T>(
+        string groupId, string scenePath, Action? beforeInstantiate, bool keepNativeOnPressure) where T : Node
     {
         var resourcePaths = RuntimeSceneResourcePaths(groupId, scenePath);
         if (AppearanceDiagnostics.Enabled)
@@ -4847,7 +4855,7 @@ internal static partial class SkinService
                 120);
         }
 
-        return WithRuntimeResources(
+        return WithRuntimeResourcesCore<T?>(
             groupId,
             resourcePaths,
             resources =>
@@ -4857,7 +4865,10 @@ internal static partial class SkinService
                             throw new InvalidOperationException($"独立皮肤资源不是场景：{scenePath}");
                 return scene.Instantiate<T>(PackedScene.GenEditState.Disabled);
             },
-            includeProviderDependencies: true);
+            includeProviderDependencies: true,
+            takeOverCanonicalPaths: false,
+            nativeFallbackCheckPaths: keepNativeOnPressure ? resourcePaths : null,
+            nativeFallback: static () => null);
     }
 
     /// <summary>
@@ -4952,20 +4963,32 @@ internal static partial class SkinService
     /// the already-instantiated scene is being attached to the tree, then restores the local
     /// selection when the callback finishes.
     /// </summary>
-    public static IDisposable BeginRuntimeResourceScope(string groupId, string scenePath)
+    public static IDisposable BeginRuntimeResourceScope(string groupId, string scenePath) =>
+        BeginRuntimeResourceScopeCore(groupId, scenePath, allowNativeResources: false)!;
+
+    internal static IDisposable? BeginCharacterRuntimeResourceScope(string groupId, string scenePath) =>
+        BeginRuntimeResourceScopeCore(groupId, scenePath, allowNativeResources: true);
+
+    private static IDisposable? BeginRuntimeResourceScopeCore(string groupId, string scenePath, bool allowNativeResources)
     {
         var resourcePaths = RuntimeSceneResourcePaths(groupId, scenePath);
         lock (Sync)
         {
             var catalog = Catalog ?? throw new InvalidOperationException("皮肤目录尚未初始化。");
-            return WithSpinePageFallback<IDisposable>(catalog, groupId, GetVisualSelection(groupId), selection =>
+            return WithSpinePageFallback<IDisposable?>(catalog, groupId, GetVisualSelection(groupId), selection =>
             {
-                var prepared = GetOrPrepareRuntimeOverlay(
-                    catalog,
-                    groupId,
-                    selection,
-                    resourcePaths,
-                    includeProviderDependencies: true);
+                PreparedRuntimeOverlay prepared;
+                try
+                {
+                    prepared = GetOrPrepareRuntimeOverlay(
+                        catalog, groupId, selection, resourcePaths, includeProviderDependencies: true);
+                }
+                catch (Exception error) when (allowNativeResources &&
+                    CanUseNativeCharacterResources(error, catalog, groupId, selection, resourcePaths))
+                {
+                    LogNativeCharacterResources(groupId);
+                    return null;
+                }
                 var restoreGroups = RuntimeResourceRestorePolicy.GetGroups(groupId, prepared.RestoreGroups,
                     selection, Config.GetSelection(groupId));
                 try
@@ -5008,9 +5031,15 @@ internal static partial class SkinService
 
                     return new MountedRuntimeResourceScope(restoreGroups, ManualCharacterVariantBridge.BeginScope(groupId));
                 }
-                catch
+                catch (Exception error)
                 {
                     RestoreRuntimeResourceScopeOverlay(restoreGroups);
+                    if (allowNativeResources &&
+                        CanUseNativeCharacterResources(error, catalog, groupId, selection, resourcePaths))
+                    {
+                        LogNativeCharacterResources(groupId);
+                        return null;
+                    }
                     throw;
                 }
             });
@@ -6482,7 +6511,40 @@ internal static partial class SkinService
         IReadOnlyCollection<string> resourcePaths,
         Func<IReadOnlyDictionary<string, Resource>, T> callback,
         bool includeProviderDependencies = false,
-        bool takeOverCanonicalPaths = false)
+        bool takeOverCanonicalPaths = false) =>
+        WithRuntimeResourcesCore(groupId, resourcePaths, callback, includeProviderDependencies, takeOverCanonicalPaths,
+            nativeFallbackCheckPaths: null);
+
+    internal static T WithCharacterRuntimeResources<T>(
+        string groupId,
+        IReadOnlyCollection<string> resourcePaths,
+        Func<IReadOnlyDictionary<string, Resource>, T> callback,
+        bool includeProviderDependencies = false,
+        IReadOnlyCollection<string>? nativeFallbackCheckPaths = null,
+        Func<T>? nativeFallback = null) =>
+        WithRuntimeResourcesCore(groupId, resourcePaths, callback, includeProviderDependencies,
+            takeOverCanonicalPaths: false, nativeFallbackCheckPaths: nativeFallbackCheckPaths ?? resourcePaths,
+            nativeFallback: nativeFallback);
+
+    // Portraits can be served by a separate isolated load. A background rebuild under pressure
+    // may leave those buttons in place, but must still reject a provider-owned background root.
+    internal static T WithCharacterSelectBackgroundResources<T>(
+        string groupId,
+        string scenePath,
+        IReadOnlyCollection<string> resourcePaths,
+        Func<IReadOnlyDictionary<string, Resource>, T> callback,
+        Func<T> rebuildWithoutRefreshingPortraits) =>
+        WithCharacterRuntimeResources(groupId, resourcePaths, callback, includeProviderDependencies: true,
+            nativeFallbackCheckPaths: [scenePath], nativeFallback: rebuildWithoutRefreshingPortraits);
+
+    private static T WithRuntimeResourcesCore<T>(
+        string groupId,
+        IReadOnlyCollection<string> resourcePaths,
+        Func<IReadOnlyDictionary<string, Resource>, T> callback,
+        bool includeProviderDependencies,
+        bool takeOverCanonicalPaths,
+        IReadOnlyCollection<string>? nativeFallbackCheckPaths,
+        Func<T>? nativeFallback = null)
     {
         ArgumentNullException.ThrowIfNull(callback);
         using var foreground = CharacterPackPrefetch.HoldForeground();
@@ -6504,7 +6566,13 @@ internal static partial class SkinService
                 },
                 includeProviderDependencies,
                 takeOverCanonicalPaths,
-                beginAttempt: _ => identity = CaptureCharacterAppearance(groupId));
+                beginAttempt: _ => identity = CaptureCharacterAppearance(groupId),
+                nativeFallbackCheckPaths: nativeFallbackCheckPaths,
+                nativeFallback: nativeFallback == null ? null : () =>
+                {
+                    if (!identity.IsCurrent) throw new AppearanceResourceUnavailableException("外观请求已过期。");
+                    return nativeFallback();
+                });
         }
     }
 
@@ -6516,7 +6584,9 @@ internal static partial class SkinService
         bool includeProviderDependencies,
         bool takeOverCanonicalPaths,
         Action<string>? beginAttempt = null,
-        Func<string, IReadOnlyCollection<string>>? attemptPaths = null)
+        Func<string, IReadOnlyCollection<string>>? attemptPaths = null,
+        IReadOnlyCollection<string>? nativeFallbackCheckPaths = null,
+        Func<T>? nativeFallback = null)
     {
         var catalog = Catalog ?? throw new InvalidOperationException("皮肤目录尚未初始化。");
         return WithSpinePageFallback(catalog, groupId, selection, effectiveSelection =>
@@ -6524,7 +6594,8 @@ internal static partial class SkinService
             beginAttempt?.Invoke(effectiveSelection);
             return WithPreparedRuntimeResources(catalog, groupId, effectiveSelection,
                 attemptPaths?.Invoke(effectiveSelection) ?? resourcePaths, callback,
-                includeProviderDependencies && effectiveSelection != SkinCatalog.BaseOptionId, takeOverCanonicalPaths);
+                includeProviderDependencies && effectiveSelection != SkinCatalog.BaseOptionId, takeOverCanonicalPaths,
+                nativeFallbackCheckPaths, nativeFallback);
         });
     }
 
@@ -6566,18 +6637,43 @@ internal static partial class SkinService
         IReadOnlyCollection<string> resourcePaths,
         Func<IReadOnlyDictionary<string, Resource>, T> callback,
         bool includeProviderDependencies,
-        bool takeOverCanonicalPaths)
+        bool takeOverCanonicalPaths,
+        IReadOnlyCollection<string>? nativeFallbackCheckPaths,
+        Func<T>? nativeFallback)
     {
         var loadStarted = Stopwatch.GetTimestamp();
         var previousBuildCount = _sessionPreparedCount;
-        var prepared = GetOrPrepareRuntimeOverlay(
-            catalog,
-            groupId,
-            selection,
-            resourcePaths,
-            includeProviderDependencies);
+        PreparedRuntimeOverlay prepared;
+        try
+        {
+            prepared = GetOrPrepareRuntimeOverlay(catalog, groupId, selection, resourcePaths,
+                includeProviderDependencies);
+        }
+        catch (Exception error) when (nativeFallbackCheckPaths != null &&
+            CanUseNativeCharacterResources(error, catalog, groupId, selection, nativeFallbackCheckPaths))
+        {
+            return UseNativeResources();
+        }
+
+        var decodeEstimate = prepared.CanBindDependencies ? 32L * 1024 * 1024 : prepared.EstimatedBytes;
         if (RuntimeFailures.IsBlocked(prepared.Key, DateTime.UtcNow))
+        {
+            // A prior decode failure still blocks the isolated bundle. Under current memory
+            // pressure, an eligible native scene can bypass that bundle without retrying it.
+            if (nativeFallbackCheckPaths != null)
+            {
+                try
+                {
+                    RuntimeLoadSafety.RequireHeadroom(decodeEstimate);
+                }
+                catch (AppearanceResourceUnavailableException error) when (RuntimeLoadSafety.IsMemoryPressureException(error))
+                {
+                    if (CanUseNativeCharacterResources(error, catalog, groupId, selection, nativeFallbackCheckPaths))
+                        return UseNativeResources();
+                }
+            }
             throw new AppearanceResourceUnavailableException("该外观资源刚加载失败，30 秒内停止重复解码。");
+        }
 
         var stageSource = prepared.StageSource;
         var stageKey = prepared.StageResidencyKey;
@@ -6634,7 +6730,9 @@ internal static partial class SkinService
             resources = new Dictionary<string, Resource>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                RuntimeLoadSafety.RequireHeadroom(prepared.CanBindDependencies ? 32L * 1024 * 1024 : prepared.EstimatedBytes);
+                // The prepared PCK can be cached even when the decoded bundle is cold.
+                // Keep this check in the same handler as the Spine page and per-root guards.
+                RuntimeLoadSafety.RequireHeadroom(decodeEstimate);
                 // A Spine atlas can appear valid even when its native texture callback failed.
                 // Decode the pages as textures before loading any scene/skeleton/atlas root.
                 var spinePages = LoadSpinePages(prepared);
@@ -6674,7 +6772,9 @@ internal static partial class SkinService
             }
             catch (Exception error)
             {
-                RuntimeFailures.Fail(prepared.Key, DateTime.UtcNow);
+                var useNativeResources = nativeFallbackCheckPaths != null &&
+                    CanUseNativeCharacterResources(error, catalog, groupId, selection, nativeFallbackCheckPaths);
+                RecordFailure(error);
                 if (stageKey != null)
                     StageRuntimeBundles.Forget(stageKey);
                 else
@@ -6693,6 +6793,12 @@ internal static partial class SkinService
                 catch (Exception restoreError)
                 {
                     ModLog.Warn("资源失败后的外部路径恢复未完成：" + restoreError.GetBaseException().Message);
+                    useNativeResources = false;
+                }
+                if (useNativeResources)
+                {
+                    loadOwnership.Dispose();
+                    return UseNativeResources();
                 }
                 throw;
             }
@@ -6731,9 +6837,9 @@ internal static partial class SkinService
                 loadBindings.RemoveAll(entry => catalog.GetRuntimeDependencyRestoreGroups(
                     groupId, [entry.CanonicalPath]).Count == 0);
         }
-        catch
+        catch (Exception error)
         {
-            RuntimeFailures.Fail(prepared.Key, DateTime.UtcNow);
+            RecordFailure(error);
             throw;
         }
         finally
@@ -6760,6 +6866,30 @@ internal static partial class SkinService
             // Godot's own texture counter; compares the residency estimate with real usage.
             $" 实际纹理={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TextureMemUsed) / 1048576d:F0} MiB");
         return callbackResult;
+
+        void RecordFailure(Exception error)
+        {
+            if (error is not AppearanceResourceUnavailableException unavailable ||
+                !RuntimeLoadSafety.IsMemoryPressureException(unavailable))
+            {
+                RuntimeFailures.Fail(prepared.Key, DateTime.UtcNow);
+            }
+        }
+
+        T UseNativeResources()
+        {
+            LogNativeCharacterResources(groupId);
+            using var mode = ManualCharacterVariantBridge.BeginScope(groupId);
+            if (nativeFallback != null) return nativeFallback();
+            var nativeResources = new Dictionary<string, Resource>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in resourcePaths)
+            {
+                // Read the current canonical root rather than a cached root left by a previous skin.
+                if (ResourceLoader.Load<Resource>(path, null, ResourceLoader.CacheMode.Ignore) is { } resource)
+                    nativeResources[path] = resource;
+            }
+            return callback(nativeResources);
+        }
     }
 
     private static IDisposable BeginCanonicalRuntimeResourceOwnership(
@@ -7953,22 +8083,13 @@ internal static partial class SkinService
                     GlobalResourceWrites.CheckMount(GlobalWriteSite.A08, pack.Prepared, replaceFiles: false);
                 foreach (var pack in packs)
                 {
-                    if (!MountedScopedRuntimeProviderPacks.Add(pack.Path)) continue;
-                    try
+                    // Lower priority makes provider-private dependencies available without replacing game assets.
+                    if (!SkinChangerPaths.LoadResourcePack(GlobalWriteSite.A08, pack.Prepared,
+                            replaceFiles: false, throwOnBlock: true))
                     {
-                        // Lower priority makes provider-private dependencies available without replacing game assets.
-                        if (!SkinChangerPaths.LoadResourcePack(GlobalWriteSite.A08, pack.Prepared,
-                                replaceFiles: false, throwOnBlock: true))
-                        {
-                            MountedScopedRuntimeProviderPacks.Remove(pack.Path);
-                            throw new InvalidOperationException($"无法挂载 {providerId} 的运行时依赖资源包。");
-                        }
+                        throw new InvalidOperationException($"无法挂载 {providerId} 的运行时依赖资源包。");
                     }
-                    catch (GlobalWriteBlockedException)
-                    {
-                        MountedScopedRuntimeProviderPacks.Remove(pack.Path);
-                        throw;
-                    }
+                    MountedScopedRuntimeProviderPacks.Add(pack.Path);
                     ModLog.Info($"已低优先级挂载 {providerId} 的完整运行时资源。");
                 }
             }
@@ -8183,6 +8304,11 @@ internal static partial class SkinService
                 foreach (var entry in directProviderPacks.Where(pack => pack.Path.Equals(packPath, StringComparison.OrdinalIgnoreCase)))
                     SkipRuntimeProvider(entry.ProviderId, exception);
                 continue;
+            }
+            catch
+            {
+                if (firstMount) MountedLargeRuntimeProviderPacks.Remove(packPath);
+                throw;
             }
 
             PromotedPackOrder.RemoveAll(path =>
@@ -10083,10 +10209,11 @@ internal static partial class SkinService
         var target = path;
         try
         {
-            icon = WithRuntimeResources(groupId, [target],
+            icon = WithCharacterRuntimeResources(groupId, [target],
                 resources => resources.TryGetValue(target, out var resource) ? resource as Texture2D : null);
         }
-        catch (Exception error)
+        catch (Exception error) when (error is not AppearanceResourceUnavailableException unavailable ||
+            !RuntimeLoadSafety.IsMemoryPressureException(unavailable))
         {
             throw new AppearanceResourceUnavailableException("所选皮肤的选人头像未就绪：" + error.GetBaseException().Message);
         }

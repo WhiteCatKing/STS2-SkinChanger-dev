@@ -557,8 +557,8 @@ internal static class MultiplayerSkinSync
                 ? ContextualSkinControls.CanonicalScenePath(
                     "creature_visuals/" + modelId!.ToLowerInvariant())
                 : ContextualSkinControls.GetMonsterVisualsPath(creature.Monster!);
-            var resourceScope = SkinService.BeginRuntimeResourceScope(group.Id, scenePath);
-            return new CombinedScope(selectionScope, resourceScope);
+            var resourceScope = SkinService.BeginCharacterRuntimeResourceScope(group.Id, scenePath);
+            return resourceScope == null ? selectionScope : new CombinedScope(selectionScope, resourceScope);
         }
         catch
         {
@@ -566,6 +566,8 @@ internal static class MultiplayerSkinSync
             throw;
         }
     }
+
+    internal static bool IsSelectionOnlyScope(IDisposable scope) => scope is SelectionScope;
 
     /// <summary>
     /// Temporarily selects a remote player's complete visual map while the game builds a UI

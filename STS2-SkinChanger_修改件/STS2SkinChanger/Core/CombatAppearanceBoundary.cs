@@ -26,7 +26,8 @@ internal sealed class CombatAppearanceBoundary : IDisposable
     }
 
     internal static bool SkipAppearance => _current?._skip == true;
-    internal bool HasResourceScope => _resourceScope != null;
+    internal bool HasResourceScope => _resourceScope != null &&
+        !MultiplayerSkinSync.IsSelectionOnlyScope(_resourceScope);
 
     internal static CombatAppearanceBoundary? BeginIfNeeded() =>
         _current == null ? new CombatAppearanceBoundary(skip: false) : null;
