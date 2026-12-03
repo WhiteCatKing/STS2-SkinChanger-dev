@@ -2991,6 +2991,7 @@ internal static partial class ContextualSkinControls
         if (background.IsInsideTree())
         {
             RefreshCharacterBackgroundLayout(container, background);
+            TyphlosPresentation.ApplyBackground(screen, character, background);
             // A provider can have attached to the old background before this refresh replaced it.
             ProviderModeSelectOverlayBridge.AttachRebuiltBackground(screen, character, background);
         }
@@ -3795,7 +3796,8 @@ internal static partial class ContextualSkinControls
             // The in-run top-left avatar is this Control, and it is handed back to us as the *existing*
             // instance whenever the HUD refreshes it. Repainting that instance is what makes a variant
             // change visible without rebuilding the whole top bar.
-            var variantAvatar = VariantPortraits.Resolve(group.Id, "run", 1);
+            var variantAvatar = TyphlosPresentation.Load(group.Id, "character_icon_fool.png") ??
+                                VariantPortraits.Resolve(group.Id, "run", 1);
 
             var characterId = character.Id.Entry.ToLowerInvariant();
             var resourcePath = CanonicalScenePath("ui/character_icons/" + characterId + "_icon");
@@ -3855,7 +3857,9 @@ internal static partial class ContextualSkinControls
                 var kind = resourcePath.Contains("outline", StringComparison.OrdinalIgnoreCase)
                     ? "run_outline"
                     : "run";
-                if (VariantPortraits.Resolve(group.Id, kind, 1) is { } variantPortrait)
+                var authored = TyphlosPresentation.Load(group.Id, kind == "run_outline"
+                    ? "character_icon_fool_outline.png" : "character_icon_fool.png");
+                if ((authored ?? VariantPortraits.Resolve(group.Id, kind, 1)) is { } variantPortrait)
                 {
                     result = variantPortrait;
                     return;
@@ -4065,8 +4069,9 @@ internal static partial class ContextualSkinControls
             return false;
         }
 
-        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScope(player.NetId);
-        icon.Texture = TryLoadManagedCharacterIconTexture(character) ?? character.IconTexture;
+        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScope(player.NetId, character);
+        ManualTeammatePortrait.Set(icon, player,
+            TryLoadManagedCharacterIconTexture(character) ?? character.IconTexture);
         return true;
     }
 
@@ -4182,9 +4187,9 @@ internal static partial class ContextualSkinControls
                     continue;
                 }
 
-                using var scope = MultiplayerSkinSync.BeginPlayerSelectionScope(player.NetId);
-                node.Texture = TryLoadManagedCharacterIconTexture(player.Character) ??
-                               player.Character.IconTexture;
+                using var scope = MultiplayerSkinSync.BeginPlayerSelectionScope(player.NetId, player.Character);
+                ManualTeammatePortrait.Set(node, player,
+                    TryLoadManagedCharacterIconTexture(player.Character) ?? player.Character.IconTexture);
                 var outline = node.GetNodeOrNull<TextureRect>("Outline");
                 if (outline != null && GodotObject.IsInstanceValid(outline))
                 {

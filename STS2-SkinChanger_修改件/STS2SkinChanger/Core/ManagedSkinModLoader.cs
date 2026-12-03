@@ -272,6 +272,11 @@ internal static class ManagedSkinModLoader
         return true;
     }
 
+    internal static string? GetProviderDirectory(string providerId) =>
+        ProviderAssemblies.TryGetValue(providerId, out var provider)
+            ? Path.GetDirectoryName(provider.AssemblyPath)
+            : null;
+
     internal static Assembly? GetStatefulCardArtAssembly(string providerId)
     {
         if (!ProviderAssemblies.TryGetValue(providerId, out var provider) ||

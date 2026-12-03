@@ -378,6 +378,10 @@ internal static class MultiplayerSkinSync
         }
     }
 
+    internal static bool HasManualTeammateSkin(Player player) =>
+        _inRun && _netService is { } service && service.Type.IsMultiplayer() &&
+        player.NetId != service.NetId && HasManualSelection(player.NetId, player.Character.Id.Entry);
+
     internal static bool UsesLocalFallbackControls(Creature creature)
     {
         if (!ShouldApplyRemoteAppearance())
@@ -574,9 +578,9 @@ internal static class MultiplayerSkinSync
     /// object for that player (for example the multiplayer health-bar avatar). CharacterModel's
     /// icon getters do not receive a Player argument, so the caller must provide this context.
     /// </summary>
-    internal static IDisposable? BeginPlayerSelectionScope(ulong playerNetId)
+    internal static IDisposable? BeginPlayerSelectionScope(ulong playerNetId, CharacterModel? character = null)
     {
-        if (!TryGetPlayerSelectionMap(playerNetId, character: null, out var selections))
+        if (!TryGetPlayerSelectionMap(playerNetId, character, out var selections))
         {
             return null;
         }

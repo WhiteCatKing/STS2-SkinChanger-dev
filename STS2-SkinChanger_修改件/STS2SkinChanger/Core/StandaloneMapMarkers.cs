@@ -75,6 +75,8 @@ internal static partial class StandaloneMapMarkers
         }
     }
 
+    internal static bool HasOverride(string characterId) => Active.ContainsKey(characterId);
+
     internal static bool TryPrefer(string characterId, ref CompressedTexture2D result)
     {
         if (!Active.TryGetValue(characterId, out var marker)) return false;

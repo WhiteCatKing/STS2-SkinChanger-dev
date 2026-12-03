@@ -2371,7 +2371,7 @@ internal static class CharacterAppearanceRuntime
         {
             if (MapMarkerField?.GetValue(NMapScreen.Instance) is TextureRect marker)
             {
-                marker.Texture = player.Character.MapMarker;
+                marker.Texture = TyphlosPresentation.ResolveMapMarker(player.Character) ?? player.Character.MapMarker;
             }
         }
         catch (Exception exception)

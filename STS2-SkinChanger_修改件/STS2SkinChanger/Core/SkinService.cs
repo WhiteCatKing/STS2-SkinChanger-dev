@@ -10200,6 +10200,9 @@ internal static partial class SkinService
         // Content-only characters need no skin group. Do not enter overlay lookup for them.
         if (Catalog?.Groups.Any(g => g.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase)) != true)
             return null;
+        if (TyphlosPresentation.Load(groupId, locked ? "char_select_fool_locked.png" : "char_select_fool.png") is { } authored)
+            return authored;
+
         var selection = GetVisualSelection(groupId);
         var key = $"{groupId}|{CaptureCharacterAppearance(groupId).Key}|{locked}";
         if (!locked && VariantPortraits.Resolve(groupId, "select", 1) is { } variantIcon) return variantIcon;

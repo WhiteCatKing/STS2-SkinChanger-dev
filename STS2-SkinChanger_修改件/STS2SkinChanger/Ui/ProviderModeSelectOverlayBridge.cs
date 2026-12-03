@@ -454,6 +454,7 @@ internal static class ProviderModeSelectOverlayBridge
                 SyncExclusiveScreenPollers(screen);
                 var container = CharacterSelectScreenAccess.Background(screen);
                 var background = FindCharacterBackground(container, character.Id.Entry);
+                if (background != null) TyphlosPresentation.ApplyBackground(screen, character, background);
                 AttachCore(character, background);
             }
             finally

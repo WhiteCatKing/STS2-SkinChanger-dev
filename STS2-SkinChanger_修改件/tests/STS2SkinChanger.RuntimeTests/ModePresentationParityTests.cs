@@ -15,8 +15,25 @@ internal static class ModePresentationParityTests
     private static Texture2D _portrait = null!;
     private static int _modeCalls, _portraits;
 
+    private static void CheckTyphlos(string folder)
+    {
+        var assembly = Assembly.LoadFrom(Path.Combine(folder, "TyphlosFoolSkin.dll"));
+        var visuals = assembly.GetType("TyphlosFoolSkin.SceneVisuals", throwOnError: true);
+        var apply = AccessTools.DeclaredMethod(visuals, "ApplySelect", [typeof(Node), typeof(bool)]);
+        if (apply == null || !apply.IsStatic)
+            throw new InvalidOperationException("Typhlos no longer exposes its authored selection overlay.");
+
+        foreach (var file in new[] { "char_select_fool.png", "char_select_fool_locked.png",
+                     "character_icon_fool.png", "character_icon_fool_outline.png" })
+        {
+            if (!File.Exists(Path.Combine(folder, "effects", file)))
+                throw new InvalidOperationException("Typhlos is missing a loose portrait: " + file);
+        }
+    }
+
     internal static void Run(string workshop)
     {
+        CheckTyphlos(Path.Combine(workshop, "3843910866"));
         var waifu = Assembly.LoadFrom(Path.Combine(workshop, "3838977271/Fool_Waifu.dll"));
         var core = Assembly.LoadFrom(Path.Combine(workshop, "3826011578/CznCore.dll"));
         var single = Assembly.LoadFrom(Path.Combine(workshop, "3838976517/FoolSkinStatic.dll"));
