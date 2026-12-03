@@ -201,6 +201,7 @@ internal sealed partial class SkinCatalog : IDisposable
                 IsRuntimeProvider: true, IsDirectCharacterRuntimeProvider: true));
         }
         AddImageRuntimeProviderOptions(mods);
+        AddInsatiableMonsterOptions(mods);
         AddVakuuVanillaArtOption();
         // A provider can ship both character text and global UI or gameplay tables.
         // Only tables with character ownership follow the selected appearance.
@@ -2636,7 +2637,7 @@ internal sealed partial class SkinCatalog : IDisposable
         IReadOnlyDictionary<string, string> selections)
     {
         var updates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (IsMerchantAppearanceGroup(groupId))
+        if (IsMerchantAppearanceGroup(groupId) || CultistHurtSkin.IsIndividualGroup(groupId))
         {
             updates[groupId] = optionId;
             return updates;
@@ -6930,6 +6931,19 @@ internal sealed partial class SkinCatalog : IDisposable
         AddEventSkinGroups(indexes, baselines, groups);
         AddFakeMerchantBackgroundProviders(indexes, baselines, groups);
         MergeOrphanMonsterOptions(groups, knownGroupIds);
+        if (groups.TryGetValue("cultists", out var cultists))
+        {
+            foreach (var id in SharedAnimationModelIds["cultists"])
+            {
+                if (!groups.TryGetValue(id, out var individual))
+                {
+                    individual = new SkinGroup(id, DisplayName(id));
+                    groups.Add(id, individual);
+                }
+                foreach (var option in cultists.Options)
+                    if (individual.Options.All(existing => existing.Id != option.Id)) individual.Options.Add(option);
+            }
+        }
         AddMerchantVariantFallbackOptions(groups);
 
         foreach (var group in groups.Values)
@@ -8806,10 +8820,12 @@ internal sealed partial class SkinCatalog : IDisposable
                 // already proved that the provider routes them to a character asset.
                 .Where(path => path.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase) ||
                                path.EndsWith(".tscn.remap", StringComparison.OrdinalIgnoreCase) ||
-                               IsDirectCharacterImagePath(path))
+                               IsDirectCharacterImagePath(path) ||
+                               index.Mod.ResourceNamespaceId.Equals("FoolJesterSkin", StringComparison.OrdinalIgnoreCase) &&
+                               path.EndsWith(".png.import", StringComparison.OrdinalIgnoreCase))
                 .Select(path => path.EndsWith(".tscn.remap", StringComparison.OrdinalIgnoreCase)
                     ? path[..^6]
-                    : path)
+                    : path.EndsWith(".png.import", StringComparison.OrdinalIgnoreCase) ? path[..^7] : path)
                 .Where(path =>
                     managedRuntimeMappings.ContainsKey(NormalizeTakeoverPath(path)) ||
                     TryGetRuntimeProviderAsset(index.Mod.ResourceNamespaceId, path) != null)
@@ -9221,6 +9237,54 @@ internal sealed partial class SkinCatalog : IDisposable
         return null;
     }
 
+    private void AddInsatiableMonsterOptions(IEnumerable<SkinModDescriptor> mods)
+    {
+        static string Token(string value) => string.Concat(value.Where(char.IsLetterOrDigit)).ToLowerInvariant();
+        foreach (var mod in mods.Where(mod => !mod.AffectsGameplay && mod.HasDll && mod.RootPath != null &&
+                     InsatiableMonsterCompat.Matches(mod.ResourceNamespaceId)))
+        {
+            try
+            {
+                var assemblyPath = SkinPackagePaths.Resolve(mod.RootPath!, mod.ResourceNamespaceId, ".dll");
+                var types = ManagedMonsterSceneScanner.ScanPortraitMonsterTypes(assemblyPath);
+                if (types.Count == 0 || !Directory.Exists(Path.Combine(mod.RootPath!, "portraits-round2"))) continue;
+                var targets = types.Select(Token).ToHashSet(StringComparer.Ordinal);
+                if (types.Contains("DecimillipedeSegment") && SharedAnimationSiblingGroups.TryGetValue("decimillipede", out var segments))
+                    targets.UnionWith(segments.Select(Token).Append("decimillipede"));
+                if (types.Contains("Rocket") && types.Contains("Crusher")) targets.Add("kaisercrab");
+                var known = _baselineIndexes.SelectMany(index => index.Assets.Keys)
+                    .Select(TryGetPrimaryGroup).OfType<GroupIdentity>()
+                    .Where(identity => targets.Contains(Token(identity.Id)))
+                    .DistinctBy(identity => identity.Id, StringComparer.OrdinalIgnoreCase);
+                foreach (var identity in known)
+                {
+                    var group = _groups.FirstOrDefault(group => group.Id == identity.Id);
+                    if (group == null)
+                    {
+                        group = new SkinGroup(identity.Id, identity.DisplayName);
+                        _groups.Add(group);
+                    }
+                    // These concrete cultist entries may first appear here, after the usual
+                    // shared-folder merge has run. Keep the original cultist packs selectable.
+                    if (identity.Id is "damp_cultist" or "calcified_cultist" &&
+                        _groups.FirstOrDefault(candidate => candidate.Id == "cultists") is { } cultists)
+                    {
+                        foreach (var shared in cultists.Options)
+                            if (group.Options.All(option => option.Id != shared.Id)) group.Options.Add(shared);
+                    }
+                    if (group.Options.All(option => option.Id != mod.Id))
+                        group.Options.Add(new SkinOption(mod.Id, mod.Name,
+                            new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase),
+                            ProviderId: mod.Id));
+                }
+            }
+            catch (Exception exception)
+            {
+                ModLog.Warn("怪物娘化选项扫描失败：" + exception.GetBaseException().Message);
+            }
+        }
+    }
+
     private void AddImageRuntimeProviderOptions(IEnumerable<SkinModDescriptor> mods)
     {
         foreach (var mod in mods.Where(mod => !mod.AffectsGameplay && mod.RootPath != null))
@@ -9419,7 +9483,22 @@ internal sealed partial class SkinCatalog : IDisposable
                             sourcePath.Equals("res://NecrobinderSkinMod/necrobinder_skin.tscn", StringComparison.OrdinalIgnoreCase)
             ? "res://scenes/creature_visuals/necrobinder.tscn"
             : CanonicalizeRuntimeProviderPath(providerId, sourcePath);
-        var identity = TryGetRuntimeProviderGroup(sourcePath) ??
+        var isFoolJester = providerId.Equals("FoolJesterSkin", StringComparison.OrdinalIgnoreCase);
+        if (isFoolJester)
+        {
+            canonicalPath = sourcePath.ToLowerInvariant() switch
+            {
+                "res://jester_dd2/scenes/combat_jester.tscn" => "res://scenes/creature_visuals/fool.tscn",
+                "res://jester_dd2/scenes/char_select_bg_jester.tscn" => "res://scenes/screens/char_select/char_select_bg_fool.tscn",
+                "res://jester_dd2/images/charui/char_select_char_name.png" => "res://images/packed/character_select/char_select_fool.png",
+                "res://jester_dd2/images/charui/char_select_char_name_locked.png" => "res://images/packed/character_select/char_select_fool_locked.png",
+                "res://jester_dd2/images/charui/character_icon_char_name.png" => "res://images/ui/top_panel/character_icon_fool.png",
+                "res://jester_dd2/images/charui/map_marker_char_name.png" => "res://images/packed/map/icons/map_marker_fool.png",
+                _ => canonicalPath
+            };
+        }
+
+        var identity = TryGetRuntimeProviderGroup(isFoolJester ? canonicalPath : sourcePath) ??
                        TryGetPrimaryGroup(canonicalPath) ??
                        TryGetCharacterSelectIconGroup(canonicalPath) ??
                        TryGetCharacterUiTextureGroup(canonicalPath) ??
@@ -10401,7 +10480,7 @@ internal sealed partial class SkinCatalog : IDisposable
     // 这种目录名带空格的资源，排除空格会让依赖闭包整段漏掉（midori_black 因此丢了 24 帧）。
     // 终止判断仍保留空格，保证 `res://a.png 中文备注` 这类文本只匹配到路径本身。
     [GeneratedRegex(
-        "res://[^\\x00\\\"'\\r\\n\\t\\]\\[(){}<>]+?\\.(?:spatlas|spskel|ctex|tscn|tres|cs|gdc|gd|gdshader|scn|res|png|webp|jpe?g|svg|skel|atlas|json|ogg|wav|mp3)(?=[\\x00\\\"'\\r\\n\\t \\]\\[(){}<>]|$)",
+        "res://[^\\x00\\\"'\\r\\n\\t\\]\\[(){}<>]+?\\.(?:spatlas|spskel|ctex|tscn|tres|cs|gdc|gd|gdshader|glb|scn|res|png|webp|jpe?g|svg|skel|atlas|json|ogg|wav|mp3)(?=[\\x00\\\"'\\r\\n\\t \\]\\[(){}<>]|$)",
         RegexOptions.IgnoreCase)]
     private static partial Regex EmbeddedResourcePathRegex();
 

@@ -3193,7 +3193,8 @@ internal static partial class ContextualSkinControls
         // the scene path belongs to a per-model sibling group. Load the scene through the group
         // that actually indexes this path so the overlay contains it; both groups are selected
         // together by the shared-animation transaction.
-        var sceneGroupId = SkinService.Catalog?.FindGroupIdForResourcePath(visualsPath) ?? groupId;
+        var sceneGroupId = CultistHurtSkin.IsIndividualGroup(groupId)
+            ? groupId : SkinService.Catalog?.FindGroupIdForResourcePath(visualsPath) ?? groupId;
         if (SkinService.Catalog?.ProviderUsesInstanceAnimation(
                 SkinService.GetDisplayedSelection(sceneGroupId)) != true)
         {
@@ -3370,7 +3371,8 @@ internal static partial class ContextualSkinControls
             // The shared canonical group may not index this exact scene path; use the group that
             // owns the path so the overlay contains it, while runtime-provider gating stays on
             // the canonical family group.
-            var sceneGroupId = SkinService.Catalog?.FindGroupIdForResourcePath(visualsPath) ?? group.Id;
+            var sceneGroupId = CultistHurtSkin.IsIndividualGroup(group.Id)
+                ? group.Id : SkinService.Catalog?.FindGroupIdForResourcePath(visualsPath) ?? group.Id;
             replacement = SkinService.InstantiateRuntimeSceneOrKeepNative<NCreatureVisuals>(
                 sceneGroupId,
                 visualsPath,
@@ -4406,6 +4408,13 @@ internal static class BestiarySelectionSkinPatch
             if (!ContextualSkinControls.IsRefreshingMonsterDisplay)
             {
                 ContextualSkinControls.ShowMonster(__instance, entry);
+            }
+
+            foreach (var creature in __instance.FindChildren("*", "", true, false).OfType<NCreature>())
+            {
+                if (creature.IsQueuedForDeletion()) continue;
+                InsatiableMonsterCompat.Replay(creature);
+                FakeMerchantBattleFigure.RefreshBestiaryPreview(creature);
             }
         });
     }

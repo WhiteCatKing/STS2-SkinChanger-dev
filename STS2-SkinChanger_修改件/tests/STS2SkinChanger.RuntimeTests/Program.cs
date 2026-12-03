@@ -225,6 +225,12 @@ if (args.Length == 2 && args[0] == "--test-standalone-map-markers")
     return;
 }
 
+if (args.Length == 3 && args[0] == "--test-cultist-isolation")
+{
+    CultistSkinIsolationTests.Run(args[1], args[2]);
+    return;
+}
+
 if (args.Length == 3 && args[0] == "--test-kaiser-crab-startup")
 {
     KaiserCrabStartupTests.Run(args[1], args[2]);

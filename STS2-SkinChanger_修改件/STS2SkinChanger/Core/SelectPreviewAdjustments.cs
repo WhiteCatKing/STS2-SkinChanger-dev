@@ -15,16 +15,27 @@ internal static class SelectPreviewAdjustments
         ["ironclad|战士哥 驼鹿NSFW全脱"] = new(50, -37, 1.19f),
         ["ironclad|ironcladSkin"] = new(-92, -75, 1.38f),
         ["osty|guwang"] = new(-45, 0, 1f),
-        ["osty|" + TomJerryOstyCompat.ProviderId] = new(66, 121, 1.74f),
     };
+
+    internal static void ApplyTomPreview(Node2D model, Control panel)
+    {
+        model.Scale = Vector2.One * 0.4f;
+        model.Position = panel.Size / 2f;
+        Apply(new Adjustment(66, 121, 1.74f), model, panel);
+    }
 
     internal static void Apply(string groupId, string skinId, Node2D model, Control panel)
     {
         var familyId = ProviderSettingsVariantOptions.FamilyBaseId(skinId);
         var manual = familyId.IndexOf("::manual:", StringComparison.OrdinalIgnoreCase);
         if (manual >= 0) familyId = familyId[..manual];
-        if (!BySkin.TryGetValue($"{groupId}|{familyId}", out var adjustment) ||
-            model.GetParent() is not CanvasItem parent) return;
+        if (BySkin.TryGetValue($"{groupId}|{familyId}", out var adjustment))
+            Apply(adjustment, model, panel);
+    }
+
+    private static void Apply(Adjustment adjustment, Node2D model, Control panel)
+    {
+        if (model.GetParent() is not CanvasItem parent) return;
 
         var parentScreen = parent.GetScreenTransform();
         if (!parentScreen.IsFinite() || Mathf.IsZeroApprox(parentScreen.Determinant())) return;

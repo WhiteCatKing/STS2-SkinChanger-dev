@@ -220,6 +220,8 @@ namespace STS2SkinChanger.Ui.EmperorCrabCompat
                 // 图鉴里当前这只怪（Rocket / Crusher）可能已经缓存过旧 _background，
                 // 直接换成新节点，避免访问已释放对象导致动作预览中断。
                 RebindBestiaryMonsterBackground(__instance, newBackground);
+                Core.InsatiableMonsterCompat.ReplayBestiaryCrabBody(
+                    newBackground, _creatureField?.GetValue(__instance) as NCreature);
 
                 GD.Print("[EmperorCrabSkinFix] 已按当前选择重建帝皇蟹图鉴背景");
             }

@@ -71,16 +71,23 @@ internal static class FakeMerchantBattleFigure
                 node is CanvasItem { Visible: true });
     }
 
-    private static async Task RebuildFromShopPreviewAsync(NCreature creature, NCreatureVisuals visuals)
+    internal static void RefreshBestiaryPreview(NCreature creature)
+    {
+        if (creature.Entity.Monster is FakeMerchantMonster &&
+            SkinService.GetDisplayedSelection(MerchantRuntimeAppearance.FakeMerchantGroupId) != SkinCatalog.BaseOptionId &&
+            !creature.Visuals.HasMeta("SkinChangerBestiaryShopFigure"))
+        {
+            creature.Visuals.SetMeta("SkinChangerBestiaryShopFigure", true);
+            _ = RebuildFromShopPreviewAsync(creature, creature.Visuals, bestiary: true);
+        }
+    }
+
+    private static async Task RebuildFromShopPreviewAsync(NCreature creature, NCreatureVisuals visuals, bool bestiary = false)
     {
         // The shop skin may apply its skeleton from a room callback on a later frame. Let it
         // finish in a hidden native preview, then copy only the rendered figure into combat.
         var selection = SkinService.GetDisplayedSelection(MerchantRuntimeAppearance.FakeMerchantGroupId);
         Control? host = null;
-        var body = visuals.Body;
-        var wasVisible = body.Visible;
-        var installed = false;
-        body.Hide();
         try
         {
             var preview = MerchantRuntimeAppearance.InstantiateMerchantPreviewScene(
@@ -101,7 +108,7 @@ internal static class FakeMerchantBattleFigure
                 await host.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
                 if (!GodotObject.IsInstanceValid(creature) || !creature.IsInsideTree() ||
                     creature.Visuals != visuals || selection != SkinService.GetDisplayedSelection(
-                        MerchantRuntimeAppearance.FakeMerchantGroupId) || !NeedsShopFigure(creature)) return;
+                        MerchantRuntimeAppearance.FakeMerchantGroupId) || (!bestiary && !NeedsShopFigure(creature))) return;
 
                 var done = false;
                 DeferredDispatch.RunTrackedPoll(
@@ -111,7 +118,7 @@ internal static class FakeMerchantBattleFigure
                     {
                         var figure = FindShopFigure(button);
                         if (figure == null) return false;
-                        if (figure.GetClass() == "SpineSprite" && HasNativeCombatClips(new MegaSprite(figure)))
+                        if (!bestiary && figure.GetClass() == "SpineSprite" && HasNativeCombatClips(new MegaSprite(figure)))
                         {
                             done = true;
                             return true;
@@ -122,8 +129,7 @@ internal static class FakeMerchantBattleFigure
                             return false;
                         var result = CopyArtwork(figure);
                         if (result == null) return false;
-                        Attach(creature, result, ReadSkin(figure));
-                        installed = true;
+                        Attach(creature, result, ReadSkin(figure), bestiary);
                         done = true;
                         return true;
                     },
@@ -139,7 +145,6 @@ internal static class FakeMerchantBattleFigure
         finally
         {
             if (GodotObject.IsInstanceValid(host)) host.QueueFree();
-            if (!installed && GodotObject.IsInstanceValid(body)) body.Visible = wasVisible;
         }
     }
 
@@ -181,11 +186,10 @@ internal static class FakeMerchantBattleFigure
         return name.AsString();
     }
 
-    private static void Attach(NCreature creature, Node2D figure, string? skinName)
+    private static void Attach(NCreature creature, Node2D figure, string? skinName, bool bestiary = false)
     {
         var body = creature.Visuals.Body;
         figure.Hide();
-        body.Hide();
         creature.Visuals.AddChild(figure);
         var nativeBounds = creature.Visuals.SpineBody?.GetSkeleton()?.GetBounds();
         var targetHeight = nativeBounds is { Size.Y: > 0 } bounds
@@ -207,7 +211,11 @@ internal static class FakeMerchantBattleFigure
                     () =>
                     {
                         var skeleton = spine.GetSkeleton();
-                        if (skeleton == null) return;
+                        if (skeleton == null)
+                        {
+                            figure.QueueFree();
+                            return;
+                        }
                         if (!string.IsNullOrEmpty(skinName))
                         {
                             skeleton.SetSkinByName(skinName);
@@ -215,7 +223,8 @@ internal static class FakeMerchantBattleFigure
                         }
                         var idle = new[] { "idle_loop", "idle", "relaxed_loop" }.FirstOrDefault(spine.HasAnimation);
                         if (idle != null) state.SetAnimation(idle, loop: true);
-                        FitAndFloat(figure, body, skeleton.GetBounds(), targetHeight);
+                        if (bestiary) state.Apply(skeleton);
+                        FitAndFloat(creature, figure, body, skeleton.GetBounds(), targetHeight, bestiary);
                     },
                     DeferredDispatchRisk.HighRiskEnterOnly,
                     enqueueFrame);
@@ -223,24 +232,28 @@ internal static class FakeMerchantBattleFigure
         }
         else if (figure is Sprite2D image)
         {
-            FitAndFloat(figure, body, image.GetRect(), targetHeight);
+            FitAndFloat(creature, figure, body, image.GetRect(), targetHeight, bestiary);
         }
 
         ModLog.Info($"假商人战斗沿用售货骨骼：{SkinService.GetDisplayedSelection(MerchantRuntimeAppearance.FakeMerchantGroupId)}。");
     }
 
-    private static void FitAndFloat(Node2D figure, Node2D body, Rect2 bounds, float targetHeight)
+    private static void FitAndFloat(
+        NCreature creature, Node2D figure, Node2D body, Rect2 bounds, float targetHeight, bool bestiary)
     {
         if (!GodotObject.IsInstanceValid(body) || bounds.Size.Y <= 0 || targetHeight <= 0)
         {
-            if (GodotObject.IsInstanceValid(body)) body.Show();
             figure.QueueFree();
             return;
         }
 
         var scale = targetHeight / bounds.Size.Y;
         figure.Scale = new Vector2(scale, scale);
-        figure.Position = body.Position - new Vector2(bounds.GetCenter().X, bounds.End.Y) * scale;
+        var anchor = bestiary
+            ? creature.Visuals.ToLocal(creature.GetBottomOfHitbox())
+            : body.Position;
+        figure.Position = anchor - new Vector2(bounds.GetCenter().X, bounds.End.Y) * scale;
+        body.Hide();
         figure.Show();
         var tween = figure.CreateTween().SetLoops().SetTrans(Tween.TransitionType.Sine);
         var position = figure.Position;

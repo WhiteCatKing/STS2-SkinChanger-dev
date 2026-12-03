@@ -1248,9 +1248,7 @@ internal partial class OstyModelPreviewPanel : Control
         // The saved Tom adjustment was calibrated against the original 0.4x centered preview.
         if (root.HasMeta(TomJerryOstyCompat.PreviewActorMeta))
         {
-            root.Scale = Vector2.One * 0.4f;
-            root.Position = Size / 2f;
-            SelectPreviewAdjustments.Apply("osty", TomJerryOstyCompat.ProviderId, root, this);
+            SelectPreviewAdjustments.ApplyTomPreview(root, this);
             return true;
         }
 

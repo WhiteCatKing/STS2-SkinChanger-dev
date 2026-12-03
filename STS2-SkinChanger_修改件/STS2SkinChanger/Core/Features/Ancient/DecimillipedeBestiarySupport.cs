@@ -53,11 +53,10 @@ internal static class DecimillipedeBestiarySetupCleanupPatch
             {
                 foreach (var child in container.GetChildren())
                 {
-                    if (child is Node node &&
-                        GodotObject.IsInstanceValid(node) &&
-                        !node.IsQueuedForDeletion())
+                    if (child is Node node && GodotObject.IsInstanceValid(node))
                     {
-                        node.QueueFree();
+                        container.RemoveChild(node);
+                        if (!node.IsQueuedForDeletion()) node.QueueFree();
                     }
                 }
             }

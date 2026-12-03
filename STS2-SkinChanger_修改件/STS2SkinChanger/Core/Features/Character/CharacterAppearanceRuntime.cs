@@ -1425,6 +1425,7 @@ internal static class CharacterAppearanceRuntime
         FocusRuntimeProviderBehaviorsOnRunContext(affectedGroups, reason, refreshCurrentRoom: true);
 
         var errors = RefreshLiveCreatures(affectedGroups);
+        if (affectedGroups.Contains("kaiser_crab")) InsatiableMonsterCompat.RefreshCrabBackground();
         if (ResolveActiveCombatMonsterGroupIds().Overlaps(affectedGroups) &&
             CombatManager.Instance.IsInProgress &&
             NCombatRoom.Instance != null)
@@ -1831,6 +1832,7 @@ internal static class CharacterAppearanceRuntime
 
             oldVisuals.GetParent()?.RemoveChild(oldVisuals);
             newVisuals.Name = desiredVisualName;
+            CultistHurtSkin.Refresh(creature);
             FakeMerchantBattleFigure.RefreshAfterSelection(creature);
             oldVisuals.QueueFree();
             CreatureIntentDepth.Apply(creature);
@@ -2129,6 +2131,7 @@ internal static class CharacterAppearanceRuntime
 
     private static void ReplaySelectedCreatureReady(NCreature creature)
     {
+        InsatiableMonsterCompat.Replay(creature);
         var providerIds = GetSelectedCreatureProviderIds(creature);
         foreach (var providerId in providerIds)
         {

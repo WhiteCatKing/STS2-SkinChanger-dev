@@ -327,6 +327,9 @@ namespace STS2SkinChanger.Ui.EmperorCrabCompat
         {
             try
             {
+                if (__instance.Monster is MegaCrit.Sts2.Core.Models.Monsters.DampCultist or
+                    MegaCrit.Sts2.Core.Models.Monsters.CalcifiedCultist) return false;
+
                 if (!ShouldHandle(__instance))
                 {
                     return true;

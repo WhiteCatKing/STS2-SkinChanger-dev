@@ -4949,7 +4949,8 @@ internal static partial class SkinService
                 var scene = resources.GetValueOrDefault(scenePath) as PackedScene ??
                             throw new InvalidOperationException(
                                 $"角色皮肤资源不是场景：{scenePath}");
-                var visuals = FrameworkCreatureSceneFactory.Create(scene);
+                var providerId = FindVisualOption(groupId, GetVisualSelection(groupId))?.EffectiveProviderId;
+                var visuals = FrameworkCreatureSceneFactory.Create(scene, providerId);
                 return configureVisuals?.Invoke(visuals) ?? visuals;
             },
             includeProviderDependencies: true,
@@ -9765,6 +9766,13 @@ internal static partial class SkinService
         // A recognized part takeover is already drawn by the author's own mounted package, so it
         // becomes the group's default. Recognising it must never switch off what the player is
         // looking at; turning it off stays an explicit choice in the skin list.
+        if (Config.Selections.TryGetValue("cultists", out var sharedCultistSelection))
+        {
+            foreach (var group in Catalog.Groups.Where(group => CultistHurtSkin.IsIndividualGroup(group.Id)))
+                if (group.Options.Any(option => option.Id == sharedCultistSelection))
+                    Config.Selections.TryAdd(group.Id, sharedCultistSelection);
+        }
+
         var adoptPartTakeovers = Config.BaselinePartTakeoverVersion < 1;
         foreach (var group in Catalog!.Groups)
         {

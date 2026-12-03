@@ -1,4 +1,5 @@
 using Godot;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using System.Reflection;
 
@@ -12,7 +13,7 @@ internal static class FrameworkCreatureSceneFactory
 {
     private const string FactoryTypeName = "BaseLib.Utils.NodeFactories.NodeFactory`1";
 
-    public static NCreatureVisuals Create(PackedScene scene)
+    public static NCreatureVisuals Create(PackedScene scene, string? providerId = null)
     {
         ArgumentNullException.ThrowIfNull(scene);
 
@@ -20,6 +21,25 @@ internal static class FrameworkCreatureSceneFactory
         if (instantiated is NCreatureVisuals nativeVisuals)
         {
             return nativeVisuals;
+        }
+
+        if (instantiated is Node2D jester &&
+            providerId?.Equals("FoolJesterSkin", StringComparison.OrdinalIgnoreCase) == true &&
+            ManagedSkinModLoader.GetActiveProviderAssembly(providerId)?.GetType(
+                "FoolJesterSkin.Code.Patches.FoolCharacterVisualPatch") is { } jesterPatch &&
+            AccessTools.DeclaredMethod(jesterPatch, "ConvertToNCreatureVisuals", [typeof(Node2D)]) is { } convert)
+        {
+            // The author's converter preserves the marker needed by its battle animation patches.
+            try
+            {
+                return convert.Invoke(null, [jester]) as NCreatureVisuals
+                    ?? throw new InvalidOperationException("小丑皮肤没有返回战斗模型。");
+            }
+            finally
+            {
+                if (GodotObject.IsInstanceValid(jester))
+                    jester.Free();
+            }
         }
 
         instantiated.Free();

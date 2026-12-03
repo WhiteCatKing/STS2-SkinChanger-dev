@@ -343,7 +343,34 @@ internal static class ManagedMonsterSceneScanner
         }
     }
 
-    private static List<SceneCandidate> ScanIl(MetadataReader reader, byte[] il)
+    internal static IReadOnlySet<string> ScanPortraitMonsterTypes(string assemblyPath)
+    {
+        using var stream = File.OpenRead(assemblyPath);
+        using var pe = new PEReader(stream);
+        var reader = pe.GetMetadataReader();
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var handle in reader.TypeDefinitions)
+        {
+            var type = reader.GetTypeDefinition(handle);
+            if (reader.GetString(type.Namespace) != "InsatiableIdleTest" ||
+                reader.GetString(type.Name) != "BossVisual") continue;
+            foreach (var methodHandle in type.GetMethods())
+            {
+                var method = reader.GetMethodDefinition(methodHandle);
+                if (reader.GetString(method.Name) is not ("GetPortrait" or "GetStaticPortrait" or "GetCrabClawPortrait" or "Postfix") ||
+                    method.RelativeVirtualAddress == 0) continue;
+                ScanIl(reader, pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes() ?? [], typeName =>
+                {
+                    const string prefix = "MegaCrit.Sts2.Core.Models.Monsters.";
+                    if (typeName.StartsWith(prefix, StringComparison.Ordinal))
+                        result.Add(typeName[prefix.Length..]);
+                });
+            }
+        }
+        return result;
+    }
+
+    private static List<SceneCandidate> ScanIl(MetadataReader reader, byte[] il, Action<string>? onType = null)
     {
         var result = new List<SceneCandidate>();
         string? lastModelType = null;
@@ -371,6 +398,7 @@ internal static class ManagedMonsterSceneScanner
             {
                 var token = BinaryPrimitives.ReadInt32LittleEndian(il.AsSpan(operandOffset, 4));
                 lastModelType = ResolveTypeName(reader, MetadataTokens.EntityHandle(token));
+                if (lastModelType != null) onType?.Invoke(lastModelType);
             }
             else if (opCode.OperandType == OperandType.InlineString && operandSize == 4)
             {

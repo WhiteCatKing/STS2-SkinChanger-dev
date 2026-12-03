@@ -6226,6 +6226,8 @@ internal static class ManagedSkinModLoadPatch
 
     private static void Postfix(Mod mod)
     {
+        if (InsatiableMonsterCompat.Matches(mod.manifest?.id) && mod.state == ModLoadState.Loaded)
+            InsatiableMonsterCompat.Prepare(mod);
         if (FrameworkCompatibilityLayer.IsKnownFrameworkHost(mod.manifest?.id))
             FrameworkCompatibilityLayer.TryBindOriginalFramework();
     }
