@@ -225,6 +225,27 @@ if (args.Length == 2 && args[0] == "--test-standalone-map-markers")
     return;
 }
 
+if (args.Length == 2 && args[0] == "--test-insatiable-gameover")
+{
+    var assembly = System.Reflection.Assembly.LoadFrom(Path.GetFullPath(args[1]));
+    var boss = assembly.GetType("InsatiableIdleTest.BossVisual", throwOnError: true)!;
+    var streamed = HarmonyLib.AccessTools.DeclaredMethod(boss, "AddStreamedPortrait");
+    var signal = HarmonyLib.PatchProcessor.GetOriginalInstructions(streamed);
+    if (!signal.Any(instruction => instruction.operand is System.Reflection.MethodInfo method &&
+                                   method.Name == "add_TreeExiting"))
+        throw new InvalidOperationException("The installed provider must use the TreeExiting cleanup route.");
+
+    var rewritten = STS2SkinChanger.Core.InsatiableMonsterCompat.RouteStreamedPortraitCleanup(signal).ToArray();
+    if (rewritten.Count(instruction => instruction.operand is System.Reflection.MethodInfo method &&
+                                       method.Name == "BindStreamedPortraitCleanup") != 1 ||
+        rewritten.Any(instruction => instruction.operand is System.Reflection.MethodInfo method &&
+                                     method.Name == "add_TreeExiting"))
+        throw new InvalidOperationException("The provider's streamed portrait cleanup was not intercepted.");
+
+    Console.WriteLine("Insatiable game-over handoff passed using the installed provider DLL.");
+    return;
+}
+
 if (args.Length == 3 && args[0] == "--test-cultist-isolation")
 {
     CultistSkinIsolationTests.Run(args[1], args[2]);

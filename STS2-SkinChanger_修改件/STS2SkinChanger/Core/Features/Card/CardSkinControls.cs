@@ -834,7 +834,12 @@ internal static class CardSkinControls
         TextureRect? ancientBanner)
     {
         var artwork = BindFullFrameArtwork(card, frame, presentation);
-        if (artwork == null) return;
+        if (artwork == null)
+        {
+            ReleaseSelectedPresentation(card);
+            ApplyBuiltInOverlay(card, null);
+            return;
+        }
         SetVisible(frame, false);
         SetVisible(portrait, presentation.PortraitVisible ?? false);
         SetVisible(portraitBorder, presentation.PortraitBorderVisible ?? false);
@@ -920,7 +925,7 @@ internal static class CardSkinControls
     {
         if (frame?.GetParent() is not Control parent) return null;
         var texture = string.IsNullOrWhiteSpace(presentation.Frame) ? null :
-            SkinService.LoadCardPresentationResource<Texture2D>(card.Model!, presentation.Frame);
+            SkinService.LoadCardPresentationResource<Texture2D>(card.Model!, presentation.Frame, requireSelectedProvider: true);
         var artwork = parent.GetNodeOrNull<TextureRect>(FullFrameArtworkName);
         if (texture == null)
         {

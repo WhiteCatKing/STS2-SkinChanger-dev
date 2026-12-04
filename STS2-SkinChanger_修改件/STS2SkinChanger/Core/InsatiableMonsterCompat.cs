@@ -75,11 +75,45 @@ internal static class InsatiableMonsterCompat
             Patcher.Patch(layers, transpiler: route);
             _crabReady = crab;
             _ready = ready;
+            var streamed = AccessTools.DeclaredMethod(boss, "AddStreamedPortrait");
+            if (streamed != null)
+                Patcher.Patch(streamed, transpiler: new HarmonyMethod(
+                    typeof(InsatiableMonsterCompat), nameof(RouteStreamedPortraitCleanup)));
         }
         catch (Exception exception)
         {
             ModLog.Warn("怪物娘化兼容初始化失败：" + exception.GetBaseException().Message);
         }
+    }
+
+    internal static IEnumerable<CodeInstruction> RouteStreamedPortraitCleanup(IEnumerable<CodeInstruction> instructions)
+    {
+        var subscribe = typeof(Node).GetEvent(nameof(Node.TreeExiting))!.GetAddMethod();
+        var bind = AccessTools.DeclaredMethod(typeof(InsatiableMonsterCompat), nameof(BindStreamedPortraitCleanup));
+        foreach (var instruction in instructions)
+        {
+            if (instruction.Calls(subscribe))
+            {
+                instruction.opcode = OpCodes.Call;
+                instruction.operand = bind;
+            }
+            yield return instruction;
+        }
+    }
+
+    private static void BindStreamedPortraitCleanup(Node portrait, Action cleanup)
+    {
+        var disposed = false;
+        var finishExit = Callable.From(() =>
+        {
+            if (disposed || (GodotObject.IsInstanceValid(portrait) && portrait.IsInsideTree())) return;
+            disposed = true;
+            cleanup();
+        });
+
+        // Moving the visuals into the defeat screen emits TreeExiting during reparent.
+        // Check tree membership after the move before disposing the original animation.
+        portrait.TreeExiting += () => finishExit.CallDeferred();
     }
 
     private static void SupplyPreviewPortrait<T>(NCreature __0, MethodBase __originalMethod, ref T? __result)

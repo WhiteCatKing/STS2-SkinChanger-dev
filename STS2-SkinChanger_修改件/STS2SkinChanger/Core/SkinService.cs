@@ -3424,11 +3424,15 @@ internal static partial class SkinService
             if (!lookup.OptionsById.TryGetValue(selection, out var option)) return null;
             if (option.Option.StatefulArt != null)
                 return StatefulCardArtRuntime.For(option.Option)?.Presentation(card);
-            return option.Option.CardPresentations.GetValueOrDefault(lookup.CardType);
+            var presentation = option.Option.CardPresentations.GetValueOrDefault(lookup.CardType);
+            return presentation is { UseExpandedPortraitLayout: true, UseFullFrameArt: false } &&
+                   CardMemoryGuard.IsInCooldown()
+                ? null
+                : presentation;
         }
     }
 
-    public static T? LoadCardPresentationResource<T>(CardModel card, string? resourcePath)
+    public static T? LoadCardPresentationResource<T>(CardModel card, string? resourcePath, bool requireSelectedProvider = false)
         where T : Resource
     {
         if (string.IsNullOrWhiteSpace(resourcePath))
@@ -3444,6 +3448,7 @@ internal static partial class SkinService
             var option = optionLookup?.Option;
             var cacheKey =
                 $"{CardPresentationCachePrefix}{lookup.GroupId}:{typeof(T).FullName}:{selection}:{resourcePath}";
+            if (requireSelectedProvider) cacheKey += ":provider-only";
             if (RuntimeResourceCache.TryGetValue(cacheKey, out var cached) &&
                 cached is T typedCached &&
                 GodotObject.IsInstanceValid(typedCached))
@@ -3474,7 +3479,7 @@ internal static partial class SkinService
             var resource = option?.ProviderRootPath != null
                 ? LoadIsolatedPresentation(resourcePath, useSelectedProvider: true)
                 : null;
-            if (resource == null && !CardMemoryGuard.IsInCooldown())
+            if (resource == null && !requireSelectedProvider && !CardMemoryGuard.IsInCooldown())
             {
                 var baselinePath = Catalog is { } catalog
                     ? catalog.ResolveCardPresentationBaselinePath(resourcePath)
