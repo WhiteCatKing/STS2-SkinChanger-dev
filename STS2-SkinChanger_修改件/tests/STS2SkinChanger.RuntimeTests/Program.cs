@@ -2040,6 +2040,10 @@ Gate.Run("InRunCompanionFollowDropdownTests", () => InRunCompanionFollowDropdown
 Gate.Run("CompanionImpostorFollowOwnershipTests", () => CompanionImpostorFollowOwnershipTests.Run());
 Gate.Run("BlueWitchCompanionGateTests", () => BlueWitchCompanionGateTests.Run());
 Gate.Run("TomJerryOstyCompatTests", () => TomJerryOstyCompatTests.Run());
+Gate.Run("InsatiableMonsterDefaultTests", () => InsatiableMonsterDefaultTests.Run());
+Gate.Run("CompatReviewFixesTests", () => CompatReviewFixesTests.Run());
+Gate.Run("ExternalReflectionApiContractTests", () => ExternalReflectionApiContractTests.Run());
+Gate.Run("JoanStagePaletteTests", () => JoanStagePaletteTests.RunOffline());
 Gate.Run("CardLibraryMemoryTests", () => CardLibraryMemoryTests.Run());
 Console.WriteLine("Skin Changer runtime patch target tests passed.");
 Gate.Run("RequiredLibraryVisualGuardTests", () => RequiredLibraryVisualGuardTests.Run(args));

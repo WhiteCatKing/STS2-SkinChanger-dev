@@ -1,0 +1,87 @@
+## Note from the Authors
+
+When reporting a bug, please attach your game log and the exact list of mods and skins you were using, and email them to WhiteCatKing@outlook.com. We only handle bug reports and troubleshooting here; wishlist requests for new skins or new features are not accepted.
+
+Game logs are stored as godot*.log for that session under %APPDATA%\SlayTheSpire2\logs\. If the game crashed, please also include the diagnostic files under %APPDATA%\SlayTheSpire2\Gurio.SkinChanger\diagnostics\.
+
+## Update Notes
+
+### 1.0.44 (Unreleased)
+
+#### New
+- Added a spinning dice badge in the top-right corner of the main menu stacked neatly below the patch notes button and other mod badges; hovering pauses it to show credits, and clicking spins it and opens this panel.
+- Added a bilingual (Chinese/English) update notes panel on the main menu with bug-report guidance, quick buttons for copying the email and opening the logs folder, and full recent release notes.
+
+### 1.0.43 (2026-12-02)
+
+#### New
+- Tom & Jerry's "Fencer Tom" can now be selected as a standalone Osty companion skin and also appears automatically when Osty is set to "Follow character skin" with the Tom & Jerry Necrobinder skin, covering character select previews, combat, mid-run switching, save reloads, rest sites, defeat animations, and per-player display in multiplayer.
+- Added support for the Workshop skin "Necrobinder Skin", displaying its character model properly on character select previews and in combat.
+- Added support for standalone map marker packs (such as "Map Marker Replacer"): packs containing only map markers are loaded natively by the game and take priority over markers bundled in character skins.
+
+#### Changes
+- When free physical memory is below 512 MiB, skins that need no extra resource loading (such as Tom & Jerry or Miku) keep the vanilla scene with their skin effects intact instead of reverting to vanilla or rolling back selections, while skins that require loading resources still fall back to vanilla temporarily to avoid crashes.
+- Low memory no longer triggers a 30-second skin loading lockout, allowing skins to be switched again as soon as memory recovers.
+- Character select main and Osty previews now allow weapons, wings, and similar details to extend slightly past horizontal frame bounds, Osty previews scale proportionally to visible artwork, and built-in position/size adjustments were added for several Ironclad and Osty skins.
+- Removed the dedicated local green map marker fallback for Li Huo; that marker is now provided natively by standalone map marker packs.
+
+#### Fixes
+- Choosing a full skin set for the Kaiser Crab body while claws or rockets still follow the category no longer resets the whole set to vanilla after restarting the game.
+- Skins whose portraits are supplied by their own code (such as Red Hood) now display the current skin's portrait in the Card Library, the main-menu "Continue" tooltip, and card pool filters.
+- Replacement artwork for Ancient cards now preserves its original aspect ratio and crops excess edges instead of stretching or squashing to fit the frame.
+- Full-card art packs no longer vanish when ArkUI is enabled alongside them, and cards cleanly restore their layout when reused.
+- Switching Necrobinder from vanilla back to a full skin now refreshes the Osty preview on character select.
+- Fixed Fencer Tom reverting to vanilla in follow mode, after loading a save, or starting a new combat, overlapping with the author's own model, or shifting toward the top-left in the preview box.
+- Cache cleanup on game exit now finishes on the main thread, reducing the risk of crashing when closing the game.
+
+### 1.0.42 (2026-12-01)
+
+#### New
+- Added a "Follow character skin" option for Necrobinder's Osty on both character select and the mid-run appearance panel (listed before "Game Default" and used as the default when resetting).
+- Added the standalone Osty skin "Little Witch Hand", which can be freely paired with any Necrobinder character skin across character select, the Other Compendium, and combat.
+- Added support for full-package skins including "Blue Witch", "Tom & Jerry", and "Tiphira Necrobinder", plus Other Compendium animation previews for the standalone "Defect-on-Ground" Osty and Wuppy previews for "Whale Girl".
+- Added a dedicated shop background selector and six-relic shopping preview under Other Compendium -> Merchants -> "Merchant???", removing the duplicate event entry while preserving previous manual selections.
+- Rest sites and the Fake Merchant event now support instant mid-run skin switching, Red Hood uses its author's shop pose in the Fake Merchant event, and full-package skins such as Tom & Jerry also show their chosen look upon entering the Fake Merchant room.
+- The main-menu "Continue" hover tooltip and the Card Library class filter buttons now match the active character skin portrait and revert cleanly when switching back to vanilla.
+- Adapted the animated Fool skin's character select background across Standard, Blitz, and Dread modes, preserving the chosen background during start fade-out and restoring its defeat look when abandoning immediately.
+- Added support for reading a local standalone green map marker texture for the Li Huo Silent skin.
+- Event mods that only change text without replacing event art are labeled "(Text Only)" in dropdowns, avoiding unnecessary full-pack activation, redundant vanilla art reloads, and duplicated vanilla effects.
+- Added a background read-only vanilla asset check on the main menu that logs suspected mods overwriting vanilla shared assets, along with recent-action breadcrumbs in crash diagnostics to aid troubleshooting.
+- Expanded offline compatibility verification to beta v0.114.0 while maintaining full compatibility with stable v0.111.1.
+
+#### Changes
+- Relic skin packs now cache as a whole and strip stale asset references from private copies, dramatically speeding up first entry to character select for Defect, cutting log warnings, and preventing repeated relic atlas rebuilds after subscribing to unrelated mods.
+- Card art from the same source is now reused across switches, multi-stage battle-damage skin runtime packs stay resident within a memory budget, and skin selection and mod isolation run noticeably faster.
+- Added memory headroom protection with automatic cache release when closing the Card Library, gave small Monster Compendium previews their own memory budget, and kept scale sliders attached to the current model on skin fallback.
+- When full and lite versions of the same skin coexist, both share the full version's behavior so picking the lite version first no longer drops battle-damage stages, and switching directly between them avoids unload/reload churn.
+- Added fault isolation across UI hooks, pre-run cleanup, and pack scanning, automatically filtering out vanilla shared atlases, card art, and portraits from full packs so one broken mod cannot break detection or block starting a run.
+- Restricted the Fake Merchant background tuning hotkeys (U/O/I/J/K/L) to debug mode so normal gameplay no longer intercepts those keys.
+
+#### Fixes
+- Disabled card art mods in the mod manager are no longer applied, falling back by priority and restoring saved choices once re-enabled; mixing enabled and unloaded card art mods in the same folder now shows a main-menu warning.
+- Fixed standalone card art packs missing Ancient card options under the Ancient category, losing vanilla art when a modded card shares a name, or disappearing from dropdowns when folder-organized loose packs contained cross-pool duplicate names.
+- Fixed full-package skins that swap visuals during combat and character select (such as Tom & Jerry) being misclassified as portrait-only packs and showing a blank model in combat.
+- Fixed manual Osty choices being overwritten by full Necrobinder packs, "Blue Witch" spawning Mother outside follow mode, character select failing to refresh previews when toggling Follow and Default, switching "Little Witch Hand" mid-run stacking the vanilla Osty, undersized hand previews, and multiplayer teammates inheriting the local hand skin.
+- Fixed the Necrobinder character select button portrait falling back to another Necrobinder skin's portrait when clicking another character while "Blue Witch" is selected.
+- Fixed Red Hood skins re-applying their old visuals to newly opened shops after switching away to another skin.
+- Fixed Fake Merchant softlocks on entry, shopping hand texture bleed across skins, brief vanilla flashes on entry or switch, and oversized models or white boxes after mid-combat switching while keeping custom battle animations intact.
+- Fixed several merchant skins staying stuck on the old appearance after reverting to "Game Default" and fixed certain merchant skins ignoring the first click.
+- Fixed Orchis character select backgrounds freezing on a static frame when mixing Necrobinder and Osty skins, lingering vanilla effects on preview models alongside third-party character select mods, character select controls leaking onto the main menu, and controls failing to restore when reopening a cached character select screen.
+- Restored missing illustrations for certain Vakuu skins in the compendium, eliminated heavy load errors from missing regular event background scenes in compendium previews, fixed stale third-party caches and skipped cross-group remounts when switching skins, and stopped background polling when the Kaiser Crab mod is absent as well as repeated firing of expired cache warnings.
+
+### 1.0.41 (2026-11-24)
+
+This release also includes all shipped changes from 1.0.40 and 1.0.39.
+
+#### New
+- Added support for the custom 3D full-package skins "Red Hood Ironclad" and "Red Hood & Poro Necrobinder", making them selectable in their character dropdowns with their own character select backgrounds.
+- Split Red Hood's built-in Original and Maid appearances into separate selectable options whose labels mirror the author's menu across character select and mid-run panels, persist across restarts, and stay synced both ways with the author's menu.
+- Added standalone "Poro - Original" and "Poro - Maid" companion options for Necrobinder's Osty that can be paired with any character skin and previewed on character select.
+
+#### Fixes
+- Fixed Red Hood Necrobinder using its own saved preset on the first combat instead of matching the skin dropdown choice; the selected appearance now applies immediately on entry.
+- Fixed a crash on character select caused by endless variant-label retries the first time a Red Hood skin was enabled.
+- Fixed vanilla Osty blue flame effects still showing through when using standalone Orlaea or Poro companion skins.
+- Fixed Decimillipede skins failing to match renamed packs, occupying vanilla paths for animated scenes, and showing misaligned positions or scales in static and animated forms.
+- Fixed the Neow (AncientWaifus) background shifting to the right on 21:9 ultrawide and wide aspect ratios while keeping 16:9 behavior intact.
+- Fixed switching Osty on character select unnecessarily rebuilding the character background, and fixed compatibility checks falsely flagging mods that use special read-only properties.

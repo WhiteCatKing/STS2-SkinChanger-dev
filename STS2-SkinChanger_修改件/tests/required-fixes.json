@@ -568,5 +568,100 @@
     "tests": [
       { "suite": "Runtime", "name": "BlueWitchCompanionGateTests", "args": "" }
     ]
+  },
+  {
+    "id": "main-menu-dice-badge",
+    "title": "主菜单右上角自转骰子角标：顶点立起正交投影、朝前面判定、2D 仿射矩阵、悬停停转/点击快转与右上角排队",
+    "since": "1.0.43.1",
+    "symbols": [
+      "DiceBadgeGeometry.ProjectVisibleFaces",
+      "DiceBadgeGeometry.ComputeFaceAffine",
+      "DiceBadgeGeometry.ComputeTopRightSlotTop",
+      "DiceBadgeGeometry.DiceSpinState",
+      "MainMenuDiceBadge.Attach",
+      "MainMenuDiceBadgeReadyPatch.Postfix"
+    ],
+    "tests": [
+      { "suite": "Logic", "name": "DiceBadgeGeometryTests", "args": "" }
+    ]
+  },
+  {
+    "id": "main-menu-announcement-panel",
+    "title": "主菜单更新公告面板：点击骰子延迟创建、原版区域字体替换、版本标签分页、中英双语嵌入资源校验、语言选择、日志目录回退与左下展开布局",
+    "since": "1.0.43.2",
+    "symbols": [
+      "AnnouncementPolicy.IsChineseLanguage",
+      "AnnouncementPolicy.TryLoadForLanguage",
+      "AnnouncementPolicy.ParseDocument",
+      "AnnouncementPolicy.SplitIntoPages",
+      "AnnouncementPolicy.FormatVersionTabLabel",
+      "AnnouncementPolicy.ResolveLogsFolder",
+      "AnnouncementPolicy.ComputePanelBounds",
+      "MainMenuAnnouncementPanel.Open",
+      "MainMenuAnnouncementPanel.Close",
+      "MainMenuAnnouncementPanel.ApplyLocaleFont"
+    ],
+    "tests": [
+      { "suite": "Logic", "name": "AnnouncementPolicyTests", "args": "" }
+    ]
+  },
+  {
+    "id": "insatiable-native-monster-default",
+    "title": "怪物娘化沿用作者原生默认，保留明确选原版或其他包的选择，升级时只迁移未手选的旧原版值",
+    "since": "1.0.43.19",
+    "symbols": [
+      "SkinCatalog.AddInsatiableMonsterOptions",
+      "SkinConfig.ResolveNativeMonsterDefault",
+      "SkinService.SanitizeSelections",
+      "SkinService.ApplySelection"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "InsatiableMonsterDefaultTests", "args": "" }
+    ]
+  },
+  {
+    "id": "typhlos-map-marker-scope-and-bestiary-merchant-guard",
+    "title": "提弗洛斯联机地图标记按玩家选择作用域解析；图鉴假商人复用售货接管判据，避免覆盖原生战斗场景或叠画已有立绘",
+    "since": "1.0.43.19",
+    "symbols": [
+      "TyphlosMapMarkerPatch.Postfix",
+      "TyphlosPresentation.ApplyBackground",
+      "FakeMerchantBattleFigure.ShouldUseShopFigure",
+      "FakeMerchantBattleFigure.RefreshBestiaryPreview"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "CompatReviewFixesTests", "args": "" }
+    ]
+  },
+  {
+    "id": "joan-hotswitch-gameplay-palette-pages",
+    "title": "贞德同会话从 SFW 热切至 NSFW 后按需补载二阶段实战与营地调色页并对齐发光参数",
+    "since": "1.0.43.20",
+    "symbols": [
+      "StagePalettePages.EnsureGameplayPages",
+      "StagePalettePages.EnsureGameplayPagesCore",
+      "StagePalettePages.RegisterMissing",
+      "StagePalettePages.ResolveShaderParameterName",
+      "StagePalettePages.ComputeInitialEmission",
+      "ProviderSettingsVariantOptions.ApplyActiveSelections"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "JoanStagePaletteTests", "args": "" },
+      { "suite": "Runtime", "name": "JoanStagePaletteTests", "args": "--test-protected-characters", "requiresExternalPack": true }
+    ]
+  },
+  {
+    "id": "external-reflection-player-selection-scope-signature",
+    "title": "保留 MultiplayerSkinSync.BeginPlayerSelectionScope(ulong) 唯一单参数反射签名，修复 1.0.43.14 可选参数导致的全部战损包局内门控失效与无参表反射冲突",
+    "since": "1.0.43.21",
+    "symbols": [
+      "MultiplayerSkinSync.BeginPlayerSelectionScope",
+      "MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter",
+      "SkinService.GetSelectedRuntimeProvider",
+      "SkinService.IsDirectCharacterRuntimeProviderSelected"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "ExternalReflectionApiContractTests", "args": "" }
+    ]
   }
 ]

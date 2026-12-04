@@ -540,4 +540,26 @@ internal sealed class SkinConfig
     public string GetSelection(string groupId) =>
         Selections.GetValueOrDefault(groupId, Catalog.SkinCatalog.BaseOptionId);
 
+    internal string ResolveNativeMonsterDefault(string groupId, string partDefault)
+    {
+        var selection = GetSelection(groupId);
+        var original = Catalog.SkinCatalog.BaseOptionId;
+        if (!selection.Equals(original, StringComparison.OrdinalIgnoreCase) ||
+            MonsterGroupsWithManualSelection.Contains(groupId, StringComparer.OrdinalIgnoreCase))
+        {
+            return selection;
+        }
+
+        // Both cultists can inherit a deliberate original selection from the old shared group.
+        if (CultistHurtSkin.IsIndividualGroup(groupId) &&
+            MonsterGroupsWithManualSelection.Contains("cultists", StringComparer.OrdinalIgnoreCase) &&
+            GetSelection("cultists").Equals(original, StringComparison.OrdinalIgnoreCase))
+        {
+            return selection;
+        }
+
+        // Older builds also persisted the original for groups the player never touched.
+        return partDefault;
+    }
+
 }

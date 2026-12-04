@@ -38,7 +38,10 @@ internal static class TyphlosPresentation
     internal static void ApplyBackground(Control screen, CharacterModel character, Control background)
     {
         if (character.Id.Entry.ToLowerInvariant() != "fool" ||
-            SkinService.Catalog?.ResolveGroupVisualProviderId("fool", SkinService.GetDisplayedSelection("fool")) != Provider)
+            !string.Equals(
+                SkinService.Catalog?.ResolveGroupVisualProviderId("fool", SkinService.GetDisplayedSelection("fool")),
+                Provider,
+                StringComparison.OrdinalIgnoreCase))
             return;
 
         try
@@ -68,11 +71,13 @@ internal static class TyphlosPresentation
 [HarmonyPatch(typeof(NMapMarker), nameof(NMapMarker.Initialize))]
 internal static class TyphlosMapMarkerPatch
 {
-    private static void Postfix(NMapMarker __instance, Player __0)
+    private static void Postfix(NMapMarker __instance, Player? __0)
     {
         try
         {
-            if (TyphlosPresentation.ResolveMapMarker(__0.Character) is { } texture)
+            if (__0?.Character is not { } character) return;
+            using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(__0.NetId, character);
+            if (TyphlosPresentation.ResolveMapMarker(character) is { } texture)
                 __instance.Texture = texture;
         }
         catch (Exception error)

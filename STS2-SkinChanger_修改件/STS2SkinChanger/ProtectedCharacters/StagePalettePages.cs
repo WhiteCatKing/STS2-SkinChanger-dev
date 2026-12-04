@@ -11,6 +11,8 @@ namespace STS2SkinChanger.Core;
 internal static class StagePalettePages
 {
     private const string JoanAssembly = "JoanofArcIroncladHpwear";
+    internal const float NeonEmission = 0.26f;
+    internal static readonly string[] GameplayPageKeys = ["s2_ironclad", "s2_restsite"];
     private static readonly Harmony Patcher = new(Entry.ModId + ".joan-palette-pages");
 
     internal static void Prepare(Assembly assembly)
@@ -30,6 +32,23 @@ internal static class StagePalettePages
         __1 is not ("s2_ironclad" or "s2_restsite") ||
         Godot.FileAccess.FileExists($"res://joanofarcironcladhpwear/palette/{__1}/index.png");
 
+    internal static bool IsEmissivePage(string key) =>
+        key is "s1_ironclad" or "s2_ironclad";
+
+    internal static string[] RequiredPageFiles(string key) => IsEmissivePage(key)
+        ? ["index.png", "emission.png", "1.png", "2.png", "3.png"]
+        : ["index.png", "1.png", "2.png", "3.png"];
+
+    internal static string ResolveShaderParameterName(string fileName) => fileName switch
+    {
+        "index.png" => "pixel_indices",
+        "emission.png" => "emission_map",
+        _ => "palette_" + fileName[0]
+    };
+
+    internal static float ComputeInitialEmission(string key, Vector4 weights) =>
+        IsEmissivePage(key) ? weights.W * NeonEmission : 0f;
+
     internal static void Ensure(ProviderSettingsVariantOptions.SettingsVariantContract selected, Type palette, string? skeletonPath)
     {
         if (!selected.AssemblyName.Equals(JoanAssembly, StringComparison.OrdinalIgnoreCase)) return;
@@ -38,31 +57,120 @@ internal static class StagePalettePages
         if (AccessTools.Field(palette, "Pages")?.GetValue(null) is not IDictionary pages || pages.Contains(key)) return;
         var pageType = palette.GetNestedType("Page", BindingFlags.NonPublic);
         if (pageType == null) throw new InvalidOperationException("提供者调色页结构不可用。");
-        RegisterMissing(pages, pageType, key, () => BuildMaterial(selected, palette, key));
+        RegisterMissing(pages, pageType, key, IsEmissivePage(key),
+            () => BuildMaterial("ironclad", selected.ProviderId, selected.ProviderId, palette, key));
     }
 
-    internal static bool RegisterMissing(IDictionary pages, Type pageType, string key, Func<ShaderMaterial> create)
+    // After switching from the one-stage SFW pack to the multi-stage pack in the same session,
+    // complete any skipped gameplay/rest-site stage pages inside the executor DLL's Pages dictionary.
+    internal static void EnsureGameplayPages(
+        ProviderSettingsVariantOptions.SettingsVariantContract selected,
+        string groupId,
+        string optionId)
+    {
+        if (!selected.AssemblyName.Equals(JoanAssembly, StringComparison.OrdinalIgnoreCase)) return;
+        if (SkinService.Catalog is not { } catalog) return;
+
+        try
+        {
+            if (!ProviderSettingsVariantOptions.TryGetExecutorContract(selected, out var executor) ||
+                !ManagedSkinModLoader.TryGetLoadedProviderAssembly(executor.AssemblyPath, out var assembly) ||
+                assembly == null)
+                return;
+
+            var palette = assembly.GetType(JoanAssembly + ".Palette");
+            if (palette == null) return;
+
+            EnsureGameplayPagesCore(
+                palette,
+                key => catalog.ProviderShipsFile(groupId, optionId, "palette/" + key + "/index.png"),
+                key => BuildMaterial(groupId, optionId, selected.ProviderId, palette, key));
+        }
+        catch (Exception error)
+        {
+            ModLog.Warn("贞德二阶段调色页补载失败，保持当前外观：" + error.GetBaseException().Message);
+        }
+    }
+
+    internal static int EnsureGameplayPagesCore(
+        Type palette,
+        Func<string, bool> shipsPage,
+        Func<string, ShaderMaterial> buildMaterial)
+    {
+        if (AccessTools.Field(palette, "_failed")?.GetValue(null) is true) return 0;
+        var startedField = AccessTools.Field(palette, "_started")
+            ?? throw new InvalidOperationException("提供者调色器缺少 _started 字段。");
+        if (startedField.GetValue(null) is not true) return 0;
+        if (AccessTools.Field(palette, "Pages")?.GetValue(null) is not IDictionary pages)
+            throw new InvalidOperationException("提供者调色器缺少 Pages 字典。");
+        var pageType = palette.GetNestedType("Page", BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("提供者调色页结构不可用。");
+
+        var registered = 0;
+        foreach (var key in GameplayPageKeys)
+        {
+            if (pages.Contains(key)) continue;
+            if (!shipsPage(key)) continue;
+
+            try
+            {
+                if (RegisterMissing(pages, pageType, key, IsEmissivePage(key), () => buildMaterial(key)))
+                    registered++;
+            }
+            catch (Exception error)
+            {
+                ModLog.Warn($"补齐贞德调色页 {key} 失败，保留其余阶段外观：{error.GetBaseException().Message}");
+            }
+        }
+
+        return registered;
+    }
+
+    internal static bool RegisterMissing(IDictionary pages, Type pageType, string key, Func<ShaderMaterial> create) =>
+        RegisterMissing(pages, pageType, key, IsEmissivePage(key), create);
+
+    internal static bool RegisterMissing(
+        IDictionary pages,
+        Type pageType,
+        string key,
+        bool emissive,
+        Func<ShaderMaterial> create)
     {
         if (pages.Contains(key)) return false;
         var page = Activator.CreateInstance(pageType, nonPublic: true)!;
         var keyField = AccessTools.Field(pageType, "Key") ?? throw new InvalidOperationException("调色页缺少 Key。");
         var materialField = AccessTools.Field(pageType, "Material") ?? throw new InvalidOperationException("调色页缺少 Material。");
+        var emissiveField = AccessTools.Field(pageType, "Emissive");
+        if (emissive && emissiveField == null)
+            throw new InvalidOperationException("调色页缺少 Emissive。");
         var material = create();
-        keyField.SetValue(page, key);
-        materialField.SetValue(page, material);
-        pages.Add(key, page); // Native SetWeights/Tick now includes this stage in every variant.
-        return true;
+        try
+        {
+            keyField.SetValue(page, key);
+            materialField.SetValue(page, material);
+            emissiveField?.SetValue(page, emissive);
+            pages.Add(key, page); // Native SetWeights/Tick now includes this stage in every variant.
+            return true;
+        }
+        catch
+        {
+            material.Dispose();
+            throw;
+        }
     }
 
-    private static ShaderMaterial BuildMaterial(ProviderSettingsVariantOptions.SettingsVariantContract selected, Type palette, string key)
+    private static ShaderMaterial BuildMaterial(
+        string groupId,
+        string optionId,
+        string providerId,
+        Type palette,
+        string key)
     {
-        byte[] Read(string relative) => SkinService.Catalog?.ReadProviderFile("ironclad", selected.ProviderId, "palette/" + relative)
+        byte[] Read(string relative) => SkinService.Catalog?.ReadProviderFile(groupId, optionId, "palette/" + relative)
             ?? throw new InvalidOperationException("所选包缺少战损调色资源：" + relative);
-        var files = new Dictionary<string, byte[]>
-        {
-            ["index.png"] = Read(key + "/index.png"), ["1.png"] = Read(key + "/1.png"),
-            ["2.png"] = Read(key + "/2.png"), ["3.png"] = Read(key + "/3.png")
-        };
+        var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in RequiredPageFiles(key))
+            files[name] = Read(key + "/" + name);
         RuntimeLoadSafety.RequireHeadroom(RuntimeLoadSafety.EstimateTextureBytes(files));
         if (AccessTools.Field(palette, "_weights")?.GetValue(null) is not Vector4 weights)
             throw new InvalidOperationException("无法读取当前变体调色权重。");
@@ -75,14 +183,13 @@ internal static class StagePalettePages
                 if (image.LoadPngFromBuffer(pair.Value) != Error.Ok) throw new InvalidDataException("战损调色图片无效：" + pair.Key);
                 var texture = ImageTexture.CreateFromImage(image);
                 using Variant parameter = texture;
-                material.SetShaderParameter(pair.Key == "index.png" ? "pixel_indices" : "palette_" + pair.Key[0], parameter);
+                material.SetShaderParameter(ResolveShaderParameterName(pair.Key), parameter);
             }
-            // Character-select pages are non-emissive in the author's BuildPage contract.
             using Variant weightsValue = weights;
             material.SetShaderParameter("appearance_weights", weightsValue);
-            using Variant emission = 0f;
+            using Variant emission = ComputeInitialEmission(key, weights);
             material.SetShaderParameter("emission", emission);
-            ModLog.Info("已从所选包补齐战损调色页：" + selected.ProviderId + "/" + key);
+            ModLog.Info("已从所选包补齐战损调色页：" + providerId + "/" + key);
             return material;
         }
         catch

@@ -42,8 +42,21 @@ internal static class ProtectedCharacterTests
                         var wear = catalog.ReadProviderFile("ironclad", selection.Id, "s2_charselect_data.tres") is { Length: > 0 };
                         if (wear != (provider.Id == "JoanofArcIroncladHpwear"))
                             throw new Exception("Joan stage capability crossed package boundary: " + selection.Id);
+                        foreach (var gameplayKey in StagePalettePages.GameplayPageKeys)
+                        {
+                            var ships = catalog.ProviderShipsFile("ironclad", selection.Id, $"palette/{gameplayKey}/index.png");
+                            if (ships != wear)
+                                throw new Exception($"Joan gameplay palette presence mismatch: {selection.Id}/{gameplayKey}={ships}");
+                        }
                         if (wear)
                         {
+                            foreach (var gameplayKey in StagePalettePages.GameplayPageKeys)
+                                foreach (var file in StagePalettePages.RequiredPageFiles(gameplayKey))
+                                {
+                                    var data = catalog.ReadProviderFile("ironclad", selection.Id, $"palette/{gameplayKey}/{file}");
+                                    if (data is not { Length: > 24 } || data[0] != 0x89 || data[1] != (byte)'P')
+                                        throw new Exception($"Missing selected-package gameplay palette: {selection.Id}/{gameplayKey}/{file}");
+                                }
                             foreach (var stage in Enumerable.Range(1, 3))
                                 foreach (var file in new[] { "index.png", "1.png", "2.png", "3.png" })
                                 {

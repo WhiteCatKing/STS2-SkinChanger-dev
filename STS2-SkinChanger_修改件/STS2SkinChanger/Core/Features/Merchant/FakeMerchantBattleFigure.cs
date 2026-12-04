@@ -57,24 +57,61 @@ internal static class FakeMerchantBattleFigure
             _ = RebuildFromShopPreviewAsync(creature, creature.Visuals);
     }
 
-    private static bool NeedsShopFigure(NCreature creature)
+    internal static bool ShouldUseShopFigure(
+        bool isBaseSelection,
+        bool providesNativeMonsterScene,
+        bool hasNativeCombatSpine,
+        bool hasExistingVisualReplacement,
+        bool bestiary) =>
+        !isBaseSelection &&
+        !providesNativeMonsterScene &&
+        !hasExistingVisualReplacement &&
+        (bestiary || !hasNativeCombatSpine);
+
+    private static bool HasExistingVisualReplacement(NCreatureVisuals visuals)
+    {
+        if (Descendants(visuals).Any(node => node.HasMeta("NpcFeminization2Visual") &&
+                node is CanvasItem { Visible: true }))
+            return true;
+
+        var body = visuals.Body;
+        return GodotObject.IsInstanceValid(body) && !body.Visible &&
+            Descendants(visuals).Any(node =>
+                !ReferenceEquals(node, body) &&
+                !body.IsAncestorOf(node) &&
+                node is CanvasItem { Visible: true } item &&
+                (item is Sprite2D or AnimatedSprite2D or TextureRect ||
+                 item.GetClass() is "SpineSprite" or "SubViewportContainer"));
+    }
+
+    private static bool NeedsShopFigure(NCreature creature, bool bestiary = false)
     {
         const string group = MerchantRuntimeAppearance.FakeMerchantGroupId;
         var selection = SkinService.GetDisplayedSelection(group);
-        return selection != SkinCatalog.BaseOptionId &&
-            !(creature.Visuals.SpineBody is { } spine && HasNativeCombatClips(spine) &&
-              SkinService.SelectedSkinProvidesResource(group,
-                  "res://animations/backgrounds/fake_merchant_room/top/fake_merchant_top.tres")) &&
-            !SkinService.SelectedSkinProvidesResource(group,
-                ContextualSkinControls.CanonicalScenePath("creature_visuals/fake_merchant_monster")) &&
-            !Descendants(creature.Visuals).Any(node => node.HasMeta("NpcFeminization2Visual") &&
-                node is CanvasItem { Visible: true });
+        var isBase = selection == SkinCatalog.BaseOptionId;
+        if (isBase) return false;
+
+        var providesNativeMonsterScene = SkinService.SelectedSkinProvidesResource(
+            group,
+            ContextualSkinControls.CanonicalScenePath("creature_visuals/fake_merchant_monster"));
+        var hasNativeCombatSpine = !bestiary &&
+            creature.Visuals.SpineBody is { } spine &&
+            HasNativeCombatClips(spine) &&
+            SkinService.SelectedSkinProvidesResource(
+                group,
+                "res://animations/backgrounds/fake_merchant_room/top/fake_merchant_top.tres");
+        return ShouldUseShopFigure(
+            isBase,
+            providesNativeMonsterScene,
+            hasNativeCombatSpine,
+            HasExistingVisualReplacement(creature.Visuals),
+            bestiary);
     }
 
     internal static void RefreshBestiaryPreview(NCreature creature)
     {
         if (creature.Entity.Monster is FakeMerchantMonster &&
-            SkinService.GetDisplayedSelection(MerchantRuntimeAppearance.FakeMerchantGroupId) != SkinCatalog.BaseOptionId &&
+            NeedsShopFigure(creature, bestiary: true) &&
             !creature.Visuals.HasMeta("SkinChangerBestiaryShopFigure"))
         {
             creature.Visuals.SetMeta("SkinChangerBestiaryShopFigure", true);
@@ -108,7 +145,7 @@ internal static class FakeMerchantBattleFigure
                 await host.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
                 if (!GodotObject.IsInstanceValid(creature) || !creature.IsInsideTree() ||
                     creature.Visuals != visuals || selection != SkinService.GetDisplayedSelection(
-                        MerchantRuntimeAppearance.FakeMerchantGroupId) || (!bestiary && !NeedsShopFigure(creature))) return;
+                        MerchantRuntimeAppearance.FakeMerchantGroupId) || !NeedsShopFigure(creature, bestiary)) return;
 
                 var done = false;
                 DeferredDispatch.RunTrackedPoll(
@@ -241,7 +278,9 @@ internal static class FakeMerchantBattleFigure
     private static void FitAndFloat(
         NCreature creature, Node2D figure, Node2D body, Rect2 bounds, float targetHeight, bool bestiary)
     {
-        if (!GodotObject.IsInstanceValid(body) || bounds.Size.Y <= 0 || targetHeight <= 0)
+        if (!GodotObject.IsInstanceValid(body) || !GodotObject.IsInstanceValid(creature.Visuals) ||
+            bounds.Size.Y <= 0 || targetHeight <= 0 ||
+            HasExistingVisualReplacement(creature.Visuals))
         {
             figure.QueueFree();
             return;

@@ -2022,9 +2022,12 @@ internal static partial class SkinService
                 }
                 Config.MonsterGroupsFollowingCategory.RemoveAll(candidate =>
                     affectedGroups.Contains(candidate));
+                var hasNativeMonsterDefault = group.Options.Any(option =>
+                    option.IsBaselinePartOverride && InsatiableMonsterCompat.Matches(option.EffectiveProviderId));
                 foreach (var affectedGroup in affectedGroups.Where(affectedGroup =>
-                             Config.MonsterSkinCategoryGroups.Values.Any(groupIds =>
-                                 groupIds.Contains(affectedGroup, StringComparer.OrdinalIgnoreCase)) &&
+                             ((hasNativeMonsterDefault && affectedGroup.Equals(groupId, StringComparison.OrdinalIgnoreCase)) ||
+                              Config.MonsterSkinCategoryGroups.Values.Any(groupIds =>
+                                  groupIds.Contains(affectedGroup, StringComparer.OrdinalIgnoreCase))) &&
                              !Config.MonsterGroupsWithManualSelection.Contains(
                                  affectedGroup,
                                  StringComparer.OrdinalIgnoreCase)))
@@ -9789,6 +9792,12 @@ internal static partial class SkinService
                     Config.Selections[group.Id] = SkinCatalog.BaseOptionId;
                 }
 
+                continue;
+            }
+
+            if (InsatiableMonsterCompat.Matches(partDefault))
+            {
+                Config.Selections[group.Id] = Config.ResolveNativeMonsterDefault(group.Id, partDefault);
                 continue;
             }
 

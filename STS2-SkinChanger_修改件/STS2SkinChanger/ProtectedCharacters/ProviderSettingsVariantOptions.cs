@@ -631,6 +631,10 @@ internal static class ProviderSettingsVariantOptions
                 {
                     WarnUnloadablePackage(binding.Contract, pair.Value);
                 }
+                else
+                {
+                    StagePalettePages.EnsureGameplayPages(binding.Contract, pair.Key, pair.Value);
+                }
             }
             catch (Exception exception)
             {

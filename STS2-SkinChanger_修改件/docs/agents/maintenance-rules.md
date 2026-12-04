@@ -115,6 +115,7 @@
 ## 工坊发布（2026-11-24 白猫要求）
 - 工坊发的那一套，就是「这次修好后打包给本地用」的同一版本、同一产物：修好 → 双引用构建 → 部署本地（两份安装包 + 游戏 `mods`）→ 作者自测 → 直接把同一份产物上传工坊。**不许为发布另起一套构建。**
 - **更新日志**：以同一工坊条目上一次实际发布的包为基线，对照本次包、提交和验收记录，逐项覆盖期间所有实际发布的新增、调整和修复（含漏发后本次入包的改动）。中英双语只写工坊「改动说明」，简介不放版本公告。
+- **游戏内更新公告资源**：每次上传工坊前，同步更新两份嵌入资源 `STS2SkinChanger/Announcements/announcement.zh.md` 与 `STS2SkinChanger/Announcements/announcement.en.md`。内容须与根目录 `CHANGELOG.md` 对应版本一致，且比工坊改动说明更全（按「新增 / 调整 / 修复」写给玩家看，不写提交号、类名、方法名与门禁数据）；发版时把顶部「未发布 / Unreleased」条目改成实际版本号和发布日期。
 - 发布前逐项核对，任何一项对不上就停下来查：
   - 版本号四处一致：`STS2SkinChanger.csproj` 四字段、`Entry.InternalTestVersion`、`SkinChanger.json`、`workshop/workshop.json`。
   - 三个文件与上传目录逐字节一致：`Gurio.SkinChanger.dll`、`thunninoiSkinManager.dll`、`SkinChanger.json`（比 SHA256，不比大小）。

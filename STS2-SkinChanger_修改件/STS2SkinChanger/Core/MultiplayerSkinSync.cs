@@ -578,7 +578,19 @@ internal static class MultiplayerSkinSync
     /// object for that player (for example the multiplayer health-bar avatar). CharacterModel's
     /// icon getters do not receive a Player argument, so the caller must provide this context.
     /// </summary>
-    internal static IDisposable? BeginPlayerSelectionScope(ulong playerNetId, CharacterModel? character = null)
+    /// <remarks>
+    /// External HpWear and visual skin packs look up this exact 1-parameter signature via
+    /// reflection: both <c>Type.GetMethod("BeginPlayerSelectionScope", ..., new[] { typeof(ulong) }, null)</c>
+    /// and parameterless <c>AccessTools.Method(type, "BeginPlayerSelectionScope")</c>. Keep this
+    /// name as a single 1-parameter method; internal callers that also pass a
+    /// <see cref="CharacterModel"/> must use <see cref="BeginPlayerSelectionScopeForCharacter"/>.
+    /// </remarks>
+    internal static IDisposable? BeginPlayerSelectionScope(ulong playerNetId) =>
+        BeginPlayerSelectionScopeForCharacter(playerNetId, character: null);
+
+    internal static IDisposable? BeginPlayerSelectionScopeForCharacter(
+        ulong playerNetId,
+        CharacterModel? character)
     {
         if (!TryGetPlayerSelectionMap(playerNetId, character, out var selections))
         {

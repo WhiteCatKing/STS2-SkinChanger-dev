@@ -168,6 +168,16 @@
          exercised here rather than through the game's UI. -->
     <Compile Include="../../STS2SkinChanger/Core/SkinPriorityDisplayPolicy.cs"
              Link="SkinPriorityDisplayPolicy.cs" />
+    <Compile Include="../../STS2SkinChanger/Core/DiceBadgeGeometry.cs"
+             Link="DiceBadgeGeometry.cs" />
+    <Compile Include="../../STS2SkinChanger/Core/AnnouncementPolicy.cs"
+             Link="AnnouncementPolicy.cs" />
+    <EmbeddedResource Include="../../STS2SkinChanger/Announcements/announcement.zh.md"
+                      WithCulture="false"
+                      LogicalName="STS2SkinChanger.Announcements.announcement.zh.md" />
+    <EmbeddedResource Include="../../STS2SkinChanger/Announcements/announcement.en.md"
+                      WithCulture="false"
+                      LogicalName="STS2SkinChanger.Announcements.announcement.en.md" />
     <!-- 模块化安装的隔离规则：一个模块装失败只回滚它自己。 -->
     <Compile Include="../../STS2SkinChanger/Core/Features/FeatureIds.cs" Link="FeatureIds.cs" />
     <Compile Include="../../STS2SkinChanger/Core/Features/FeatureRegistry.cs" Link="FeatureRegistry.cs" />

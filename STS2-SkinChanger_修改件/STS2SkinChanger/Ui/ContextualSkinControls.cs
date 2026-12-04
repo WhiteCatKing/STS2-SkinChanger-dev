@@ -4069,7 +4069,7 @@ internal static partial class ContextualSkinControls
             return false;
         }
 
-        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScope(player.NetId, character);
+        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, character);
         ManualTeammatePortrait.Set(icon, player,
             TryLoadManagedCharacterIconTexture(character) ?? character.IconTexture);
         return true;
@@ -4187,7 +4187,7 @@ internal static partial class ContextualSkinControls
                     continue;
                 }
 
-                using var scope = MultiplayerSkinSync.BeginPlayerSelectionScope(player.NetId, player.Character);
+                using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, player.Character);
                 ManualTeammatePortrait.Set(node, player,
                     TryLoadManagedCharacterIconTexture(player.Character) ?? player.Character.IconTexture);
                 var outline = node.GetNodeOrNull<TextureRect>("Outline");

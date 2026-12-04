@@ -9275,7 +9275,7 @@ internal sealed partial class SkinCatalog : IDisposable
                     if (group.Options.All(option => option.Id != mod.Id))
                         group.Options.Add(new SkinOption(mod.Id, mod.Name,
                             new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase),
-                            ProviderId: mod.Id));
+                            ProviderId: mod.Id, IsBaselinePartOverride: true));
                 }
             }
             catch (Exception exception)

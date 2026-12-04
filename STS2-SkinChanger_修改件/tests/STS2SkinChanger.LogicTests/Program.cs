@@ -2027,6 +2027,8 @@ ProviderActivationSchedulePolicyTests.Run();
 MonsterSettingsCopyPolicyTests.Run();
 RuntimeResourceRestoreTests.Run();
 CardPortraitMemoryGuardTests.Run();
+DiceBadgeGeometryTests.Run();
+AnnouncementPolicyTests.Run();
 Console.WriteLine("Skin Changer logic policy tests passed.");
 
 internal static class DirectCharacterRuntimeFixture

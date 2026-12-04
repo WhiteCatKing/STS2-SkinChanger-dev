@@ -377,8 +377,8 @@ internal static class UiInjectionGuardTests
 
         Require(unguardedHooks.Count == 0,
             $"以下 UI 注入补丁未调用 UiInjectionGuard.Run/RunWhenInTree：{string.Join(", ", unguardedHooks)}。");
-        Require(guardedClasses.Count == 28 && hookCount == 34 && ProgrammaticUiLifecycleHooks.Length == 1,
-            $"已审计 UI 注入补丁预期为 28 类 / 34 钩子 + 1 程序化钩子，实际 {guardedClasses.Count} 类 / {hookCount} 钩子 + {ProgrammaticUiLifecycleHooks.Length} 程序化钩子（新增项须接入 guard 或显式说明原因）。");
+        Require(guardedClasses.Count == 29 && hookCount == 35 && ProgrammaticUiLifecycleHooks.Length == 1,
+            $"已审计 UI 注入补丁预期为 29 类 / 35 钩子 + 1 程序化钩子，实际 {guardedClasses.Count} 类 / {hookCount} 钩子 + {ProgrammaticUiLifecycleHooks.Length} 程序化钩子（新增项须接入 guard 或显式说明原因）。");
 
         return (guardedClasses.Count, hookCount, ProgrammaticUiLifecycleHooks.Length);
     }
