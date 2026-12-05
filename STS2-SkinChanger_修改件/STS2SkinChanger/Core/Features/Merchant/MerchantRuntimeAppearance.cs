@@ -1438,6 +1438,7 @@ internal static class MerchantRuntimeAppearance
                     TrackProviderRoots(replacement, replay.AddedRoots);
                 }
             }
+            LjhcxSkinCompat.RefreshMerchantRoomVisual(room, player, groupId);
 
             // Match initial room creation: first let the scene and provider finish _Ready, then
             // capture their final authored pose as the baseline for the player's custom transform.

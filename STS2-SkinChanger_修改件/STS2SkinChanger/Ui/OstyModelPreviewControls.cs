@@ -285,7 +285,7 @@ internal static class OstyModelPreviewControls
     {
         skeleton = null;
         path = string.Empty;
-        if (string.IsNullOrEmpty(groupId))
+        if (string.IsNullOrEmpty(groupId) || !SkinService.CompanionAutoFollow)
         {
             return false;
         }
@@ -299,66 +299,24 @@ internal static class OstyModelPreviewControls
                 return false;
             }
 
-            var ownerGroup = catalog!.Groups.FirstOrDefault(group =>
-                group.Id.Equals(ownerGroupId, StringComparison.OrdinalIgnoreCase));
-            var selection = SkinService.Config.GetSelection(ownerGroupId);
-            var option = ownerGroup?.Options.FirstOrDefault(candidate =>
-                !candidate.IsComposition &&
-                candidate.Id.Equals(selection, StringComparison.OrdinalIgnoreCase));
-            if (option == null ||
-                !catalog.ProviderShipsFile(ownerGroupId!, option.Id, "scripts/spine_factory.gd"))
+            var ownerSelection = SkinService.GetDisplayedSelection(ownerGroupId);
+            if (!PoroVariantBridge.TryLoadOwnerFollowSkeleton(
+                    catalog,
+                    ownerGroupId,
+                    ownerSelection,
+                    groupId,
+                    SkinService.CompanionAutoFollow,
+                    out var data,
+                    out var loadedPath) ||
+                data == null ||
+                !IsSkeletonDataLoaded(data))
             {
                 return false;
             }
 
-            var root = option.ProviderRootPath;
-            var spineRoot = string.IsNullOrWhiteSpace(root) ? null : Path.Combine(root, "spine42");
-            if (spineRoot == null || !Directory.Exists(spineRoot))
-            {
-                return false;
-            }
-
-            // 随从骨骼按"名字里带 bot / pet / poro / 自身分组 id"认，再按名字长度优先取基础版
-            // （女仆版由提供者自己的菜单切换，预览按基础版镜像）。逐个试加载，第一个能解析出
-            // 骨架的就是它——拿不到就当这个包没有随从，交回原版骨架。
-            var candidates = Directory.GetDirectories(spineRoot)
-                .Select(directory => Path.GetFileName(directory) ?? string.Empty)
-                .Where(name => name.Length > 0 && LooksLikeProviderCompanion(name, groupId))
-                .OrderBy(name => name.Length)
-                .ThenBy(name => name, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            if (candidates.Length == 0)
-            {
-                return false;
-            }
-
-            var scriptPath = "res://" + option.Id + "/scripts/spine_factory.gd";
-            var script = ResourceLoader.Load<GDScript>(scriptPath, null, ResourceLoader.CacheMode.IgnoreDeep);
-            if (script == null)
-            {
-                ModLog.Warn($"奥斯提预览：提供者 {option.Id} 的 spine 工厂脚本加载失败：{scriptPath}");
-                return false;
-            }
-
-            var factory = script.New().AsGodotObject();
-            if (factory == null)
-            {
-                return false;
-            }
-
-            foreach (var candidate in candidates)
-            {
-                using var result = factory.Call("data_for", candidate);
-                if (result.AsGodotObject() is not Resource data || !IsSkeletonDataLoaded(data))
-                {
-                    continue;
-                }
-
-                skeleton = data;
-                path = scriptPath + "#" + candidate;
-                ModLog.Info($"奥斯提预览：改用提供者 {option.Id} 自绘的随从骨架 {candidate}。");
-                return true;
-            }
+            skeleton = data;
+            path = loadedPath;
+            return true;
         }
         catch (Exception exception)
         {
@@ -367,13 +325,6 @@ internal static class OstyModelPreviewControls
 
         return false;
     }
-
-    /// <summary>目录名是否像"提供者的随从"：含 bot/pet/poro，或含随从分组 id（如 osty）。</summary>
-    private static bool LooksLikeProviderCompanion(string name, string companionGroupId) =>
-        name.Contains("bot", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("pet", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("poro", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains(companionGroupId, StringComparison.OrdinalIgnoreCase);
 }
 
 internal partial class OstyModelPreviewPanel : Control

@@ -234,14 +234,55 @@ internal static class MultiplayerSkinSync
         if (GetManualPetSkin(creature) is { } manualSkin)
             return !OstySkinChoices.IsFollowOwner(manualSkin);
         if (GetScopedSelection("osty") is not { } selection) return false;
-        if (!selection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase)) return true;
         if (creature.PetOwner is { } owner &&
             TryGetManualSelectionMap(owner.NetId, owner.Character.Id.Entry, out var manual) &&
             manual.ContainsKey("osty")) return true;
+        if (creature.PetOwner is { } sharedOwner &&
+            ShouldRemoteOstyFollowMatchedOwner(sharedOwner))
+            return false;
+        if (!selection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase)) return true;
 
         // Mine freezes the companion's follow/independent choice along with its skin ID.
         return EffectiveRemoteMode() != MultiplayerSkinMode.Mine ||
                (_inRun ? _runIndependentOsty : SkinService.Config.CompanionSelectionDecoupled);
+    }
+
+    private static bool ShouldRemoteOstyFollowMatchedOwner(Player owner)
+    {
+        if (EffectiveRemoteMode() != MultiplayerSkinMode.Shared ||
+            owner.NetId == _netService?.NetId ||
+            HasManualSelection(owner.NetId, owner.Character.Id.Entry))
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            return AvailableSelections.TryGetValue(owner.NetId, out var selection) &&
+                   selection.OwnerAppearanceLoaded &&
+                   !selection.OptionId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) &&
+                   selection.CharacterId.Equals(owner.Character.Id.Entry, StringComparison.OrdinalIgnoreCase) &&
+                   ContextualSkinControls.MatchesGroupIdentity(
+                       selection.GroupId,
+                       owner.Character.Id.Entry,
+                       owner.Character.GetType().Name);
+        }
+    }
+
+    private static string ResolveRemoteOstyFollowOption(
+        IReadOnlyDictionary<string, string> scoped,
+        string companionGroupId)
+    {
+        var catalog = SkinService.Catalog;
+        if (catalog != null &&
+            catalog.CompanionOwnerGroup(companionGroupId) is { } ownerGroupId &&
+            scoped.TryGetValue(ownerGroupId, out var ownerOptionId) &&
+            !string.IsNullOrEmpty(ownerOptionId))
+        {
+            return catalog.ResolveCompanionOptionForOwner(ownerGroupId, ownerOptionId, companionGroupId);
+        }
+
+        return SkinCatalog.BaseOptionId;
     }
 
     private static void CaptureRunSnapshot()
@@ -362,6 +403,13 @@ internal static class MultiplayerSkinSync
             return creature.Monster is Osty && CanEditPetIndividually(creature)
                 ? OstySkinChoices.Current(groupId)
                 : SkinService.Config.GetSelection(groupId);
+        }
+
+        if (creature.Monster is Osty &&
+            groupId.Equals("osty", StringComparison.OrdinalIgnoreCase) &&
+            ShouldRemoteOstyFollowMatchedOwner(player))
+        {
+            return OstySkinChoices.FollowOwnerOptionId;
         }
 
         return ResolveRemoteVisualSelection(player.NetId, player.Character.Id.Entry, groupId);
@@ -543,8 +591,11 @@ internal static class MultiplayerSkinSync
         {
             var scoped = new Dictionary<string, string>(
                 hasPlayerScope ? selections : SkinService.Config.Selections, StringComparer.OrdinalIgnoreCase);
-            scoped[choice.GroupId] = OstySkinChoices.IsFollowOwner(choice.OptionId) ||
-                PoroVariantBridge.IsPoroOption(choice.OptionId) ? SkinCatalog.BaseOptionId : choice.OptionId;
+            scoped[choice.GroupId] = OstySkinChoices.IsFollowOwner(choice.OptionId)
+                ? ResolveRemoteOstyFollowOption(scoped, choice.GroupId)
+                : PoroVariantBridge.IsPoroOption(choice.OptionId)
+                    ? SkinCatalog.BaseOptionId
+                    : choice.OptionId;
             selections = scoped;
         }
         else if (CanEditPetIndividually(creature) && player.NetId != _netService?.NetId &&
@@ -555,6 +606,8 @@ internal static class MultiplayerSkinSync
                 hasPlayerScope ? selections : SkinService.Config.Selections, StringComparer.OrdinalIgnoreCase);
             if (pet is not Osty)
                 scoped[group.Id] = RemoteFallbackSelections().GetValueOrDefault(group.Id) ?? SkinCatalog.BaseOptionId;
+            else if (ShouldRemoteOstyFollowMatchedOwner(player))
+                scoped[group.Id] = ResolveRemoteOstyFollowOption(scoped, group.Id);
             else if (!hasPlayerScope || !scoped.ContainsKey(group.Id))
                 scoped[group.Id] = RemoteFallbackOption(EffectiveRemoteMode(), group.Id);
             selections = scoped;

@@ -1393,7 +1393,7 @@ internal static class CharacterAppearanceRuntime
                 {
                     if (groupId.Equals("osty", StringComparison.OrdinalIgnoreCase))
                     {
-                        TomJerryOstyCompat.RefreshActiveRestSite();
+                        RestSiteCompanionCoordinator.RefreshActiveRestSite();
                     }
 
                     return;
@@ -1403,7 +1403,7 @@ internal static class CharacterAppearanceRuntime
             var errors = ApplyRunAppearanceRefresh(groups, "随从外观切换");
             if (groupId.Equals("osty", StringComparison.OrdinalIgnoreCase))
             {
-                TomJerryOstyCompat.RefreshActiveRestSite();
+                RestSiteCompanionCoordinator.RefreshActiveRestSite();
             }
             if (errors.Count > 0)
             {

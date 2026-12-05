@@ -44,7 +44,6 @@ internal static class TomJerryOstyCompat
     private const string AuthorRestNodePrefix = "TomJerryCampTom_";
     private static readonly StringName DeathStarted = new("skin_changer_fencer_tom_death_started");
     private static readonly StringName PendingBattleAttach = new("skin_changer_fencer_tom_pending");
-    private static readonly StringName RestOstyHiddenByTom = new("skin_changer_fencer_tom_hid_rest_osty");
 
     internal readonly record struct RestSiteLayout(
         float Facing,
@@ -183,69 +182,34 @@ internal static class TomJerryOstyCompat
         RemoveNamedNode(creature.Visuals, BattleNode);
     }
 
-    internal static void BindRestSiteVisual(NRestSiteCharacter character)
+    internal static void BindRestSiteVisual(NRestSiteCharacter character) =>
+        RestSiteCompanionCoordinator.BindCharacter(character);
+
+    internal static bool HasRestSiteActor(NRestSiteCharacter character) =>
+        GodotObject.IsInstanceValid(character) && character.GetNodeOrNull<Node2D>(RestNode) != null;
+
+    internal static string? ResolveRestSiteSelection(Player owner) =>
+        ResolveSelectionForOwner(owner);
+
+    internal static SkinOption? ResolveTomOption(string selection)
     {
-        if (!GodotObject.IsInstanceValid(character) || character.Player is not { } owner ||
-            owner.Character is not Necrobinder)
-            return;
-
-        var selection = ResolveSelectionForOwner(owner);
-        if (selection == null)
-        {
-            RemoveRestSiteVisual(character, restoreOriginalOsty: true);
-            return;
-        }
-
-        if (HasAuthorRestTom(character))
-        {
-            RemoveRestSiteVisual(character, restoreOriginalOsty: false);
-            return;
-        }
-
         var option = FindOption(selection);
-        if (!IsTomOption(option))
-            return;
-
-        if (character.GetNodeOrNull<Node2D>(RestNode) is not { } actor)
-        {
-            actor = AttachRestActor(character, option!);
-            if (actor == null)
-                return;
-            ModLog.Info("奥斯提篝火外观：已挂载独立剑客汤姆。");
-        }
-
-        HideRestOriginalOsty(character);
+        return IsTomOption(option) ? option : null;
     }
 
-    internal static void RefreshActiveRestSite()
+    internal static bool TryAttachRestSiteActor(NRestSiteCharacter character, SkinOption option)
     {
-        if (NRestSiteRoom.Instance is { } room && GodotObject.IsInstanceValid(room))
-            RefreshRestSiteRoom(room);
+        if (!GodotObject.IsInstanceValid(character))
+            return false;
+        var actor = AttachRestActor(character, option);
+        if (actor == null)
+            return false;
+        ModLog.Info("奥斯提篝火外观：已挂载独立剑客汤姆。");
+        return true;
     }
 
-    internal static void RefreshRestSiteRoom(NRestSiteRoom room)
-    {
-        if (!GodotObject.IsInstanceValid(room) || room.Characters == null)
-            return;
-
-        foreach (var character in room.Characters)
-        {
-            if (!GodotObject.IsInstanceValid(character) || character.Player == null)
-                continue;
-
-            try
-            {
-                using var scope = MultiplayerSkinSync.BeginPlayerRuntimeScope(
-                    character.Player,
-                    character.Player.Character.RestSiteAnimPath);
-                BindRestSiteVisual(character);
-            }
-            catch (Exception error)
-            {
-                CombatAppearanceBoundary.Warn("Fencer Tom RestSite", error);
-            }
-        }
-    }
+    internal static void RemoveRestSiteActor(NRestSiteCharacter character) =>
+        RemoveNamedNode(character, RestNode);
 
     internal static void DeduplicateRestSiteRoom(NRestSiteRoom room)
     {
@@ -255,7 +219,7 @@ internal static class TomJerryOstyCompat
         foreach (var character in room.Characters)
         {
             if (GodotObject.IsInstanceValid(character) && HasAuthorRestTom(character))
-                RemoveRestSiteVisual(character, restoreOriginalOsty: false);
+                RestSiteCompanionCoordinator.ReleaseTomToAuthor(character);
         }
     }
 
@@ -290,7 +254,7 @@ internal static class TomJerryOstyCompat
         GodotObject.IsInstanceValid(visuals) &&
         visuals.GetNodeOrNull<Node>(AuthorBattleNode) != null;
 
-    private static bool HasAuthorRestTom(NRestSiteCharacter character)
+    internal static bool HasAuthorRestTom(NRestSiteCharacter character)
     {
         if (!GodotObject.IsInstanceValid(character) || character.GetParent() is not { } container)
             return false;
@@ -372,26 +336,6 @@ internal static class TomJerryOstyCompat
             groups.Add(inner);
         }
         return groups;
-    }
-
-    private static void HideRestOriginalOsty(NRestSiteCharacter character)
-    {
-        if (character.GetNodeOrNull<CanvasItem>("Osty") is not { } osty)
-            return;
-        osty.SetMeta(RestOstyHiddenByTom, true);
-        osty.Hide();
-    }
-
-    private static void RemoveRestSiteVisual(NRestSiteCharacter character, bool restoreOriginalOsty)
-    {
-        RemoveNamedNode(character, RestNode);
-        if (!restoreOriginalOsty)
-            return;
-        if (character.GetNodeOrNull<CanvasItem>("Osty") is { } osty && osty.HasMeta(RestOstyHiddenByTom))
-        {
-            osty.RemoveMeta(RestOstyHiddenByTom);
-            osty.Show();
-        }
     }
 
     private static void RemoveNamedNode(Node parent, string name)

@@ -61,6 +61,7 @@ internal static class RoomPlayerAppearance
             }
         }
         DecorateFakeMerchantPlayer(player, replacement);
+        LjhcxSkinCompat.RefreshFakeMerchantVisual(player, replacement);
         return replacement;
     }
 

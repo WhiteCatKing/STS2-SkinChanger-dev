@@ -215,8 +215,8 @@ internal static class MultiplayerRestSiteReadyScopePatch
     private static void Postfix(NRestSiteCharacter __instance)
     {
         ManagedSlotVisibilityBridge.BindPlayerScene(__instance, __instance.Player);
-        try { TomJerryOstyCompat.BindRestSiteVisual(__instance); }
-        catch (Exception error) { CombatAppearanceBoundary.Warn("Fencer Tom RestSite", error); }
+        try { RestSiteCompanionCoordinator.BindCharacter(__instance); }
+        catch (Exception error) { CombatAppearanceBoundary.Warn("RestSite Companion", error); }
     }
 
     [HarmonyPrefix]

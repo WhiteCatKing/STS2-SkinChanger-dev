@@ -663,5 +663,140 @@
     "tests": [
       { "suite": "Runtime", "name": "ExternalReflectionApiContractTests", "args": "" }
     ]
+  },
+  {
+    "id": "joan-charselect-and-preview-palette-binding",
+    "title": "贞德选人背景（含单档 SFW）与小模型预览统一调色绑定及隔离图集骨架回退映射",
+    "since": "1.0.43.24",
+    "symbols": [
+      "StagePalettePages.ResolveSkeletonPage",
+      "StagePalettePages.ApplySelectionNode",
+      "CharSelectStageCycle.Tick",
+      "FrameworkModelPreview.TryRefresh"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "JoanStageBindingTests", "args": "--test-protected-boundaries" }
+    ]
+  },
+  {
+    "id": "multiplayer-pet-and-character-scope-sync",
+    "title": "联机逐只随从独立外观与变换作用域、远端奥斯提移出通用站位并按角色本体保留整包提供者表现",
+    "since": "1.0.43.30",
+    "symbols": [
+      "SkinService.GetSelectedFullRuntimeProvider",
+      "BlueWitchCompanionCompat.OwnerPackDrawsCompanion",
+      "MultiplayerSkinSync.TrySetPetSkin",
+      "MultiplayerSkinSync.SetIndividualTransform",
+      "CharacterAppearanceScreen"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "OrchisRoomCallbackTests", "args": "" },
+      { "suite": "Runtime", "name": "MultiplayerAppearanceIdentityTests", "args": "" }
+    ]
+  },
+  {
+    "id": "shared-monster-explicit-sibling-mapping",
+    "title": "怪物共享皮肤按显式共享骨骼模型表复制，消除 twig_slime_s/m 等同类大小变体子串串项",
+    "since": "1.0.43.31",
+    "symbols": [
+      "SkinCatalog.AddSharedMonsterOptions",
+      "SkinCatalog.SharedAnimationSiblingGroups",
+      "SkinCatalog.SharedAnimationModelIds"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "SharedMonsterGroupTests", "args": "" }
+    ]
+  },
+  {
+    "id": "multiplayer-shared-osty-follow-owner",
+    "title": "联机“双方都有”模式匹配队友本体且映射缺省 osty 时沿用主人配套外观（如小红帽魄罗/剑客汤姆），保持观察端手选、明确原版、原版模式与未安装回退优先级且不泄漏本机随从配置",
+    "since": "1.0.43.37",
+    "symbols": [
+      "MultiplayerSkinSync.HasIndependentRemoteOsty",
+      "MultiplayerSkinSync.ShouldRemoteOstyFollowMatchedOwner",
+      "MultiplayerSkinSync.ResolveRemoteOstyFollowOption",
+      "MultiplayerSkinSync.BeginCreatureSelectionScope",
+      "MultiplayerSkinSync.GetSelectionForCreature",
+      "SkinCatalog.ResolveCompanionOptionForOwner"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "MultiplayerSharedOstyFollowTests", "args": "" }
+    ]
+  },
+  {
+    "id": "ljhcx-solovey-config-and-rollback-contract",
+    "title": "苏罗薇专用适配保护作者 Save/SetEnabled/get_EnableSkin 原值读写防配置被写死为关闭、全量前置校验与失败整体回退、降级与转译器 0 命中告警及仅绑定成功后入目录",
+    "since": "1.0.43.37",
+    "symbols": [
+      "LjhcxSkinCompat.CanSelect",
+      "LjhcxSkinCompat.BindContractLocked",
+      "LjhcxSkinCompat.FilterLocalAppearance",
+      "LjhcxSkinCompat.ReadAuthorEnabled",
+      "LjhcxSkinCompat.UseCombatIdleForSelectionPreview",
+      "SkinCatalog"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "LjhcxSkinCompatTests", "args": "" }
+    ]
+  },
+  {
+    "id": "charselect-osty-preview-follow-provider-pck",
+    "title": "选人奥斯提小预览在“跟随角色皮肤”下从 PCK 归档通用解析作者自绘随从骨架（含变体匹配），已解耦时保持独立不覆盖",
+    "since": "1.0.43.38",
+    "symbols": [
+      "PoroVariantBridge.TryResolveOwnerFollowCompanion",
+      "PoroVariantBridge.TryLoadOwnerFollowSkeleton",
+      "PoroVariantBridge.SelectFollowCompanionSkinId",
+      "OstyModelPreviewControls.TryCreateProviderCompanionSkeleton"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "SingleplayerCompanionPreviewAndRestTests", "args": "" }
+    ]
+  },
+  {
+    "id": "restsite-independent-poro-companion-binding",
+    "title": "火堆场景为独立随从变体（如骨妹本体选杰瑞/其它皮肤且奥斯提单独选魄罗）挂载随从 Spine 节点并隐藏原版骨手，热切同步刷新",
+    "since": "1.0.43.38",
+    "symbols": [
+      "PoroVariantBridge.ResolveRestSiteSkinId",
+      "PoroVariantBridge.ComputeRestSiteLayout",
+      "PoroVariantBridge.TryAttachRestSiteActor",
+      "RestSiteCompanionCoordinator.BindCharacter",
+      "RestSiteCompanionCoordinator.RefreshActiveRestSite",
+      "MultiplayerRestSiteReadyScopePatch.Postfix"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "SingleplayerCompanionPreviewAndRestTests", "args": "" }
+    ]
+  },
+  {
+    "id": "ljhcx-solovey-shop-hotswitch-reattach",
+    "title": "商店与假商人房间经 Esc 角色外观热切玩家模型切回苏罗薇时重放作者 AfterRoomIsLoaded 挂载入口，避免节点销毁后切回失效",
+    "since": "1.0.43.38",
+    "symbols": [
+      "LjhcxSkinCompat.RefreshMerchantRoomVisual",
+      "LjhcxSkinCompat.RefreshFakeMerchantVisual",
+      "MerchantRuntimeAppearance.TryRefreshLocalPlayer",
+      "RoomPlayerAppearance.RefreshFakeMerchant"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "LjhcxSkinCompatTests", "args": "" }
+    ]
+  },
+  {
+    "id": "restsite-tom-poro-handoff-visibility",
+    "title": "火堆汤姆与魄罗交接共用单次房间遍历、旧挂载先清后挂与原版奥斯提接管前显隐保存恢复，同一节点双向切换不叠画且不漏回原版骨手",
+    "since": "1.0.43.39",
+    "symbols": [
+      "RestSiteCompanionCoordinator.BindCharacter",
+      "RestSiteCompanionCoordinator.RefreshActiveRestSite",
+      "RestSiteCompanionCoordinator.Apply",
+      "RestSiteCompanionCoordinator.ReleaseTomToAuthor",
+      "TomJerryOstyCompat.TryAttachRestSiteActor",
+      "PoroVariantBridge.TryAttachRestSiteActor"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "SingleplayerCompanionPreviewAndRestTests", "args": "" }
+    ]
   }
 ]

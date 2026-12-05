@@ -200,7 +200,7 @@ internal sealed partial class SkinCatalog : IDisposable
                 new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase),
                 IsRuntimeProvider: true, IsDirectCharacterRuntimeProvider: true));
         }
-        foreach (var mod in mods.Where(LjhcxSkinCompat.Matches))
+        foreach (var mod in mods.Where(LjhcxSkinCompat.CanSelect))
         {
             if (!IsGameCharacterGroup(LjhcxSkinCompat.GroupId, baselineIndexes)) continue;
             var group = _groups.FirstOrDefault(candidate => candidate.Id == LjhcxSkinCompat.GroupId);
@@ -2805,6 +2805,23 @@ internal sealed partial class SkinCatalog : IDisposable
                 owner, selections.GetValueOrDefault(owner.Id) ?? BaseOptionId, companion);
         }
         return updates;
+    }
+
+    internal string ResolveCompanionOptionForOwner(
+        string ownerGroupId,
+        string ownerOptionId,
+        string companionGroupId)
+    {
+        var owner = _groups.FirstOrDefault(group =>
+            group.Id.Equals(ownerGroupId, StringComparison.OrdinalIgnoreCase));
+        var companion = _groups.FirstOrDefault(group =>
+            group.Id.Equals(companionGroupId, StringComparison.OrdinalIgnoreCase));
+        if (owner == null || companion == null)
+        {
+            return BaseOptionId;
+        }
+
+        return ResolveCompanionSelection(owner, ownerOptionId, companion);
     }
 
     private string ResolveCompanionSelection(SkinGroup owner, string ownerOptionId, SkinGroup companion)
