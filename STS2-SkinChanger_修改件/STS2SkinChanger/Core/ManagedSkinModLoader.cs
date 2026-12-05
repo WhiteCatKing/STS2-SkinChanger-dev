@@ -1,3 +1,4 @@
+using STS2SkinChanger.Ui;
 using Godot;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using HarmonyLib;
@@ -1558,8 +1559,10 @@ internal static class ManagedSkinModLoader
                 FrameworkProviderInitializerPolicy.RunsAuthorInitializer(
                     provider.HasDeclarativeCharacterAssetReplacement,
                     FrameworkRegistryCooperation.IsNativeProvider(providerId));
+            TomJerryOstyCompat.PrepareSelectionScripts(providerId);
             IndependentFoolSkinCompat.Prepare(assembly);
             RedHoodCompanionCompat.Prepare(assembly);
+            ProviderModeSelectOverlayBridge.GuardBattleWearBackground(assembly);
             BlueWitchCompanionCompat.Prepare(assembly);
             StagePalettePages.Prepare(assembly);
             var initializerTypes = runsAuthorInitializer

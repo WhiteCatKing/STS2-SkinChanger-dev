@@ -200,6 +200,21 @@ internal sealed partial class SkinCatalog : IDisposable
                 new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase),
                 IsRuntimeProvider: true, IsDirectCharacterRuntimeProvider: true));
         }
+        foreach (var mod in mods.Where(LjhcxSkinCompat.Matches))
+        {
+            if (!IsGameCharacterGroup(LjhcxSkinCompat.GroupId, baselineIndexes)) continue;
+            var group = _groups.FirstOrDefault(candidate => candidate.Id == LjhcxSkinCompat.GroupId);
+            if (group == null)
+            {
+                group = new SkinGroup(LjhcxSkinCompat.GroupId, DisplayName(LjhcxSkinCompat.GroupId));
+                _groups.Add(group);
+            }
+
+            // The game loader owns the executable and its embedded art. This option only
+            // selects the author's presentation; it has no canonical files to mount.
+            group.Options.Add(new SkinOption(mod.Id, mod.Name,
+                new Dictionary<string, ResourceAsset>(), IsRuntimeProvider: true));
+        }
         AddImageRuntimeProviderOptions(mods);
         AddInsatiableMonsterOptions(mods);
         AddVakuuVanillaArtOption();
@@ -6930,7 +6945,7 @@ internal sealed partial class SkinCatalog : IDisposable
         ProviderSettingsVariantOptions.Expand(indexes, groups);
         AddEventSkinGroups(indexes, baselines, groups);
         AddFakeMerchantBackgroundProviders(indexes, baselines, groups);
-        MergeOrphanMonsterOptions(groups, knownGroupIds);
+        AddSharedMonsterOptions(groups);
         if (groups.TryGetValue("cultists", out var cultists))
         {
             foreach (var id in SharedAnimationModelIds["cultists"])
@@ -6957,57 +6972,23 @@ internal sealed partial class SkinCatalog : IDisposable
             .ToArray();
     }
 
-    /// <summary>
-    /// A provider can ship one shared animation folder (cultists) that the game maps to two
-    /// separate creature ids (damp_cultist / calcified_cultist). When another provider (CZN)
-    /// remaps those creatures to per-id folders, the shared folder's options become an orphan
-    /// group that the UI never shows. Merge those options into the concrete groups whose id
-    /// carries the same stem so the skins stay selectable.
-    /// </summary>
-    private static void MergeOrphanMonsterOptions(
-        IDictionary<string, SkinGroup> groups,
-        IReadOnlySet<string> knownGroupIds)
+    // Copy options only to models declared to use the same artwork. A common ID stem
+    // can also describe separate models, such as two sizes of the same monster.
+    internal static void AddSharedMonsterOptions(IDictionary<string, SkinGroup> groups)
     {
-        var all = groups.Values.Where(group => group.Options.Count > 0).ToArray();
-        foreach (var orphan in all)
+        foreach (var (sharedId, modelIds) in SharedAnimationSiblingGroups)
         {
-            var targets = all
-                .Where(group => !group.Id.Equals(orphan.Id, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            var stem = orphan.Id.TrimEnd('s');
-            if (stem.Length < 5)
+            if (!groups.TryGetValue(sharedId, out var shared)) continue;
+            foreach (var modelId in modelIds)
             {
-                continue;
-            }
-
-            var matches = targets
-                .Where(target => target.Id.Contains(stem, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            if (matches.Length == 0)
-            {
-                continue;
-            }
-
-            foreach (var target in matches)
-            {
-                foreach (var option in orphan.Options)
+                if (!groups.TryGetValue(modelId, out var model)) continue;
+                foreach (var option in shared.Options)
                 {
-                    if (target.Options.Any(existing =>
-                            existing.EffectiveProviderId.Equals(
-                                option.EffectiveProviderId,
-                                StringComparison.OrdinalIgnoreCase) &&
-                            existing.Name.Equals(option.Name, StringComparison.Ordinal)))
-                    {
-                        continue;
-                    }
-
-                    target.Options.Add(option);
+                    if (model.Options.All(existing =>
+                            !existing.Id.Equals(option.Id, StringComparison.OrdinalIgnoreCase)))
+                        model.Options.Add(option);
                 }
             }
-
-            ModLog.Info(
-                $"共享资源分组 {orphan.Id} 的皮肤已并入：" +
-                string.Join(", ", matches.Select(target => target.Id)) + "。");
         }
     }
 

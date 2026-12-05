@@ -24,6 +24,54 @@ internal static class StagePalettePages
             return;
 
         Patcher.Patch(buildPage, prefix: new HarmonyMethod(typeof(StagePalettePages), nameof(AllowBuildPage)));
+        if (AccessTools.DeclaredMethod(palette, "PageOf", [typeof(Node)]) is { } pageOf)
+            Patcher.Patch(pageOf, postfix: new HarmonyMethod(typeof(StagePalettePages), nameof(ResolveSkeletonPage)));
+    }
+
+    private static void ResolveSkeletonPage(Node __0, MethodBase __originalMethod, ref string __result)
+    {
+        if (!string.IsNullOrEmpty(__result) || !__0.HasMethod("set_skeleton_data_res")) return;
+        using var data = __0.Get("skeleton_data_res");
+        if (data.AsGodotObject() is not Resource skeleton) return;
+        using var file = skeleton.Get("skeleton_file_res");
+        if (file.AsGodotObject() is not Resource resource) return;
+
+        // An isolated atlas can have an import filename the author cannot map. Use the
+        // matching skeleton's filename and the author's own resource ownership predicate.
+        var palette = __originalMethod.DeclaringType!;
+        var catalog = palette.Assembly.GetType(JoanAssembly + ".SkinCatalog");
+        if (catalog == null ||
+            AccessTools.DeclaredMethod(catalog, "IsOurPath", [typeof(string)])?.Invoke(null, [resource.ResourcePath]) is not true)
+            return;
+
+        var stem = Path.GetFileNameWithoutExtension(resource.ResourcePath);
+        __result = (string?)AccessTools.DeclaredMethod(palette, "MapPage", [typeof(string)])?.Invoke(null, [stem]) ?? string.Empty;
+    }
+
+    internal static void ApplySelectionNode(string groupId, Node spine)
+    {
+        var optionId = SkinService.GetCharacterSelectionOptionId(groupId);
+        var contract = ProviderSettingsVariantOptions.ContractOf(optionId);
+        if (contract == null || !contract.AssemblyName.Equals(JoanAssembly, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        try
+        {
+            if (!ProviderSettingsVariantOptions.TryGetExecutorContract(contract, out var executor) ||
+                !ManagedSkinModLoader.TryGetLoadedProviderAssembly(executor.AssemblyPath, out var assembly) ||
+                assembly?.GetType(JoanAssembly + ".Palette") is not { } palette)
+                return;
+
+            using var data = spine.Get("skeleton_data_res");
+            if (data.AsGodotObject() is not Resource skeleton) return;
+            using var file = skeleton.Get("skeleton_file_res");
+            Ensure(contract, palette, (file.AsGodotObject() as Resource)?.ResourcePath);
+            AccessTools.DeclaredMethod(palette, "ApplyNow", [typeof(Node)])?.Invoke(null, [spine]);
+        }
+        catch (Exception error)
+        {
+            ModLog.Warn("贞德选人调色未完成：" + error.GetBaseException().Message);
+        }
     }
 
     // The shared executor can start with the one-stage SFW pack mounted. A missing second

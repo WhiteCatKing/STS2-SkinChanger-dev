@@ -84,6 +84,8 @@ internal static class BlueWitchCompanionCompat
         if (companion.PetOwner is not { } owner) return true;
         using var scope = MultiplayerSkinSync.BeginPlayerSelectionScope(owner.NetId);
         if (SkinService.IsCharacterBehaviorSelected(assembly, owner.Character, owner) != true) return false;
+        if (MultiplayerSkinSync.GetManualPetSkin(companion) is { } individual)
+            return OstySkinChoices.IsFollowOwner(individual);
         var groupId = ContextualSkinControls.FindGroup(companion.ModelId.Entry, companion.Monster?.GetType().Name)?.Id;
         return CompanionFollowsOwner(
             LocalContext.IsMe(owner),

@@ -25,10 +25,10 @@ internal static class JoanStageBindingTests
         Require(!loads.Any(m => m.DeclaringType == typeof(ResourceLoader)),
             "Canonical cache-first stage loading can borrow the other Joan package.");
         var tick = Calls(AccessTools.Method(cycle, "Tick"));
-        foreach (var name in new[] { "LoadStageData", "ReapplyPalette", "WearEnabled" })
+        foreach (var name in new[] { "LoadStageData", "ApplySelectionNode", "WearEnabled" })
             Require(tick.Any(m => m.Name == name), "Rebuilt background lost binding: " + name);
         var click = Calls(AccessTools.Method(cycle, "CycleWithLog"));
-        foreach (var name in new[] { "LoadStageData", "ReapplyPalette", "RefreshCharacterButtons" })
+        foreach (var name in new[] { "LoadStageData", "ApplySelectionNode", "RefreshCharacterButtons" })
             Require(click.Any(m => m.Name == name), "Stage click lost a presentation step: " + name);
         Require(cycle.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
                     .SelectMany(Calls).All(m => m.Name != "LoadResourcePack"),
@@ -36,7 +36,10 @@ internal static class JoanStageBindingTests
         var input = Calls(AccessTools.Method(cycle, "OnClick"));
         Require(input.Any(m => m.Name == "AcceptEvent") && input.Any(m => m.Name == "WearEnabled"),
             "One click must be consumed once and preserve the author's wear toggle.");
-        var palette = Calls(AccessTools.Method(cycle, "ReapplyPalette"));
+        var applyPalette = AccessTools.Method(typeof(StagePalettePages), "ApplySelectionNode");
+        Require(Calls(AccessTools.Method(typeof(FrameworkModelPreview), "TryRefresh")).Contains(applyPalette),
+            "The rebuilt preview must bind the same selected palette as the background.");
+        var palette = Calls(applyPalette);
         Require(palette.Any(m => m.Name == "TryGetExecutorContract"), "Palette execution must respect same-contract package resolution.");
         Require(palette.Any(m => m.DeclaringType == typeof(StagePalettePages) && m.Name == "Ensure"),
             "Every stage swap must complete the selected stage's palette page before native ApplyNow.");

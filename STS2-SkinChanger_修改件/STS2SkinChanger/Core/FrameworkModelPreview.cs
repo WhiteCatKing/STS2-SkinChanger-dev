@@ -78,11 +78,17 @@ internal static class FrameworkModelPreview
             // Same selected, node-local cosmetic finishing as a live hot swap. Never replay
             // NCombatRoom callbacks or the original NCreature lifecycle in a menu preview.
             CharacterAppearanceRuntime.ReplaySelectedCreatureNodeReady(owner);
+            if (groupId == "ironclad")
+            {
+                foreach (var spine in DescendantsAndSelf(visuals).Where(node => node.HasMethod("set_skeleton_data_res")))
+                    StagePalettePages.ApplySelectionNode(groupId, spine);
+            }
             if (groupId != null)
                 ManagedSlotVisibilityBridge.BindModel(visuals, groupId, SkinService.GetSelectedCreatureRuntimeProvider(groupId));
             // NCreatureVisuals assigns Body during Ready. Replace/hide it only after the model
             // entered the tree and native/selected finishing completed, before capture begins.
             IndependentFoolSkinCompat.ApplyPreview(visuals, groupId);
+            LjhcxSkinCompat.ApplySelectionPreview(visuals, groupId);
             foreach (var childControl in DescendantsAndSelf(staged).OfType<Control>())
                 childControl.MouseFilter = Control.MouseFilterEnum.Ignore;
             identity?.Bind(staged);

@@ -854,7 +854,8 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         // deliberately not offered here: it only exists on the character-select screen.
         if (isCompanionGroup)
         {
-            foreach (var impostor in OstyImpostorBridge.Options)
+            var individual = _targetCreature != null && MultiplayerSkinSync.CanEditPetIndividually(_targetCreature.Entity);
+            foreach (var impostor in individual ? [] : OstyImpostorBridge.Options)
             {
                 var index = _skinDropdown.ItemCount;
                 _skinDropdown.AddItem(impostor.Name);
@@ -884,7 +885,9 @@ internal partial class CharacterAppearanceScreen : NSubmenu
                         (hasMonsterPriorityContext
                             ? SkinService.GetMonsterOverrideSelection(_group.Id)
                             : isCompanionGroup
-                                ? ResolveCompanionDisplaySelection(_group.Id)
+                                ? _targetCreature != null && MultiplayerSkinSync.CanEditPetIndividually(_targetCreature.Entity)
+                                    ? MultiplayerSkinSync.GetSelectionForCreature(_targetCreature.Entity, _group.Id)
+                                    : ResolveCompanionDisplaySelection(_group.Id)
                             : _targetCreature != null
                             ? MultiplayerSkinSync.GetSelectionForCreature(
                                 _targetCreature.Entity,
@@ -996,6 +999,17 @@ internal partial class CharacterAppearanceScreen : NSubmenu
             return;
         }
 
+        if (_targetCreature != null && MultiplayerSkinSync.CanEditPetIndividually(_targetCreature.Entity))
+        {
+            if (MultiplayerSkinSync.TrySetPetSkin(_targetCreature, _group, optionId, out var error))
+                SetAppliedStatus(null);
+            else
+                SetStatus(ModLocalization.Get(ModText.AppearanceFailed) + ": " + error, warning: true);
+            PopulateSkinDropdown();
+            SyncTransformControls();
+            return;
+        }
+
         EndComparison();
         SetStatus(string.Empty, warning: false);
 
@@ -1097,6 +1111,12 @@ internal partial class CharacterAppearanceScreen : NSubmenu
     {
         if (_group == null || !_canEditSkin)
         {
+            return;
+        }
+
+        if (_targetCreature != null && MultiplayerSkinSync.CanEditPetIndividually(_targetCreature.Entity))
+        {
+            ApplyCompanionSkinSelection(optionId);
             return;
         }
 
@@ -1446,9 +1466,17 @@ internal partial class CharacterAppearanceScreen : NSubmenu
                     60);
             }
 
-            if (applyLive && _transformKey != null)
+            if (applyLive)
             {
-                CharacterAppearanceRuntime.ApplyTransformToKey(_transformKey);
+                if (MultiplayerSkinSync.CanEditPetIndividually(_targetCreature.Entity) ||
+                    MultiplayerSkinSync.UsesLocalFallbackControls(_targetCreature.Entity))
+                {
+                    CharacterAppearanceRuntime.ApplyStoredTransform(_targetCreature);
+                }
+                else if (_transformKey != null)
+                {
+                    CharacterAppearanceRuntime.ApplyTransformToKey(_transformKey);
+                }
             }
         }
         catch (Exception exception)
@@ -1651,7 +1679,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         _transformKey = binding.TransformKey;
         _canEditSkin = binding.CanSelectSkin &&
                        MultiplayerSkinSync.CanEditSkinForCreature(creature.Entity);
-        _canEditTransform = MultiplayerSkinSync.CanEditTransformForCreature(creature.Entity);
+        _canEditTransform = true;
         SetTargetControlsVisible(
             supportsModel: true,
             isCreature: binding.SupportsCombatControls,

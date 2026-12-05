@@ -5723,11 +5723,17 @@ internal static partial class SkinService
                 return null;
             }
 
-            return Catalog.IsRuntimeProviderOption(groupId, selection) &&
-                   Catalog.ProviderUsesFullRuntime(providerId) &&
-                   Catalog.IsFullRuntimeProviderFullySelected(providerId, GetVisualSelections())
-                ? providerId
-                : null;
+            if (!Catalog.IsRuntimeProviderOption(groupId, selection) ||
+                !Catalog.ProviderUsesFullRuntime(providerId))
+                return null;
+
+            // Character presentation belongs to the body skin. A separately selected
+            // companion does not disable the author's background or room visuals.
+            var selections = GetVisualSelections();
+            var ownsPresentation = Catalog.IsCharacterAppearanceGroup(groupId)
+                ? Catalog.IsFullRuntimeProviderSelectedIgnoringCompanions(providerId, selections)
+                : Catalog.IsFullRuntimeProviderFullySelected(providerId, selections);
+            return ownsPresentation ? providerId : null;
         }
     }
 
@@ -10216,6 +10222,8 @@ internal static partial class SkinService
             return null;
         if (TyphlosPresentation.Load(groupId, locked ? "char_select_fool_locked.png" : "char_select_fool.png") is { } authored)
             return authored;
+        if (LjhcxSkinCompat.GetSelectionPortrait(groupId, characterId, locked) is { } ljhcxPortrait)
+            return ljhcxPortrait;
 
         var selection = GetVisualSelection(groupId);
         var key = $"{groupId}|{CaptureCharacterAppearance(groupId).Key}|{locked}";

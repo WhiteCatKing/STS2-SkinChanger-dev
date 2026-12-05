@@ -108,30 +108,27 @@ internal static class CharSelectStageCycle
                 return;
             }
 
+            var selection = SkinService.GetCharacterSelectionOptionId(groupId);
+            var binding = selection + "|" + background.GetInstanceId();
+            var changed = host.GetMeta("sc_stage_binding", string.Empty).AsString() != binding;
             var plan = ResolvePlan(groupId, spine);
             var usable = plan != null && WearEnabled(groupId);
             // A provider catcher can remain visible/Stop while its private stage cache or
             // ownership check no longer matches the rebuilt model. For packages whose own
             // PCK proves stage support, one persistent SC catcher owns the click exclusively.
-            if (plan is { } currentPlan)
+            if (changed)
             {
-                var selection = SkinService.GetCharacterSelectionOptionId(groupId);
-                var binding = selection + "|" + background.GetInstanceId();
-                if (host.GetMeta("sc_stage_binding", string.Empty).AsString() != binding)
+                // One attempt per new selection/background. The palette also applies to packs
+                // whose background has only a single stage.
+                host.SetMeta("sc_stage_binding", binding);
+                if (plan is { } currentPlan &&
+                    LoadStageData(groupId, currentPlan.DataDirectory ?? currentPlan.Directory,
+                        currentPlan.Group, currentPlan.CurrentStage) is { } data)
                 {
-                    // One attempt per new selection/background; failed resources already have
-                    // their own circuit breaker. A 5 Hz observer must never become a retry loop.
-                    host.SetMeta("sc_stage_binding", binding);
-                    var data = LoadStageData(groupId, currentPlan.DataDirectory ?? currentPlan.Directory,
-                        currentPlan.Group, currentPlan.CurrentStage);
-                    if (data != null)
-                    {
-                        spine.Set("skeleton_data_res", data);
-                        PlayIdle(spine);
-                        if (ProviderSettingsVariantOptions.ContractOf(selection) is { } contract)
-                            ReapplyPalette(contract, spine);
-                    }
+                    spine.Set("skeleton_data_res", data);
+                    PlayIdle(spine);
                 }
+                StagePalettePages.ApplySelectionNode(groupId, spine);
             }
 
             // Parent to the container that holds the background art (AnimatedBg), not to the background
@@ -207,11 +204,7 @@ internal static class CharSelectStageCycle
 
         spine.Set("skeleton_data_res", data);
         PlayIdle(spine);
-        if (ProviderSettingsVariantOptions.ContractOf(
-                SkinService.GetCharacterSelectionOptionId(groupId)) is { } selectedContract)
-        {
-            ReapplyPalette(selectedContract, spine);
-        }
+        StagePalettePages.ApplySelectionNode(groupId, spine);
 
         // Preview first, portraits last: the preview rebuild refreshes the character buttons from the
         // skin service, which would overwrite a stage portrait applied before it.
@@ -452,50 +445,6 @@ internal static class CharSelectStageCycle
         catch
         {
             return null;
-        }
-    }
-
-    /// <summary>
-    /// The pack re-applies its palette right after its own skeleton swap; doing the swap from here has
-    /// to do the same or the new stage art shows untinted. Complete any missing stage page before
-    /// applying the current native weights; startup may only have exposed the SFW first stage.
-    /// </summary>
-    private static void ReapplyPalette(
-        ProviderSettingsVariantOptions.SettingsVariantContract contract,
-        Node spine)
-    {
-        try
-        {
-            if (!ProviderSettingsVariantOptions.TryGetExecutorContract(contract, out var executor) ||
-                !ManagedSkinModLoader.TryGetLoadedProviderAssembly(executor.AssemblyPath, out var assembly) || assembly == null)
-            {
-                return;
-            }
-
-            foreach (var type in assembly.GetTypes())
-            {
-                if (type.Name != "Palette")
-                {
-                    continue;
-                }
-
-                StagePalettePages.Ensure(contract, type, ReadSkeletonPath(spine));
-
-                var method = type.GetMethod(
-                    "ApplyNow",
-                    System.Reflection.BindingFlags.Static |
-                    System.Reflection.BindingFlags.Public |
-                    System.Reflection.BindingFlags.NonPublic,
-                    null,
-                    [typeof(Node)],
-                    null);
-                method?.Invoke(null, [spine]);
-                return;
-            }
-        }
-        catch (Exception exception)
-        {
-            ModLog.Warn("战损档调色未完成：" + exception.GetBaseException().Message);
         }
     }
 

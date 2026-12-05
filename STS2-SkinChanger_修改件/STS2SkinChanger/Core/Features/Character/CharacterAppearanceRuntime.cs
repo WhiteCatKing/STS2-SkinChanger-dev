@@ -696,21 +696,18 @@ internal static class CharacterAppearanceRuntime
             return new CharacterCombatTransform();
         }
 
-        if (!MultiplayerSkinSync.CanEditTransformForCreature(creature.Entity))
+        if (MultiplayerSkinSync.CanEditPetIndividually(creature.Entity) ||
+            MultiplayerSkinSync.UsesLocalFallbackControls(creature.Entity))
         {
-            return GetCreatureCombatTransform(creature, binding);
+            return MultiplayerSkinSync.SetIndividualTransform(
+                creature.Entity,
+                binding.TransformKey,
+                value);
         }
 
         var optionId = MultiplayerSkinSync.GetSelectionForCreature(
             creature.Entity,
             binding.Group.Id);
-        if (MultiplayerSkinSync.UsesLocalFallbackControls(creature.Entity))
-        {
-            return MultiplayerSkinSync.SetLocalFallbackTransform(
-                creature.Entity,
-                binding.TransformKey,
-                value);
-        }
         if (!binding.UsesMonsterScale)
         {
             var characterTransform = SkinService.SetCharacterCombatTransform(
@@ -932,7 +929,8 @@ internal static class CharacterAppearanceRuntime
         group,
         group.Id,
         UsesMonsterScale: isMonster && !isCompanion,
-        CanSelectSkin: !isCompanion || SkinService.CanSelectCompanionSkin(group.Id),
+        CanSelectSkin: !isCompanion || SkinService.CanSelectCompanionSkin(group.Id) ||
+                       group.Options.Count > 0,
         SupportsIntent: isMonster && !isCompanion,
         SupportsCombatControls: true);
 
@@ -940,7 +938,7 @@ internal static class CharacterAppearanceRuntime
         NCreature creature,
         CreatureAppearanceBinding binding)
     {
-        if (MultiplayerSkinSync.TryGetSyncedTransform(
+        if (MultiplayerSkinSync.TryGetIndividualTransform(
                 creature.Entity,
                 binding.TransformKey,
                 out var synced))
@@ -1612,13 +1610,10 @@ internal static class CharacterAppearanceRuntime
                 return;
             }
 
-            var localOsty = playersAndPets.Find(UsesLocalOstyPlacement);
-            // The room's initial layout assumes local Osty has not been summoned. Passing the
-            // live node into it uses the generic pet slot, which can overlap its owner.
-            if (localOsty != null)
-            {
-                playersAndPets.Remove(localOsty);
-            }
+            // Run the room layout for players and ordinary pets, then apply the game's
+            // summon offset to every Osty relative to its actual owner.
+            var ostyNodes = playersAndPets.Where(creature => creature.Entity.Monster is Osty).ToArray();
+            playersAndPets.RemoveAll(creature => creature.Entity.Monster is Osty);
             NCombatRoom.PositionPlayersAndPets(
                 playersAndPets,
                 _playerLayoutScaling,
@@ -1628,10 +1623,10 @@ internal static class CharacterAppearanceRuntime
                 RefreshCreatureAnchors(creature);
             }
 
-            if (localOsty != null)
+            foreach (var osty in ostyNodes)
             {
-                RestoreLocalOstyPlacement(room, localOsty);
-                RefreshCreatureAnchors(localOsty);
+                RestoreOstyPlacement(room, osty);
+                RefreshCreatureAnchors(osty);
             }
         }
         catch (Exception exception)
@@ -1640,10 +1635,7 @@ internal static class CharacterAppearanceRuntime
         }
     }
 
-    private static bool UsesLocalOstyPlacement(NCreature creature) =>
-        creature.Entity.Monster is Osty && creature.Entity.PetOwner is { } owner && LocalContext.IsMe(owner);
-
-    private static void RestoreLocalOstyPlacement(NCombatRoom room, NCreature osty)
+    private static void RestoreOstyPlacement(NCombatRoom room, NCreature osty)
     {
         var owner = room.GetCreatureNode(osty.Entity.PetOwner?.Creature);
         var parent = osty.GetParent();
@@ -1668,6 +1660,14 @@ internal static class CharacterAppearanceRuntime
         {
             parent.MoveChildSafely(osty, owner.GetIndex());
         }
+    }
+
+    internal static bool RefreshIndividualPet(NCreature creature, out string? error)
+    {
+        if (!TryRebuildCreatureVisuals(creature, out error, ignoreSummonOwnership: true))
+            return false;
+        if (NCombatRoom.Instance is { } room) RefreshPlayerAndPetLayout(room);
+        return true;
     }
 
     private static bool TryRebuildCreatureVisuals(
@@ -2198,7 +2198,10 @@ internal static class CharacterAppearanceRuntime
         // Once the pet group selects its own provider, the owner must not touch the pet any more:
         // a character suite's creature-ready callback also repositions the pet root, which made the
         // summoned body (health bar included) slide away from where Skin Changer placed it.
-        if (creature.Entity.PetOwner is { } owner && !PetGroupOwnsProvider(group?.Id))
+        if (creature.Entity.PetOwner is { } owner &&
+            !(creature.Entity.Monster is Osty && MultiplayerSkinSync.GetScopedSelections() != null
+                ? MultiplayerSkinSync.HasIndependentRemoteOsty(creature.Entity)
+                : PetGroupOwnsProvider(group?.Id)))
         {
             var ownerCharacter = owner.Character;
             var ownerGroup = ContextualSkinControls.FindGroup(

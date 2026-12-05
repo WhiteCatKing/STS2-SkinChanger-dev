@@ -2,11 +2,26 @@ using System.Collections;
 using System.Reflection;
 using HarmonyLib;
 using STS2SkinChanger;
+using STS2SkinChanger.Catalog;
+using System.Text.Json;
 
 internal static class SharedMonsterGroupTests
 {
     internal static void Run()
     {
+        var sharedGroups = new Dictionary<string, SkinGroup>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in new[] { "twig_slime_s", "twig_slime_m", "decimillipede", "decimillipede_segment_front" })
+        {
+            var group = new SkinGroup(id, id);
+            group.Options.Add(new SkinOption(id, id, new Dictionary<string, ResourceAsset>()));
+            sharedGroups.Add(id, group);
+        }
+        SkinCatalog.AddSharedMonsterOptions(sharedGroups);
+        Require(sharedGroups["twig_slime_m"].Options.Count == 1 &&
+                sharedGroups["twig_slime_s"].Options.Count == 1 &&
+                sharedGroups["decimillipede_segment_front"].Options.Any(option => option.Id == "decimillipede"),
+            "共享皮肤必须按明确的模型映射复制，小型和中型怪物保留各自的选项。");
+
         var assembly = typeof(Entry).Assembly;
         var controls = assembly.GetType("STS2SkinChanger.Ui.ContextualSkinControls", true)!;
         var matches = AccessTools.Method(controls, "MatchesGroupIdentity");
@@ -58,6 +73,30 @@ internal static class SharedMonsterGroupTests
         }
 
         Console.WriteLine("Shared monster groups passed: cultists/decimillipede/kaiser_crab/bowlbug aliasing with exact identity first.");
+    }
+
+    internal static void CheckSizeVariants(string gamePack, string packRoot)
+    {
+        AuditLogSilencer.Install();
+        var sizes = new[] { "twig_slime_m", "twig_slime_s" };
+        var expected = sizes.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        var mods = Directory.EnumerateFiles(packRoot, "*.pck", SearchOption.AllDirectories)
+            .Select(path =>
+            {
+                using var manifest = JsonDocument.Parse(File.ReadAllText(Path.ChangeExtension(path, ".json")));
+                var id = manifest.RootElement.GetProperty("id").GetString()!;
+                var group = id.EndsWith("(m)", StringComparison.OrdinalIgnoreCase) ? sizes[0] : sizes[1];
+                expected[group].Add(id);
+                return new SkinModDescriptor(id, id, path, false, Path.GetDirectoryName(path));
+            }).ToArray();
+        Require(expected.Values.All(options => options.Count == 2), "Fixture needs two packages per size.");
+        using var catalog = SkinCatalog.Build(gamePack, mods);
+        foreach (var id in sizes)
+        {
+            var options = catalog.Groups.Single(group => group.Id == id).Options;
+            Require(expected[id].SetEquals(options.Select(option => option.Id)), $"Wrong packages listed for {id}.");
+        }
+        Console.WriteLine("Real Twig Slime packs passed: two independent options per size.");
     }
 
     private static void Require(bool value, string message)

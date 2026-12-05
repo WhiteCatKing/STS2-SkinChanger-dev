@@ -1,3 +1,4 @@
+using HarmonyLib;
 using System.Reflection;
 using Godot;
 using MegaCrit.Sts2.Core.Models;
@@ -391,6 +392,50 @@ internal static class ProviderModeSelectOverlayBridge
                 timer.SetMeta(PausedPollerMeta, true);
             }
         }
+    }
+
+    internal static void GuardBattleWearBackground(Assembly assembly)
+    {
+        var core = assembly.GetType("BattleWear.CharSelectCore");
+        var profile = assembly.GetType("BattleWear.CsProfile");
+        if (core == null || profile == null) return;
+
+        var findSpine = AccessTools.DeclaredMethod(core, "FindSpine", [typeof(Control), profile]);
+        if (findSpine == null) return;
+
+        var patcher = new Harmony(Entry.ModId + ".battlewear-background");
+        if (Harmony.GetPatchInfo(findSpine)?.Owners.Contains(patcher.Id) == true) return;
+        patcher.Patch(findSpine, prefix: new HarmonyMethod(typeof(ProviderModeSelectOverlayBridge),
+            nameof(PrepareBattleWearBackgroundSpine)));
+    }
+
+    private static bool PrepareBattleWearBackgroundSpine(Control __0, object __1, MethodBase __originalMethod)
+    {
+        var name = __0.Name.ToString();
+        if (!name.EndsWith("_bg", StringComparison.OrdinalIgnoreCase) ||
+            CharacterSelectScreenAccess.Find(__0) == null)
+            return true;
+
+        var group = ContextualSkinControls.FindGroup(name[..^3]);
+        if (group == null) return true;
+        var provider = SkinService.GetSelectedRuntimeProvider(group.Id);
+        if (!ProfileMatchesCharacterId(__1, group.Id) || provider == null ||
+            !ManagedSkinModLoader.IsProviderAssemblyFor(provider, __originalMethod.DeclaringType!.Assembly))
+            return false;
+
+        // FindSpine is also called before Attach by the author's rebind path.
+        // Let the new scene seed Pristine once. Repeated lookups on that scene can see
+        // a later battle-wear stage and must keep the original skeleton for stage one.
+        const string initialized = "SkinChangerBattleWearSpineInitialized";
+        if (!__0.HasMeta(initialized))
+        {
+            var wearSet = AccessTools.Field(__1.GetType(), "Set")?.GetValue(__1);
+            if (wearSet != null)
+                AccessTools.Field(wearSet.GetType(), "Pristine")?.SetValue(wearSet, null);
+            __0.SetMeta(initialized, true);
+        }
+
+        return true;
     }
 
     internal static void AttachRebuiltBackground(Control screen, CharacterModel character, Control background)

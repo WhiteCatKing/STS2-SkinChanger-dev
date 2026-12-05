@@ -2164,6 +2164,7 @@ internal static partial class ContextualSkinControls
         ModLog.Info($"开始重建选角预览：{groupId}。");
         // Set the local choice before any isolated load can save and restore the author flag.
         // RedHood decorates the background on a deferred callback after those scopes close.
+        LjhcxSkinCompat.ClearPreviousSelectionPresentation(screen, groupId);
         ManualCharacterVariantBridge.ApplyLocalChoice(groupId);
         CharacterModelPreviewControls.Refresh(screen, character);
         // A behavior-driven provider can replace the title/description and hide the original
@@ -2712,6 +2713,7 @@ internal static partial class ContextualSkinControls
                     // Include framework/static art in the same reversible presentation snapshot.
                     FrameworkSelectPresentationBridge.Reapply(screen, character, button);
                     IndependentFoolSkinCompat.ApplySelectionBackground(screen, groupId);
+                    TomJerryOstyCompat.ApplySelectionBackground(providerId, CharacterSelectScreenAccess.Background(screen));
                     LegacyDefectPresentationCompat.ApplyModeBackground(screen, groupId);
                     StabilizeProviderCharacterSelectControls(screen, existingNodes, providerId);
                 });
@@ -2991,6 +2993,7 @@ internal static partial class ContextualSkinControls
         if (background.IsInsideTree())
         {
             RefreshCharacterBackgroundLayout(container, background);
+            if (group != null) RedHoodCompanionCompat.DecorateSelectBackground(background, group.Id);
             TyphlosPresentation.ApplyBackground(screen, character, background);
             // A provider can have attached to the old background before this refresh replaced it.
             ProviderModeSelectOverlayBridge.AttachRebuiltBackground(screen, character, background);
@@ -3476,6 +3479,7 @@ internal static partial class ContextualSkinControls
             creature,
             ref result);
         visuals = result;
+        PoroVariantBridge.ApplyOnCreated(creature, result);
         try { BlueWitchHandCompat.BindBattleVisual(creature, result); }
         catch (Exception error) { CombatAppearanceBoundary.Warn("BlueWitch Osty", error); }
         try { TomJerryOstyCompat.BindBattleVisual(creature, result); }
@@ -4128,14 +4132,13 @@ internal static partial class ContextualSkinControls
 
     private static bool RefreshRemoteLobbyPlayerIcon(NRemoteLobbyPlayer node)
     {
-        var character = AccessTools.Field(typeof(NRemoteLobbyPlayer), "_character")
-            ?.GetValue(node) as CharacterModel;
+        var character = MultiplayerSkinSync.TryGetPlayerCharacter(node.PlayerId, out var current)
+            ? current
+            : AccessTools.Field(typeof(NRemoteLobbyPlayer), "_character")?.GetValue(node) as CharacterModel;
         if (character == null)
-        {
             return false;
-        }
 
-        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScope(node.PlayerId);
+        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(node.PlayerId, character);
         var icon = AccessTools.Field(typeof(NRemoteLobbyPlayer), "_characterIcon")
                        ?.GetValue(node) as TextureRect ??
                    node.GetNodeOrNull<TextureRect>("%CharacterIcon");
@@ -4147,7 +4150,7 @@ internal static partial class ContextualSkinControls
         // Keep an explicit assignment instead of invoking RefreshVisuals.  RefreshVisuals is
         // also called by the game's lobby callbacks; invoking it here caused a synchronous
         // re-entry loop while the room was being created.
-        icon.Texture = TryLoadManagedCharacterIconTexture(character) ?? character.IconTexture;
+        icon.Texture = TryLoadManagedCharacterIconTexture(character) ?? ResolveRunPortrait(character) ?? character.IconTexture;
         return true;
     }
 

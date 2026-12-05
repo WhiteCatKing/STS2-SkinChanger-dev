@@ -45,6 +45,12 @@ if (args is ["--audit-relic-bundle-residency", var relicGame, var relicMod])
     return;
 }
 
+if (args is ["--test-twig-slime-packs", var twigGamePack, var twigPackRoot])
+{
+    SharedMonsterGroupTests.CheckSizeVariants(twigGamePack, twigPackRoot);
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--test-poro-pack")
 {
     PoroPackTests.Run(args[1]);

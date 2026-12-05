@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
@@ -179,6 +180,31 @@ internal static class MultiplayerAppearanceIdentityTests
             // A run freezes what a teammate is drawn with. A later announcement of theirs must not
             // change it, neither for the "shared" mode nor when this client changed their skin.
             AccessTools.Field(sync, "_inRun").SetValue(null, true);
+            var firstPet = (Creature)RuntimeHelpers.GetUninitializedObject(typeof(Creature));
+            var secondPet = (Creature)RuntimeHelpers.GetUninitializedObject(typeof(Creature));
+            var petOwner = AccessTools.Field(typeof(Creature), "_petOwner");
+            petOwner.SetValue(firstPet, remoteRobot);
+            petOwner.SetValue(secondPet, remoteRobot);
+            var petTransform = new CharacterCombatTransform(1.25f, 90f, -30f)
+            {
+                HealthBarScale = 0.75f,
+                HealthBarOffsetX = 15f
+            };
+            var remoteTransform = new CharacterCombatTransform(0.8f, -40f, 20f);
+            foreach (var mode in Enum.GetValues<MultiplayerSkinMode>())
+            {
+                AccessTools.Field(sync, "_runModeSnapshot").SetValue(null, mode);
+                var bodyTransform = MultiplayerSkinSync.SetIndividualTransform(
+                    remoteRobot.Creature, "defect", remoteTransform);
+                var firstPetTransform = MultiplayerSkinSync.SetIndividualTransform(
+                    firstPet, "osty", petTransform);
+                Require(MultiplayerSkinSync.TryGetIndividualTransform(
+                            remoteRobot.Creature, "defect", out var renderedBody) && renderedBody == bodyTransform &&
+                        MultiplayerSkinSync.TryGetIndividualTransform(
+                            firstPet, "osty", out var renderedPet) && renderedPet == firstPetTransform &&
+                        !MultiplayerSkinSync.TryGetIndividualTransform(secondPet, "osty", out _),
+                    $"联机模式 {mode} 应读回队友和指定随从的独立变换，同类随从保持独立。");
+            }
             AccessTools.Field(sync, "_runModeSnapshot").SetValue(null, MultiplayerSkinMode.Shared);
             AccessTools.Field(sync, "_runSelectionSnapshot").SetValue(null,
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)

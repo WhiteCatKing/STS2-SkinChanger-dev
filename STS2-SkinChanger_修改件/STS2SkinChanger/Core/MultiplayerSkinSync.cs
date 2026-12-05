@@ -1,3 +1,4 @@
+using MegaCrit.Sts2.Core.Models.Monsters;
 using System.Reflection;
 using System.Text.Json;
 using Godot;
@@ -118,6 +119,7 @@ internal static class MultiplayerSkinSync
         ManualSelections = [];
     private static readonly Dictionary<(ulong PlayerId, string TransformKey), CharacterCombatTransform>
         LocalFallbackTransforms = [];
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Creature, CharacterCombatTransform> PetTransforms = new();
     private static readonly HashSet<ulong> PendingRefreshes = [];
     private static readonly HashSet<ulong> PendingTransformRefreshes = [];
     private static readonly HashSet<ulong> PendingIconRefreshes = [];
@@ -190,9 +192,62 @@ internal static class MultiplayerSkinSync
                SkinCatalog.BaseOptionId;
     }
 
+    private static bool _runIndependentOsty;
+
+    // Keyed by the live creature rather than player or species. A second summon of the
+    // same species must neither inherit nor overwrite the first one's manual appearance.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Creature, PetSkinChoice>
+        PetSkinChoices = new();
+
+    private sealed record PetSkinChoice(string GroupId, string OptionId);
+
+    internal static string? GetManualPetSkin(Creature creature) =>
+        PetSkinChoices.TryGetValue(creature, out var choice) ? choice.OptionId : null;
+
+    internal static bool CanEditPetIndividually(Creature creature) =>
+        _inRun && ShouldApplyRemoteAppearance() && creature.PetOwner != null;
+
+    internal static bool TrySetPetSkin(NCreature target, SkinGroup group, string optionId, out string? error)
+    {
+        var creature = target.Entity;
+        error = null;
+        if (!CanEditPetIndividually(creature) ||
+            !(optionId == SkinCatalog.BaseOptionId ||
+              creature.Monster is Osty && (OstySkinChoices.IsFollowOwner(optionId) || PoroVariantBridge.TryParseOption(optionId, out _)) ||
+              group.Options.Any(option => option.Id.Equals(optionId, StringComparison.OrdinalIgnoreCase))))
+        {
+            error = "该外观没有可单独应用到这只随从的资源。";
+            return false;
+        }
+
+        PetSkinChoices.TryGetValue(creature, out var previous);
+        PetSkinChoices.AddOrUpdate(creature, new(group.Id, optionId));
+        if (CharacterAppearanceRuntime.RefreshIndividualPet(target, out error)) return true;
+
+        PetSkinChoices.Remove(creature);
+        if (previous != null) PetSkinChoices.Add(creature, previous);
+        return false;
+    }
+
+    internal static bool HasIndependentRemoteOsty(Creature creature)
+    {
+        if (GetManualPetSkin(creature) is { } manualSkin)
+            return !OstySkinChoices.IsFollowOwner(manualSkin);
+        if (GetScopedSelection("osty") is not { } selection) return false;
+        if (!selection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase)) return true;
+        if (creature.PetOwner is { } owner &&
+            TryGetManualSelectionMap(owner.NetId, owner.Character.Id.Entry, out var manual) &&
+            manual.ContainsKey("osty")) return true;
+
+        // Mine freezes the companion's follow/independent choice along with its skin ID.
+        return EffectiveRemoteMode() != MultiplayerSkinMode.Mine ||
+               (_inRun ? _runIndependentOsty : SkinService.Config.CompanionSelectionDecoupled);
+    }
+
     private static void CaptureRunSnapshot()
     {
         _runModeSnapshot = SkinService.GetMultiplayerSkinMode();
+        _runIndependentOsty = SkinService.Config.CompanionSelectionDecoupled;
         _runSelectionSnapshot = new Dictionary<string, string>(
             SkinService.Config.Selections,
             StringComparer.OrdinalIgnoreCase);
@@ -291,6 +346,10 @@ internal static class MultiplayerSkinSync
 
     internal static string GetSelectionForCreature(Creature creature, string groupId)
     {
+        if (GetManualPetSkin(creature) is { } manualPetSkin) return manualPetSkin;
+        if (CanEditPetIndividually(creature) && creature.Monster is not Osty)
+            return RemoteFallbackSelections().GetValueOrDefault(groupId) ?? SkinCatalog.BaseOptionId;
+
         var player = creature.Player ?? creature.PetOwner;
         if (player == null || FrameworkModelPreview.IsPreviewPlayer(player))
         {
@@ -300,7 +359,9 @@ internal static class MultiplayerSkinSync
         var service = _netService;
         if (service == null || !service.Type.IsMultiplayer() || player.NetId == service.NetId)
         {
-            return SkinService.Config.GetSelection(groupId);
+            return creature.Monster is Osty && CanEditPetIndividually(creature)
+                ? OstySkinChoices.Current(groupId)
+                : SkinService.Config.GetSelection(groupId);
         }
 
         return ResolveRemoteVisualSelection(player.NetId, player.Character.Id.Entry, groupId);
@@ -344,32 +405,6 @@ internal static class MultiplayerSkinSync
         }
     }
 
-    internal static bool CanEditTransformForCreature(Creature creature)
-    {
-        if (!ShouldApplyRemoteAppearance())
-        {
-            return true;
-        }
-
-        var owner = creature.Player ?? creature.PetOwner;
-        var service = _netService;
-        if (owner == null || service == null || !service.Type.IsMultiplayer() ||
-            owner.NetId == service.NetId)
-        {
-            return true;
-        }
-
-        // A teammate's model parameters are stored on this client only (LocalFallbackTransforms),
-        // exactly like their skin choice, so editing them never touches the owner or any other
-        // client. Gating this on the display mode made the sliders — and the compare button — look
-        // disabled in the default modes, which read as "cannot change a teammate's position".
-        return true;
-    }
-
-    private static bool AppliesOwnerTransformParameters(Player owner) =>
-        EffectiveRemoteMode() == MultiplayerSkinMode.Shared ||
-        HasManualSelection(owner.NetId, owner.Character.Id.Entry);
-
     private static bool HasManualSelection(ulong playerNetId, string characterId)
     {
         lock (Sync)
@@ -399,39 +434,21 @@ internal static class MultiplayerSkinSync
                owner.NetId != service.NetId;
     }
 
-    internal static bool TryGetSyncedTransform(
+    internal static bool TryGetIndividualTransform(
         Creature creature,
         string transformKey,
         out CharacterCombatTransform transform)
     {
-        if (!ShouldApplyRemoteAppearance())
+        if (CanEditPetIndividually(creature))
         {
-            transform = null!;
-            return false;
+            return PetTransforms.TryGetValue(creature, out transform!);
         }
 
-        var owner = creature.Player ?? creature.PetOwner;
-        var service = _netService;
-        if (owner == null || service == null || !service.Type.IsMultiplayer() ||
-            owner.NetId == service.NetId)
+        if (UsesLocalFallbackControls(creature) && creature.Player is { } player)
         {
-            transform = null!;
-            return false;
-        }
-
-        if (!AppliesOwnerTransformParameters(owner))
-        {
-            transform = null!;
-            return false;
-        }
-
-        lock (Sync)
-        {
-            // Only this client's own record is used. Peer-advertised numbers are ignored so a
-            // teammate's screen and mine are fully independent (see OnLocalTransformChanged).
-            if (LocalFallbackTransforms.TryGetValue((owner.NetId, transformKey), out transform!))
+            lock (Sync)
             {
-                return true;
+                return LocalFallbackTransforms.TryGetValue((player.NetId, transformKey), out transform!);
             }
         }
 
@@ -439,29 +456,24 @@ internal static class MultiplayerSkinSync
         return false;
     }
 
-    internal static CharacterCombatTransform SetLocalFallbackTransform(
+    internal static CharacterCombatTransform SetIndividualTransform(
         Creature creature,
         string transformKey,
         CharacterCombatTransform value)
     {
-        var owner = creature.Player ?? creature.PetOwner;
-        if (owner == null || !CanEditTransformForCreature(creature))
-        {
-            return TryGetSyncedTransform(creature, transformKey, out var current)
-                ? current
-                : new CharacterCombatTransform();
-        }
-
-        var service = _netService;
-        if (service == null || !service.Type.IsMultiplayer() || owner.NetId == service.NetId)
-        {
-            return SkinService.NormalizeCharacterCombatTransform(value);
-        }
-
         var normalized = SkinService.NormalizeCharacterCombatTransform(value);
-        lock (Sync)
+        if (CanEditPetIndividually(creature))
         {
-            LocalFallbackTransforms[(owner.NetId, transformKey)] = normalized;
+            // The game keeps the same Creature when replacing its visuals. A second pet,
+            // including another pet of the same owner and species, has a separate record.
+            PetTransforms.AddOrUpdate(creature, normalized);
+        }
+        else if (UsesLocalFallbackControls(creature) && creature.Player is { } player)
+        {
+            lock (Sync)
+            {
+                LocalFallbackTransforms[(player.NetId, transformKey)] = normalized;
+            }
         }
         return normalized;
     }
@@ -526,7 +538,28 @@ internal static class MultiplayerSkinSync
             return null;
         }
 
-        if (!TryGetPlayerSelectionMap(player.NetId, player.Character, out var selections))
+        var hasPlayerScope = TryGetPlayerSelectionMap(player.NetId, player.Character, out var selections);
+        if (PetSkinChoices.TryGetValue(creature, out var choice))
+        {
+            var scoped = new Dictionary<string, string>(
+                hasPlayerScope ? selections : SkinService.Config.Selections, StringComparer.OrdinalIgnoreCase);
+            scoped[choice.GroupId] = OstySkinChoices.IsFollowOwner(choice.OptionId) ||
+                PoroVariantBridge.IsPoroOption(choice.OptionId) ? SkinCatalog.BaseOptionId : choice.OptionId;
+            selections = scoped;
+        }
+        else if (CanEditPetIndividually(creature) && player.NetId != _netService?.NetId &&
+                 creature.Monster is { } pet &&
+                 ContextualSkinControls.FindGroup(pet.Id.Entry, pet.GetType().Name) is { } group)
+        {
+            var scoped = new Dictionary<string, string>(
+                hasPlayerScope ? selections : SkinService.Config.Selections, StringComparer.OrdinalIgnoreCase);
+            if (pet is not Osty)
+                scoped[group.Id] = RemoteFallbackSelections().GetValueOrDefault(group.Id) ?? SkinCatalog.BaseOptionId;
+            else if (!hasPlayerScope || !scoped.ContainsKey(group.Id))
+                scoped[group.Id] = RemoteFallbackOption(EffectiveRemoteMode(), group.Id);
+            selections = scoped;
+        }
+        else if (!hasPlayerScope)
         {
             return null;
         }
@@ -2241,12 +2274,6 @@ internal static class MultiplayerSkinSync
             if (ownerAppearanceLoaded)
             {
                 LocalFallbackSelections.Remove(fallbackKey);
-                foreach (var key in LocalFallbackTransforms.Keys
-                             .Where(key => key.PlayerId == message.PlayerNetId)
-                             .ToArray())
-                {
-                    LocalFallbackTransforms.Remove(key);
-                }
             }
 
             var next = new SessionCharacterSelection(

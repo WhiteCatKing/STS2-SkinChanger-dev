@@ -228,15 +228,15 @@ internal static class OrchisRoomCallbackTests
                 _nativeScaleRequest = null;
                 refresh.Invoke(null, [room]);
 
-                Require(_includedOstyInLayout != _localOsty,
-                    "The generic formation should keep remote pets and exclude local Osty.");
-                Require(Positions[_ostyNode] == (_localOsty ? Positions[owner] + new Vector2(130f, -12f) : Vector2.Zero),
-                    "After the owner moves, local Osty must be placed at the game's summon offset.");
-                var retargetsScale = _localOsty && hasPendingScale;
+                Require(!_includedOstyInLayout,
+                    "The generic formation must exclude Osty for local and remote owners.");
+                Require(Positions[_ostyNode] == Positions[owner] + new Vector2(130f, -12f),
+                    "After either owner moves, Osty must be placed at the game's summon offset.");
+                var retargetsScale = hasPendingScale;
                 (float Health, double Duration)? expectedScale = retargetsScale ? (80f, 0d) : null;
                 Require(_killedScaleTween == retargetsScale &&
                         _nativeScaleRequest == expectedScale,
-                    "Only a pending local health tween should be replaced at the new position.");
+                    "Only a pending health tween should be replaced at the new position.");
             }
         }
         finally

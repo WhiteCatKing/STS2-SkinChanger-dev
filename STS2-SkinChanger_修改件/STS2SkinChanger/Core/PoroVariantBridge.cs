@@ -99,19 +99,21 @@ internal static class PoroVariantBridge
     /// <summary>随从视觉刚创建完：按当前选择覆盖一次。</summary>
     internal static void ApplyOnCreated(Creature creature, Node? visuals)
     {
-        if (visuals == null || !IsCompanion(creature))
+        var individual = MultiplayerSkinSync.GetManualPetSkin(creature);
+        if (visuals == null || (individual == null && !IsCompanion(creature)))
         {
             return;
         }
 
         var discovery = Resolve();
-        var skinId = SkinService.Config.CompanionProviderVariantId;
+        var skinId = individual == null ? SkinService.Config.CompanionProviderVariantId :
+            TryParseOption(individual, out var option) ? option.SkinId : null;
         if (discovery == null || string.IsNullOrEmpty(skinId))
         {
             return;
         }
 
-        if (FindSpine(visuals) is { } spine)
+        if (FindSpine(visuals) is { } spine && !spine.HasMeta(CombatBodyMeta))
         {
             ApplyTo(spine, discovery, skinId);
         }
@@ -311,14 +313,6 @@ internal static class PoroVariantBridge
         name.Contains("poro", StringComparison.OrdinalIgnoreCase) ||
         name.Equals(CompanionGroupId, StringComparison.OrdinalIgnoreCase) ||
         name.Contains(CompanionGroupId, StringComparison.OrdinalIgnoreCase);
-}
-
-/// <summary>随从视觉刚创建时按选择覆盖骨骼；只对随从生效，本体不碰。</summary>
-[HarmonyLib.HarmonyPatch(typeof(Creature), nameof(Creature.CreateVisuals))]
-internal static class PoroVariantVisualsPatch
-{
-    private static void Postfix(Creature __instance, ref NCreatureVisuals __result) =>
-        PoroVariantBridge.ApplyOnCreated(__instance, __result);
 }
 
 [HarmonyPatch(typeof(Osty), nameof(Osty.GenerateAnimator))]

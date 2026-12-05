@@ -21,6 +21,7 @@ internal static class TomJerryOstyCompat
     private static readonly string[] ActorDependencies =
     [
         "Shared/ActorPolishRig.gd", "Shared/VfxPlayer.gd", "Shared/CombatFxLayer.gd",
+        "Shared/ActorPolishRig.gd", "Shared/VfxPlayer.gd", "Shared/CombatFxLayer.gd",
         "FencerJerry/Runtime/Actor.gd", "FencerTom/Runtime/Actor.gd", "Shared/PresentationRunner.gd"
     ];
     private static readonly string[][] RestSnackGroups =
@@ -439,6 +440,48 @@ internal static class TomJerryOstyCompat
     {
         if (_actorScript != null) return _actorScript;
 
+        if (!LoadActorDependencies()) return null;
+        var script = ResourceLoader.Load<GDScript>(ActorScript, "GDScript", ResourceLoader.CacheMode.Replace);
+        return script != null && script.CanInstantiate() ? _actorScript = script : null;
+    }
+
+    internal static void ApplySelectionBackground(string providerId, Control? host)
+    {
+        if (host == null || !host.Visible ||
+            !providerId.Equals(ProviderId, StringComparison.OrdinalIgnoreCase) ||
+            ManagedSkinModLoader.GetActiveProviderAssembly(providerId) is not { } assembly ||
+            assembly.GetType("Hcxmmx.TomAndJerryMod.Scripts.TomJerrySelectBackground") is not { } background)
+            return;
+
+        PrepareSelectionScripts(providerId);
+        if (_selectScripts != null)
+            AccessTools.DeclaredMethod(background, "ApplyToHost", [typeof(Control), typeof(bool)])
+                ?.Invoke(null, [host, false]);
+    }
+
+    internal static void PrepareSelectionScripts(string providerId)
+    {
+        if (!providerId.Equals(ProviderId, StringComparison.OrdinalIgnoreCase) ||
+            !LoadActorDependencies())
+            return;
+
+        // The author runs these scripts for the background and preview in its callbacks.
+        // Prime their canonical script dependencies before either callback can parse them.
+        if (_selectScripts != null) return;
+        var scripts = new List<GDScript>();
+        foreach (var path in new[] { "Shared/ShowcaseActor.gd", "Shared/SelectStage.gd", "Shared/TomJerryWarmup.gd" })
+        {
+            var script = ResourceLoader.Load<GDScript>(PrivateRoot + path, "GDScript");
+            if (script == null || !script.CanInstantiate()) return;
+            scripts.Add(script);
+        }
+        _selectScripts = scripts.ToArray();
+    }
+
+    private static GDScript[]? _selectScripts;
+
+    private static bool LoadActorDependencies()
+    {
         // Load the provider's private preloads as scripts before parsing CombatActor.
         // Keep them alive so Godot can reuse their typed resources during nested preload calls.
         if (_actorDependencies == null)
@@ -447,13 +490,12 @@ internal static class TomJerryOstyCompat
             foreach (var path in ActorDependencies)
             {
                 var dependency = ResourceLoader.Load<GDScript>(PrivateRoot + path, "GDScript");
-                if (dependency == null || !dependency.CanInstantiate()) return null;
+                if (dependency == null || !dependency.CanInstantiate()) return false;
                 dependencies.Add(dependency);
             }
             _actorDependencies = dependencies.ToArray();
         }
-        var script = ResourceLoader.Load<GDScript>(ActorScript, "GDScript", ResourceLoader.CacheMode.Replace);
-        return script != null && script.CanInstantiate() ? _actorScript = script : null;
+        return true;
     }
 
     [HarmonyPatch(typeof(NCreature), nameof(NCreature.SetAnimationTrigger))]

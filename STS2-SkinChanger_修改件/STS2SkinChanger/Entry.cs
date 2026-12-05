@@ -17,7 +17,7 @@ public static class Entry
     // Four-part versions are kept out of the game's manifest version field because older
     // loaders only accept three-part SemanticVersion values. This marker is embedded in the
     // assembly and printed at startup so an internal deployment can be identified unambiguously.
-    public const string InternalTestVersion = "1.0.43.21";
+    public const string InternalTestVersion = "1.0.43.34";
 
     public static bool IsSelfModId(string? modId) =>
         modId != null &&
@@ -79,6 +79,7 @@ public static class Entry
         // name, and one unresolved target makes it unpatch all of itself.
         OstyDefectImpostorCompat.Install(harmony);
         WhaleGirlWuppyCompat.Install(harmony);
+        LjhcxSkinCompat.Install();
         BlackedEventMerchantCompat.Install(harmony);
         Ui.MerchantRoomConcreteReadyPatch.Install(harmony);
         Ui.CharacterSelectModePatches.Install(harmony);
