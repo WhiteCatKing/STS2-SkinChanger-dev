@@ -59,6 +59,13 @@ if (args is ["--test-companion-hit-and-inline-gate"])
     return;
 }
 
+if (args is ["--test-multiplayer-config-migration"])
+{
+    try { MultiplayerConfigMigrationTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
 if (args is ["--test-inspect-signature-switch-click"])
 {
     try { InspectSignatureSwitchClickTests.Run(); }
@@ -1947,6 +1954,7 @@ Gate.Run("InsatiableMonsterDefaultTests", () => InsatiableMonsterDefaultTests.Ru
 Gate.Run("CompatReviewFixesTests", () => CompatReviewFixesTests.Run());
 Gate.Run("ExternalReflectionApiContractTests", () => ExternalReflectionApiContractTests.Run());
 Gate.Run("MultiplayerSharedOstyFollowTests", () => MultiplayerSharedOstyFollowTests.Run());
+Gate.Run("MultiplayerConfigMigrationTests", () => MultiplayerConfigMigrationTests.Run());
 Gate.Run("LjhcxSkinCompatTests", () => LjhcxSkinCompatTests.Run());
 Gate.Run("SingleplayerCompanionPreviewAndRestTests", () => SingleplayerCompanionPreviewAndRestTests.Run());
 Gate.Run("JoanStagePaletteTests", () => JoanStagePaletteTests.RunOffline());

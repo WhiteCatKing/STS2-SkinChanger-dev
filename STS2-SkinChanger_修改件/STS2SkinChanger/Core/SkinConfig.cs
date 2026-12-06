@@ -190,12 +190,6 @@ internal sealed class SkinConfig
     // 不再把它们压回，也不提醒重启；首次自动排序会把本次移动的提供者写入这里作为种子。
     public List<string> RespectedLoadOrderProviders { get; set; } = [];
 
-    public bool MultiplayerSkinSyncEnabled { get; set; } = true;
-
-    // 0=队友只显示原版，1=只显示双方都有的皮肤，2=队友显示我用的皮肤。见 MultiplayerSkinMode。
-    public int MultiplayerSkinMode { get; set; } = -1;
-
-    public bool LoadOtherPlayersCustomSkins { get; set; } = true;
     public EventSkinPrioritySettings AncientSkinPriorities { get; set; } = new();
 
     public bool ShowInRunAppearanceEntry { get; set; } = true;

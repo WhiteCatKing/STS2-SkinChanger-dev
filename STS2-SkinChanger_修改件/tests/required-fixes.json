@@ -995,5 +995,17 @@
     "tests": [
       { "suite": "Runtime", "name": "InspectSignatureSwitchClickTests", "args": "--test-inspect-signature-switch-click" }
     ]
+  },
+  {
+    "id": "legacy-multiplayer-config-migration",
+    "title": "旧联机同步三字段兼容读取并在保存时移除，原有皮肤配置和备份保持一致",
+    "since": "1.0.43.50",
+    "symbols": [
+      "SkinConfig.Load",
+      "SkinConfig.Save"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "MultiplayerConfigMigrationTests", "args": "--test-multiplayer-config-migration" }
+    ]
   }
 ]

@@ -642,53 +642,6 @@ Require(
         firstDuplicateInstanceId + "::variant:painted"),
     "卸载同 ID 差分包后，剩余单包必须能接回之前保存的实例化选择。");
 
-var vanillaModeSync = MultiplayerSkinSyncParticipationPolicy.Resolve(
-    mode: MultiplayerSkinMode.Vanilla,
-    isMultiplayer: true);
-Require(
-    vanillaModeSync.AttachTransport &&
-    vanillaModeSync.SendLocalAppearance &&
-    !vanillaModeSync.ApplyRemoteAppearance,
-    "队友只显示原版时仍要通告自己的外观，但不能套用远端玩家的皮肤。");
-var sharedModeSync = MultiplayerSkinSyncParticipationPolicy.Resolve(
-    mode: MultiplayerSkinMode.Shared,
-    isMultiplayer: true);
-Require(
-    sharedModeSync.AttachTransport &&
-    sharedModeSync.SendLocalAppearance &&
-    sharedModeSync.ApplyRemoteAppearance,
-    "双方都有才显示时必须读写远端外观。");
-var mineModeSync = MultiplayerSkinSyncParticipationPolicy.Resolve(
-    mode: MultiplayerSkinMode.Mine,
-    isMultiplayer: true);
-Require(
-    mineModeSync.AttachTransport &&
-    mineModeSync.SendLocalAppearance &&
-    !mineModeSync.ApplyRemoteAppearance,
-    "队友显示我用的皮肤时不能套用远端皮肤，所有角色都使用本机选择。");
-var singlePlayerSync = MultiplayerSkinSyncParticipationPolicy.Resolve(
-    mode: MultiplayerSkinMode.Shared,
-    isMultiplayer: false);
-Require(
-    !singlePlayerSync.AttachTransport &&
-    !singlePlayerSync.WriteCapabilityTrailer &&
-    !singlePlayerSync.ReadCapabilityTrailer &&
-    !singlePlayerSync.ApplyRemoteAppearance &&
-    !singlePlayerSync.SendLocalAppearance,
-    "单人游戏不能因为联机模式默认开启而启动任何联机皮肤网络路径。");
-Require(
-    MultiplayerSkinModePolicy.FromLegacyToggles(sendChanges: false, receiveChanges: false) ==
-    MultiplayerSkinMode.Vanilla &&
-    MultiplayerSkinModePolicy.FromLegacyToggles(sendChanges: true, receiveChanges: true) ==
-    MultiplayerSkinMode.Mine &&
-    MultiplayerSkinModePolicy.FromLegacyToggles(sendChanges: false, receiveChanges: true) ==
-    MultiplayerSkinMode.Shared,
-    "旧的双开关必须迁移成等价的单选项，不能让玩家升级后失去联机皮肤。");
-Require(
-    MultiplayerSkinModePolicy.Normalize(99) == MultiplayerSkinMode.Mine &&
-    MultiplayerSkinModePolicy.Normalize(-1) == MultiplayerSkinMode.Mine,
-    "缺失或损坏的显示方式必须回退到默认的“队友显示我用的皮肤”。");
-
 var monsterPresetSnapshot = MonsterSkinPresetPolicy.Capture(
     "act:one",
     ["monster:jaw_worm", "monster:louse"],

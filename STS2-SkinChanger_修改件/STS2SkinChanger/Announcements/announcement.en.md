@@ -18,6 +18,7 @@ If you are a mod author: this mod's folder includes the Skin Changer compatibili
 - Added support for the Solovey Ironclad skin across character select, combat, shops, the Fake Merchant, rest sites, and in-shop switching, without overwriting the author's own settings.
 
 #### Changes
+- Upgrading keeps your existing skins, companions, presets, and appearance adjustments. The old multiplayer sync settings are ignored and removed the next time your settings are saved.
 - Skins and companions picked for a teammate in multiplayer are kept after Save & Quit and Continue.
 - Teammate portraits in multiplayer (top-left, vote icons, and outlines) follow the skin you picked for that teammate.
 - Teammates' Osty now stands next to its owner the same way as in vanilla.
@@ -28,6 +29,12 @@ If you are a mod author: this mod's folder includes the Skin Changer compatibili
 - A skin picked for a teammate is no longer drawn on your own character, and shops no longer show two overlapping looks.
 - When Osty has its own look, the owner's skin no longer hides it on revive or hit, so Osty no longer turns invisible after reviving.
 - Fixed Jerry with a separately chosen Poro showing as a bone hand at rest sites, and Red Hood with vanilla Osty turning back into Poro at rest sites.
+- Monster makeover packs keep the author's appearance by default. An explicit choice of vanilla or another skin still takes effect. Skin options for Slimes and other monsters now appear in the correct groups.
+- Typhlos's multiplayer map marker now follows the corresponding player's appearance. Fixed teammate portraits reverting to an outdated image after a mid-run skin change.
+- Fixed Joan of Arc's character-select colors after switching variants and restored phase-two colors and glow in combat and at rest sites after switching to the battle-damage skin.
+- Fixed character-select backgrounds for Regent, Red Hood, and Jerry. Jerry and Osty can now switch skins independently.
+- Fixed Kaiser Crab's body, claw, and rocket positioning in the Bestiary and overlapping Fake Merchant artwork.
+- Defeat screens keep the monster skins used in combat. Under memory pressure, full-art cards missing their background return temporarily to the standard layout while keeping your selection.
 
 ### 1.0.43 (2026-12-02)
 
