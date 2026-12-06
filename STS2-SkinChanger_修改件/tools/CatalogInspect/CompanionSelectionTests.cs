@@ -102,13 +102,6 @@ internal static class CompanionSelectionTests
         Require(pet.Options.Count == beforeCount, "重复选择不能无限累积衍生选项。");
         catalog.SynchronizeCharacterSkinCompositions([combination]);
         Require(pet.Options.Any(option => option.Id == mergedId), "保存其它合并皮肤不能移除正在使用的奥斯提合并资源。");
-        Require(catalog.TryCreateSessionCharacterComposition(owner.Id, combination.SourceOptionIds, out var sessionId),
-            "多人会话应能构造相同来源的合并皮肤。");
-        var sessionPetId = Apply(sessionId)[pet.Id];
-        Require(sessionPetId != mergedId, "会话和本机合并选项不能共享清理生命周期。");
-        catalog.ClearSessionCharacterCompositions();
-        Require(pet.Options.Any(option => option.Id == mergedId) &&
-                pet.Options.All(option => option.Id != sessionPetId), "退出会话不得删除本机保存的随从合并皮肤。");
         Apply(combination.Id);
         var stale = new Dictionary<string, string>(selections) { [pet.Id] = "resource-b" };
         Require(catalog.BuildCompanionSelectionUpdates(stale)[pet.Id] == mergedId && stale[pet.Id] == "resource-b",

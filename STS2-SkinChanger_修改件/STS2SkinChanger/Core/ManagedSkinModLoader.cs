@@ -4,16 +4,21 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Debug;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Audio;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
+using MegaCrit.Sts2.Core.Runs;
 using STS2SkinChanger.Catalog;
 using STS2SkinChanger.Pck;
 using System.Collections.Concurrent;
@@ -117,6 +122,16 @@ internal static class ManagedSkinModLoader
         new($"{Entry.ModId}.run-environment-callbacks");
     private static readonly Harmony DirectCharacterSkinPathHarmony =
         new($"{Entry.ModId}.direct-character-runtime");
+    private static readonly Harmony CombatVisualOwnershipHarmony =
+        new($"{Entry.ModId}.combat-visual-ownership");
+    private static readonly ConcurrentDictionary<MethodBase, Assembly> CombatVisualOwnershipGateOwners = new();
+    [ThreadStatic]
+    private static MethodBase? _replayingCompanionRevealCallback;
+    private static readonly Harmony MerchantRoomOwnershipHarmony =
+        new($"{Entry.ModId}.merchant-room-ownership");
+    private static readonly ConcurrentDictionary<MethodBase, Assembly> MerchantRoomOwnershipGateOwners = new();
+    private static readonly FieldInfo? MerchantRoomPlayersField =
+        AccessTools.Field(typeof(NMerchantRoom), "_players");
     // ModInitializer methods are commonly used to subscribe to SceneTree signals.  Harmony can
     // remove the provider's patches when it is deselected, but it cannot undo a direct C# event
     // subscription. Remember successful initializers so a hot re-selection does not register the
@@ -1771,6 +1786,11 @@ internal static class ManagedSkinModLoader
             var nodeReadyPresentationPatches = installedPatches
                 .Where(patch => IsNodeReadyPresentationTarget(patch.Target))
                 .ToArray();
+            var creatureVisualFactoryPatches = installedPatches
+                .Where(IsManagedCreatureVisualFactoryPrefix)
+                .OrderByDescending(patch => patch.Priority)
+                .ThenBy(patch => patch.Callback.MetadataToken)
+                .ToArray();
             var providerOwnsOstyPet = ProviderOwnsOstyPet(providerId);
             var providerIsMerchantOnly = IsMerchantOnlyProvider(providerId);
             var providerProbe = ProvidersByIdentity.Values.FirstOrDefault(probe =>
@@ -1876,15 +1896,23 @@ internal static class ManagedSkinModLoader
                 ProviderRuntimeBlueprints[providerId] = new ProviderRuntimeBlueprint(
                     behaviorPatches,
                     presentationPatches,
-                    nodeReadyPresentationPatches);
+                    nodeReadyPresentationPatches,
+                    creatureVisualFactoryPatches);
             }
             else if (skippedInitializer &&
                      ProviderRuntimeBlueprints.TryGetValue(providerId, out var restoredBlueprint))
             {
-                // Managed presentation callbacks remain intentionally unpatched and are replayed
-                // by Skin Changer against the selected scene when needed.
+                // Managed presentation and creature-factory callbacks remain intentionally unpatched
+                // and are replayed by Skin Changer strictly for the owning player/creature target.
                 presentationPatches = restoredBlueprint.CharacterPresentationPatches.ToArray();
                 nodeReadyPresentationPatches = restoredBlueprint.NodeReadyPresentationPatches.ToArray();
+                creatureVisualFactoryPatches = (restoredBlueprint.CreatureVisualFactoryPatches ?? []).ToArray();
+            }
+
+            if (!isRunWideMonsterProvider)
+            {
+                EnsureCombatVisualOwnershipGates(assembly, behaviorPatches);
+                EnsureMerchantRoomLocalSlotOwnershipGates(assembly, behaviorPatches);
             }
 
             // Record every observed target for this assembly (behavior + managed + presentation +
@@ -1894,6 +1922,7 @@ internal static class ManagedSkinModLoader
                 .Concat(behaviorPatches)
                 .Concat(presentationPatches)
                 .Concat(nodeReadyPresentationPatches)
+                .Concat(creatureVisualFactoryPatches)
                 .Select(patch => patch.Target);
             ProviderPatchIndex.RecordBlueprintTargets(
                 assembly,
@@ -1907,7 +1936,8 @@ internal static class ManagedSkinModLoader
                 nodeReadyPresentationPatches,
                 runEnvironmentPatches,
                 runEnvironmentControllers,
-                runEnvironmentEnabled);
+                runEnvironmentEnabled,
+                creatureVisualFactoryPatches);
             ProviderSceneTreeSignals.Resume(assembly);
             // Red Hood's initializer reads its own saved palette. Apply the local dropdown
             // choice before the first combat actor is attached (godot.log Loaded: skin=maid).
@@ -2221,16 +2251,24 @@ internal static class ManagedSkinModLoader
             return false;
         }
 
-        // Creature-level finishing can remove native attachments as well as replace a skin.
-        // Replay supported postfixes once on the final selected result, not globally before
-        // our isolated factory replaces it. Keep unsupported prefix/transpiler behavior intact.
+        // Creature-level finishing can remove native attachments as well as replace a skin,
+        // and short-circuit factory prefixes (bool Prefix(Creature, ref NCreatureVisuals)) build
+        // a whole custom visual tree. Strip both supported shapes from the global Harmony chain so
+        // Skin Changer invokes them strictly for the concrete creature whose owner selected this
+        // provider; keep unsupported prefix/transpiler shapes on the chain behind the outer gate.
         if (declaringType == typeof(Creature) &&
             patch.Target.Name == nameof(Creature.CreateVisuals))
         {
-            return patch.Kind == ProviderPatchKind.Postfix &&
-                   patch.Callback.DeclaringType is { } patchType &&
-                   GetVisualPatchTarget(patchType) == typeof(Creature) &&
-                   CanReplayVisualPostfix(patch.Callback, typeof(Creature));
+            if (patch.Kind == ProviderPatchKind.Postfix &&
+                patch.Callback.DeclaringType is { } patchType &&
+                GetVisualPatchTarget(patchType) == typeof(Creature) &&
+                CanReplayVisualPostfix(patch.Callback, typeof(Creature)))
+            {
+                return true;
+            }
+
+            return patch.Kind == ProviderPatchKind.Prefix &&
+                   CanReplayVisualFactoryPrefix(patch.Callback, typeof(Creature));
         }
 
         // A cosmetic provider may patch a rendered relic node before the game has assigned its
@@ -3045,6 +3083,8 @@ internal static class ManagedSkinModLoader
         {
             if (!TryBuildCreatureInitializationArguments(patch.Callback, patch.Target, creature,
                     NCombatRoom.Instance, out var arguments)) continue;
+            var previousReplayCallback = _replayingCompanionRevealCallback;
+            _replayingCompanionRevealCallback = patch.Callback;
             try
             {
                 // Some skins hide a newly initialized pet until their summon/revive presentation
@@ -3057,6 +3097,10 @@ internal static class ManagedSkinModLoader
             catch (Exception exception)
             {
                 ModLog.Warn($"重放 {providerId} 的随从显示初始化失败：{exception.GetBaseException().Message}");
+            }
+            finally
+            {
+                _replayingCompanionRevealCallback = previousReplayCallback;
             }
         }
     }
@@ -3171,6 +3215,117 @@ internal static class ManagedSkinModLoader
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Replays room-level <c>_Ready</c> visual postfixes for one explicitly selected full runtime
+    /// provider, scoping mutation tracking and sibling added-root capture to
+    /// <paramref name="targetVisual"/> rather than the entire room. A null or blank
+    /// <paramref name="providerId"/> is always a no-op (never replayed as a wildcard).
+    /// </summary>
+    public static IReadOnlyList<(string ProviderId, IReadOnlyList<Node> AddedRoots)>
+        ReplaySelectedRoomReadyBehaviorForTarget(
+            Node room,
+            Node targetVisual,
+            string? providerId)
+    {
+        if (string.IsNullOrWhiteSpace(providerId) ||
+            !GodotObject.IsInstanceValid(room) ||
+            !GodotObject.IsInstanceValid(targetVisual))
+        {
+            return [];
+        }
+
+        var behaviorId = ResolveBehaviorProviderId(providerId);
+        if (!ActiveProviderRuntimes.TryGetValue(behaviorId, out var runtime) ||
+            !runtime.NodeReadyPresentationPatches.Any(patch =>
+                patch.Target.DeclaringType?.IsInstanceOfType(room) == true))
+        {
+            return [];
+        }
+
+        Node? parent = null;
+        HashSet<ulong>? existingParentChildren = null;
+        try
+        {
+            parent = targetVisual.GetParent();
+            if (parent != null && GodotObject.IsInstanceValid(parent))
+            {
+                existingParentChildren = [];
+                foreach (var child in parent.GetChildren())
+                {
+                    if (child != null && GodotObject.IsInstanceValid(child))
+                    {
+                        existingParentChildren.Add(child.GetInstanceId());
+                    }
+                }
+            }
+        }
+        catch
+        {
+            parent = null;
+            existingParentChildren = null;
+        }
+
+        BeginSelectedNodeReadyTracking(behaviorId, targetVisual);
+        var replayed = 0;
+        try
+        {
+            replayed = InvokeSelectedNodeReadyCallbacks(
+                behaviorId,
+                runtime,
+                room,
+                includePrefixes: false,
+                includePostfixes: true);
+        }
+        finally
+        {
+            EndSelectedNodeReadyTracking(behaviorId, targetVisual);
+        }
+
+        var addedRoots = new List<Node>(GetTrackedNodeReadyAdditions(runtime, targetVisual));
+        var addedIds = addedRoots.Select(node => node.GetInstanceId()).ToHashSet();
+        var siblingAdditions = new List<WeakReference<Node>>();
+        if (parent != null && existingParentChildren != null && GodotObject.IsInstanceValid(parent))
+        {
+            try
+            {
+                foreach (var child in parent.GetChildren())
+                {
+                    if (child == null || !GodotObject.IsInstanceValid(child) || ReferenceEquals(child, targetVisual))
+                    {
+                        continue;
+                    }
+
+                    var childId = child.GetInstanceId();
+                    if (!existingParentChildren.Contains(childId) && addedIds.Add(childId))
+                    {
+                        addedRoots.Add(child);
+                        siblingAdditions.Add(new WeakReference<Node>(child));
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort sibling discovery.
+            }
+        }
+
+        if (siblingAdditions.Count > 0)
+        {
+            var targetId = targetVisual.GetInstanceId();
+            var siblingMutation = new NodeReadyMutation(siblingAdditions.ToArray(), []);
+            runtime.NodeReadyMutations[targetId] = runtime.NodeReadyMutations.TryGetValue(targetId, out var existing)
+                ? MergeNodeReadyMutations(existing, siblingMutation)
+                : siblingMutation;
+        }
+
+        if (replayed > 0)
+        {
+            ModLog.Info($"已为目标节点重放 {behaviorId} 的 {replayed} 个房间外观初始化步骤。");
+        }
+
+        return [(behaviorId, addedRoots)];
     }
 
     /// <summary>
@@ -5311,6 +5466,651 @@ internal static class ManagedSkinModLoader
         return targetType;
     }
 
+    private static bool IsManagedCreatureVisualFactoryPrefix(ProviderPatch patch) =>
+        patch.Kind == ProviderPatchKind.Prefix &&
+        patch.Target.DeclaringType == typeof(Creature) &&
+        patch.Target.Name == nameof(Creature.CreateVisuals) &&
+        !ProviderOwnsMonsterPresentation(patch) &&
+        CanReplayVisualFactoryPrefix(patch.Callback, typeof(Creature));
+
+    internal static bool CanReplayVisualFactoryPrefix(MethodInfo method, Type targetType)
+    {
+        if (!method.IsStatic || method.ReturnType != typeof(bool))
+        {
+            return false;
+        }
+
+        var hasByRefResult = false;
+        foreach (var parameter in method.GetParameters())
+        {
+            var type = parameter.ParameterType.IsByRef
+                ? parameter.ParameterType.GetElementType()!
+                : parameter.ParameterType;
+            switch (parameter.Name)
+            {
+                case "__instance" when !parameter.ParameterType.IsByRef && type.IsAssignableFrom(targetType):
+                    break;
+                case "__result" when parameter.ParameterType.IsByRef &&
+                                     (type.IsAssignableFrom(typeof(NCreatureVisuals)) ||
+                                      typeof(NCreatureVisuals).IsAssignableFrom(type)):
+                    hasByRefResult = true;
+                    break;
+                case "__originalMethod" when !parameter.ParameterType.IsByRef && type == typeof(MethodBase):
+                    break;
+                default:
+                    if (!parameter.HasDefaultValue)
+                    {
+                        return false;
+                    }
+                    break;
+            }
+        }
+
+        return hasByRefResult;
+    }
+
+    /// <summary>
+    /// Invokes isolated <c>Creature.CreateVisuals</c> short-circuit factory prefixes belonging
+    /// strictly to <paramref name="providerId"/> (preserving original Harmony priority order).
+    /// Returns true with <paramref name="shortCircuited"/> = true only when a factory short-
+    /// circuited and produced a non-null <see cref="NCreatureVisuals"/>. On failure or null
+    /// output, any partial node is discarded and the caller falls through to the safe scene path.
+    /// </summary>
+    internal static bool TryInvokeSelectedCreatureVisualFactoryPrefixes(
+        string? providerId,
+        Creature creature,
+        ref NCreatureVisuals? result,
+        out bool shortCircuited)
+    {
+        shortCircuited = false;
+        if (string.IsNullOrWhiteSpace(providerId))
+        {
+            return false;
+        }
+
+        var behaviorId = ResolveBehaviorProviderId(providerId);
+        if (!ActiveProviderRuntimes.TryGetValue(behaviorId, out var runtime) ||
+            runtime.CreatureVisualFactoryPatches is not { Count: > 0 } factories)
+        {
+            return false;
+        }
+
+        var createVisualsMethod = AccessTools.Method(typeof(Creature), nameof(Creature.CreateVisuals));
+        foreach (var factory in factories)
+        {
+            var parameters = factory.Callback.GetParameters();
+            var arguments = new object?[parameters.Length];
+            var resultIndex = -1;
+            var compatible = true;
+            for (var index = 0; index < parameters.Length; index++)
+            {
+                var parameter = parameters[index];
+                var parameterType = parameter.ParameterType.IsByRef
+                    ? parameter.ParameterType.GetElementType()!
+                    : parameter.ParameterType;
+                switch (parameter.Name)
+                {
+                    case "__instance" when parameterType.IsInstanceOfType(creature):
+                        arguments[index] = creature;
+                        break;
+                    case "__result":
+                        arguments[index] = result;
+                        resultIndex = index;
+                        break;
+                    case "__originalMethod":
+                        arguments[index] = createVisualsMethod;
+                        break;
+                    default:
+                        if (parameter.HasDefaultValue)
+                        {
+                            arguments[index] = parameter.DefaultValue;
+                        }
+                        else
+                        {
+                            compatible = false;
+                        }
+                        break;
+                }
+
+                if (!compatible)
+                {
+                    break;
+                }
+            }
+
+            if (!compatible || resultIndex < 0)
+            {
+                continue;
+            }
+
+            var priorResult = result;
+            try
+            {
+                var keepOriginal = factory.Callback.Invoke(null, arguments) is not false;
+                var produced = arguments[resultIndex] as NCreatureVisuals;
+                if (!keepOriginal)
+                {
+                    if (produced != null)
+                    {
+                        result = produced;
+                        shortCircuited = true;
+                        return true;
+                    }
+
+                    ModLog.Warn(
+                        $"提供者 {behaviorId} 的战斗视觉工厂 {factory.Callback.DeclaringType?.FullName}.{factory.Callback.Name} " +
+                        "短路但返回空视觉，已回退至安全场景路径。");
+                    return false;
+                }
+
+                if (produced != null && !ReferenceEquals(produced, priorResult))
+                {
+                    result = produced;
+                }
+            }
+            catch (Exception exception)
+            {
+                if (arguments[resultIndex] is NCreatureVisuals partial && !ReferenceEquals(partial, priorResult))
+                {
+                    CombatAppearanceBoundary.ReleaseNode(partial);
+                }
+
+                ModLog.Warn(
+                    $"调用 {behaviorId} 的战斗视觉工厂 {factory.Callback.DeclaringType?.FullName}.{factory.Callback.Name} 失败，" +
+                    "已回退至安全场景路径：" + exception.GetBaseException().Message);
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Installs a lightweight outer ownership gate on any remaining unstripped combat visual
+    /// callbacks (e.g. non-replayable Creature.CreateVisuals / NCreature._Ready /
+    /// NCreature.StartReviveAnim / NCreature.AnimShake / NCreature.SetAnimationTrigger /
+    /// NCreature.GetOstyOffsetFromPlayer patches) so they only execute when the concrete target
+    /// Creature belongs to this provider. Denied bool prefixes set <c>__result = true</c> to keep
+    /// the original game method running. After gating any callback, affected Harmony target
+    /// wrappers are rebuilt so .NET Release JIT cannot keep running an inline copy of the
+    /// ungated callback body.
+    /// </summary>
+    private static int EnsureCombatVisualOwnershipGates(
+        Assembly assembly,
+        IReadOnlyList<ProviderPatch> behaviorPatches)
+    {
+        var installed = 0;
+        HashSet<MethodBase>? targetsToRebuild = null;
+        foreach (var patch in behaviorPatches)
+        {
+            var declaring = patch.Target.DeclaringType;
+            if (declaring == null)
+            {
+                continue;
+            }
+
+            var isCombatVisualTarget =
+                (declaring == typeof(Creature) && patch.Target.Name == nameof(Creature.CreateVisuals)) ||
+                (typeof(NCreature).IsAssignableFrom(declaring) &&
+                 (patch.Target.Name == "_Ready" ||
+                  patch.Target.Name == nameof(NCreature.StartReviveAnim) ||
+                  patch.Target.Name == nameof(NCreature.AnimShake) ||
+                  patch.Target.Name == nameof(NCreature.SetAnimationTrigger) ||
+                  patch.Target.Name == nameof(NCreature.GetOstyOffsetFromPlayer)));
+            if (!isCombatVisualTarget)
+            {
+                continue;
+            }
+
+            var callback = patch.Callback;
+            if (!callback.IsStatic ||
+                (callback.ReturnType != typeof(bool) && callback.ReturnType != typeof(void)))
+            {
+                continue;
+            }
+
+            if (!CombatVisualOwnershipGateOwners.TryAdd(callback, assembly))
+            {
+                if (CombatVisualOwnershipGateOwners.ContainsKey(callback) &&
+                    IsCallbackInstalledOnTarget(patch.Target, callback))
+                {
+                    targetsToRebuild ??= new HashSet<MethodBase>();
+                    targetsToRebuild.Add(patch.Target);
+                }
+
+                continue;
+            }
+
+            try
+            {
+                var gateName = callback.ReturnType == typeof(bool)
+                    ? nameof(CombatVisualBoolPrefixGate)
+                    : nameof(CombatVisualVoidCallbackGate);
+                CombatVisualOwnershipHarmony.Patch(
+                    callback,
+                    prefix: new HarmonyMethod(typeof(ManagedSkinModLoader), gateName)
+                    {
+                        priority = Priority.First
+                    });
+                if (IsCallbackInstalledOnTarget(patch.Target, callback))
+                {
+                    targetsToRebuild ??= new HashSet<MethodBase>();
+                    targetsToRebuild.Add(patch.Target);
+                }
+
+                installed++;
+            }
+            catch (Exception exception)
+            {
+                CombatVisualOwnershipGateOwners.TryRemove(callback, out _);
+                ModLog.Warn(
+                    $"为 {assembly.GetName().Name} 的战斗视觉回调 {callback.DeclaringType?.Name}.{callback.Name} " +
+                    "安装归属门控失败：" + exception.GetBaseException().Message);
+            }
+        }
+
+        RebuildPatchedTargetWrappers(CombatVisualOwnershipHarmony, targetsToRebuild, "战斗视觉");
+        return installed;
+    }
+
+    private static bool CombatVisualBoolPrefixGate(
+        MethodBase __originalMethod,
+        object?[] __args,
+        ref bool __result)
+    {
+        if (!ShouldBlockUnownedCombatVisualCallback(__originalMethod, __args))
+        {
+            return true;
+        }
+
+        // Preserve original game CreateVisuals / _Ready / StartReviveAnim / AnimShake execution when skipping an unowned prefix.
+        __result = true;
+        return false;
+    }
+
+    private static bool CombatVisualVoidCallbackGate(
+        MethodBase __originalMethod,
+        object?[] __args) =>
+        !ShouldBlockUnownedCombatVisualCallback(__originalMethod, __args);
+
+    private static bool ShouldBlockUnownedCombatVisualCallback(
+        MethodBase originalMethod,
+        object?[] args)
+    {
+        if (ReferenceEquals(originalMethod, _replayingCompanionRevealCallback) ||
+            !CombatVisualOwnershipGateOwners.TryGetValue(originalMethod, out var ownerAssembly))
+        {
+            return false;
+        }
+
+        Creature? creature = null;
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] is Creature directCreature)
+            {
+                creature = directCreature;
+                break;
+            }
+
+            if (args[i] is NCreature nodeCreature && nodeCreature.Entity != null)
+            {
+                creature = nodeCreature.Entity;
+                break;
+            }
+        }
+
+        if (creature == null || (creature.Player == null && creature.PetOwner == null))
+        {
+            return false;
+        }
+
+        if (!MultiplayerSkinSync.IsMultiplayerSession)
+        {
+            // Single-player player bodies and follow-owner companions keep the original callback path
+            // (zero impact). Only explicitly decoupled/independent companions (e.g. body = Witch,
+            // Osty = independent Orchis / base / impostor) are gated so the owner's pack cannot hide
+            // the independent companion on _Ready / StartReviveAnim.
+            if (creature.PetOwner == null ||
+                !MultiplayerSkinSync.ResolveCreatureVisualOwnership(creature).IsIndependentCompanion)
+            {
+                return false;
+            }
+        }
+
+        return !MultiplayerSkinSync.DoesProviderAssemblyOwnCreatureVisual(ownerAssembly, creature);
+    }
+
+    internal static void ClearCombatVisualOwnershipGateForTests(MethodBase callback)
+    {
+        CombatVisualOwnershipGateOwners.TryRemove(callback, out _);
+        CombatVisualOwnershipHarmony.Unpatch(callback, HarmonyPatchType.Prefix, CombatVisualOwnershipHarmony.Id);
+    }
+
+    private static bool IsCallbackInstalledOnTarget(MethodBase target, MethodBase callback)
+    {
+        var info = Harmony.GetPatchInfo(target);
+        if (info == null)
+        {
+            return false;
+        }
+
+        return ContainsPatchMethod(info.Prefixes, callback) ||
+               ContainsPatchMethod(info.Postfixes, callback) ||
+               ContainsPatchMethod(info.Transpilers, callback) ||
+               ContainsPatchMethod(info.Finalizers, callback);
+
+        static bool ContainsPatchMethod(IReadOnlyCollection<Patch>? patches, MethodBase expected)
+        {
+            if (patches == null)
+            {
+                return false;
+            }
+
+            foreach (var patch in patches)
+            {
+                if (ReferenceEquals(patch.PatchMethod, expected))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    private static void RebuildPatchedTargetWrappers(
+        Harmony harmony,
+        IReadOnlyCollection<MethodBase>? targets,
+        string scopeLabel)
+    {
+        if (targets == null || targets.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var target in targets)
+        {
+            try
+            {
+                harmony.Patch(target);
+            }
+            catch (Exception exception)
+            {
+                ModLog.Warn(
+                    $"重建{scopeLabel}目标 {target.DeclaringType?.Name}.{target.Name} 的 Harmony 包装失败：" +
+                    exception.GetBaseException().Message);
+            }
+        }
+    }
+
+    private static int EnsureMerchantRoomLocalSlotOwnershipGates(
+        Assembly assembly,
+        IReadOnlyList<ProviderPatch> behaviorPatches)
+    {
+        var installed = 0;
+        HashSet<MethodBase>? targetsToRebuild = null;
+        foreach (var patch in behaviorPatches)
+        {
+            if (patch.Kind != ProviderPatchKind.Postfix ||
+                patch.Target.DeclaringType != typeof(NRun) ||
+                patch.Target.Name != nameof(NRun.SetCurrentRoom))
+            {
+                continue;
+            }
+
+            var callback = patch.Callback;
+            if (!callback.IsStatic ||
+                callback.ReturnType != typeof(void) ||
+                !TargetsLocalMerchantPlayerVisualOnly(callback))
+            {
+                continue;
+            }
+
+            if (!MerchantRoomOwnershipGateOwners.TryAdd(callback, assembly))
+            {
+                if (MerchantRoomOwnershipGateOwners.ContainsKey(callback) &&
+                    IsCallbackInstalledOnTarget(patch.Target, callback))
+                {
+                    targetsToRebuild ??= new HashSet<MethodBase>();
+                    targetsToRebuild.Add(patch.Target);
+                }
+
+                continue;
+            }
+
+            try
+            {
+                MerchantRoomOwnershipHarmony.Patch(
+                    callback,
+                    prefix: new HarmonyMethod(typeof(ManagedSkinModLoader), nameof(MerchantRoomLocalSlotVoidCallbackGate))
+                    {
+                        priority = Priority.First
+                    });
+                if (IsCallbackInstalledOnTarget(patch.Target, callback))
+                {
+                    targetsToRebuild ??= new HashSet<MethodBase>();
+                    targetsToRebuild.Add(patch.Target);
+                }
+
+                installed++;
+            }
+            catch (Exception exception)
+            {
+                MerchantRoomOwnershipGateOwners.TryRemove(callback, out _);
+                ModLog.Warn(
+                    $"为 {assembly.GetName().Name} 的商店房间表现回调 {callback.DeclaringType?.Name}.{callback.Name} " +
+                    "安装归属门控失败：" + exception.GetBaseException().Message);
+            }
+        }
+
+        RebuildPatchedTargetWrappers(MerchantRoomOwnershipHarmony, targetsToRebuild, "商店房间");
+        return installed;
+    }
+
+    internal static bool TargetsLocalMerchantPlayerVisualOnly(MethodBase callback)
+    {
+        try
+        {
+            var providerAssembly = callback.DeclaringType?.Assembly;
+            if (providerAssembly == null)
+            {
+                return false;
+            }
+
+            var queue = new Queue<(MethodBase Method, int Depth)>();
+            var visited = new HashSet<MethodBase>();
+            queue.Enqueue((callback, 0));
+            visited.Add(callback);
+
+            var checksLocalPlayer = false;
+            var readsLocalMerchantFirstVisual = false;
+            var mutatesGodotRoomVisuals = false;
+
+            while (queue.Count > 0 && visited.Count <= 24)
+            {
+                var (method, depth) = queue.Dequeue();
+                IList<CodeInstruction> instructions;
+                try
+                {
+                    instructions = PatchProcessor.GetOriginalInstructions(method);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                var methodReadsPlayerVisualsFirst = false;
+                var methodEnumeratesPlayerVisualsOrReadsPlayers = false;
+
+                for (var i = 0; i < instructions.Count; i++)
+                {
+                    var instr = instructions[i];
+                    if (instr.operand is FieldInfo field &&
+                        field.DeclaringType == typeof(NMerchantRoom) &&
+                        field.Name == "_players")
+                    {
+                        methodEnumeratesPlayerVisualsOrReadsPlayers = true;
+                    }
+
+                    if (instr.operand is not MethodBase callee)
+                    {
+                        continue;
+                    }
+
+                    if (callee.DeclaringType == typeof(LocalContext) &&
+                        callee.Name == nameof(LocalContext.GetMe))
+                    {
+                        checksLocalPlayer = true;
+                    }
+
+                    if (callee.DeclaringType == typeof(NMerchantRoom) &&
+                        callee.Name == "get_PlayerVisuals")
+                    {
+                        var limit = Math.Min(instructions.Count, i + 7);
+                        for (var j = i + 1; j < limit; j++)
+                        {
+                            var next = instructions[j];
+                            if (next.operand is MethodBase nextMethod)
+                            {
+                                if (nextMethod.Name == "GetEnumerator" &&
+                                    nextMethod.DeclaringType?.FullName?.Contains("NMerchantCharacter", StringComparison.Ordinal) == true)
+                                {
+                                    methodEnumeratesPlayerVisualsOrReadsPlayers = true;
+                                }
+                                else if (nextMethod.Name is "FirstOrDefault" or "First")
+                                {
+                                    methodReadsPlayerVisualsFirst = true;
+                                }
+                                else if (nextMethod.Name == "get_Item" &&
+                                         j >= 2 &&
+                                         instructions[j - 1].opcode == System.Reflection.Emit.OpCodes.Ldc_I4_0)
+                                {
+                                    methodReadsPlayerVisualsFirst = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if ((callee.DeclaringType == typeof(Node) && callee.Name == nameof(Node.AddChild)) ||
+                        (callee.DeclaringType == typeof(CanvasItem) &&
+                         callee.Name is nameof(CanvasItem.Hide) or "set_Visible") ||
+                        (callee.DeclaringType?.Name == nameof(GodotTreeExtensions) &&
+                         callee.Name == nameof(GodotTreeExtensions.AddChildSafely)))
+                    {
+                        mutatesGodotRoomVisuals = true;
+                    }
+
+                    if (depth < 3 &&
+                        callee is MethodInfo calleeMethod &&
+                        calleeMethod.DeclaringType?.Assembly == providerAssembly &&
+                        visited.Add(calleeMethod) &&
+                        visited.Count <= 24)
+                    {
+                        queue.Enqueue((calleeMethod, depth + 1));
+                    }
+                }
+
+                if (methodReadsPlayerVisualsFirst && !methodEnumeratesPlayerVisualsOrReadsPlayers)
+                {
+                    readsLocalMerchantFirstVisual = true;
+                }
+            }
+
+            return checksLocalPlayer && readsLocalMerchantFirstVisual && mutatesGodotRoomVisuals;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool MerchantRoomLocalSlotVoidCallbackGate(
+        MethodBase __originalMethod,
+        object?[] __args) =>
+        !ShouldBlockUnownedMerchantRoomLocalSlotCallback(__originalMethod, __args);
+
+    internal static bool ShouldBlockUnownedMerchantRoomLocalSlotCallback(
+        MethodBase originalMethod,
+        object?[] args)
+    {
+        if (!MerchantRoomOwnershipGateOwners.TryGetValue(originalMethod, out var ownerAssembly))
+        {
+            return false;
+        }
+
+        if (!MultiplayerSkinSync.IsMultiplayerSession)
+        {
+            return false;
+        }
+
+        var merchantRoom = args.OfType<NMerchantRoom>().FirstOrDefault();
+        if (merchantRoom == null || MerchantRuntimeAppearance.IsMerchantPreviewRoot(merchantRoom))
+        {
+            return false;
+        }
+
+        var visuals = merchantRoom.PlayerVisuals;
+        var targetVisual = visuals?.FirstOrDefault();
+        if (targetVisual == null)
+        {
+            return false;
+        }
+
+        Player? targetOwner = null;
+        if (MerchantRoomPlayersField?.GetValue(merchantRoom) is IReadOnlyList<Player> players &&
+            players.Count > 0 &&
+            visuals != null)
+        {
+            var slotIndex = -1;
+            var idx = 0;
+            foreach (var candidate in visuals)
+            {
+                if (ReferenceEquals(candidate, targetVisual))
+                {
+                    slotIndex = idx;
+                    break;
+                }
+
+                idx++;
+            }
+
+            if (slotIndex >= 0 && slotIndex < players.Count)
+            {
+                targetOwner = players[slotIndex];
+            }
+        }
+
+        if (targetOwner == null &&
+            args.OfType<IRunState>().FirstOrDefault() is { } runState)
+        {
+            targetOwner = LocalContext.GetMe(runState);
+        }
+
+        if (targetOwner?.Character == null)
+        {
+            return false;
+        }
+
+        if (MultiplayerSkinSync.DoesProviderAssemblyOwnPlayerCharacterAppearance(
+                ownerAssembly,
+                targetOwner,
+                out var effectiveSelection))
+        {
+            return false;
+        }
+
+        ModLog.Info(
+            $"已拦截联机商店非归属本机槽位回调：{ownerAssembly.GetName().Name}.{originalMethod.DeclaringType?.Name}.{originalMethod.Name}" +
+            $"（目标槽位玩家={targetOwner.NetId}，生效外观={effectiveSelection}）。");
+        return true;
+    }
+
+    internal static void ClearMerchantRoomOwnershipGateForTests(MethodBase callback)
+    {
+        MerchantRoomOwnershipGateOwners.TryRemove(callback, out _);
+        MerchantRoomOwnershipHarmony.Unpatch(callback, HarmonyPatchType.Prefix, MerchantRoomOwnershipHarmony.Id);
+    }
+
     private static bool CanReplayVisualPostfix(MethodInfo method, Type targetType) =>
         method.IsStatic && method.GetParameters().All(parameter =>
         {
@@ -6024,7 +6824,8 @@ internal static class ManagedSkinModLoader
         IReadOnlyList<ProviderPatch> NodeReadyPresentationPatches,
         IReadOnlyList<ProviderPatch> RunEnvironmentPatches,
         IReadOnlyList<object> RunEnvironmentControllers,
-        bool InitialRunEnvironmentEnabled)
+        bool InitialRunEnvironmentEnabled,
+        IReadOnlyList<ProviderPatch>? CreatureVisualFactoryPatches = null)
     {
         public bool RunEnvironmentEnabled { get; set; } = InitialRunEnvironmentEnabled;
         public Dictionary<ulong, CharacterPresentationMutation> CharacterPresentationMutations { get; } = [];
@@ -6035,7 +6836,8 @@ internal static class ManagedSkinModLoader
     private sealed record ProviderRuntimeBlueprint(
         IReadOnlyList<ProviderPatch> BehaviorPatches,
         IReadOnlyList<ProviderPatch> CharacterPresentationPatches,
-        IReadOnlyList<ProviderPatch> NodeReadyPresentationPatches);
+        IReadOnlyList<ProviderPatch> NodeReadyPresentationPatches,
+        IReadOnlyList<ProviderPatch>? CreatureVisualFactoryPatches = null);
 
     private sealed record ProviderNodeProcessState(
         WeakReference<Node> Node,

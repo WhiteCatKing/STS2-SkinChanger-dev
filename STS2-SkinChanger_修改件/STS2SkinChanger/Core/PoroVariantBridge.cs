@@ -34,9 +34,7 @@ internal static class PoroVariantBridge
     private const string CompanionGroupId = "osty";
     private const string FactoryRelativePath = "scripts/spine_factory.gd";
     private const string SpineFolder = "spine42";
-    private const string RestAuthorPoroSavedVisible = "sts2sc_rest_author_poro_saved_visible";
     private const string RestSkinMeta = "sts2sc_rest_poro_skin";
-    private const string AuthorRestPoroNode = "PoroRestSkin";
 
     internal readonly record struct PoroOption(string OptionId, string SkinId, string Name);
     internal readonly record struct RestSitePoroLayout(Vector2 Position, Vector2 Scale);
@@ -105,19 +103,25 @@ internal static class PoroVariantBridge
     internal static bool AvailableFor(string companionGroupId) =>
         companionGroupId.Equals(CompanionGroupId, StringComparison.OrdinalIgnoreCase) && Available;
 
-    /// <summary>随从视觉刚创建完：按当前选择覆盖一次。</summary>
+    /// <summary>随从视觉刚创建完：消费按主人解析的统一随从结果（队友不再读本机随从开关）。</summary>
     internal static void ApplyOnCreated(Creature creature, Node? visuals)
     {
-        var individual = MultiplayerSkinSync.GetManualPetSkin(creature);
-        if (visuals == null || (individual == null && !IsCompanion(creature)))
+        if (visuals == null || !IsCompanion(creature) || creature.PetOwner is not { } owner)
         {
             return;
         }
 
         var discovery = Resolve();
-        var skinId = individual == null ? SkinService.Config.CompanionProviderVariantId :
-            TryParseOption(individual, out var option) ? option.SkinId : null;
-        if (discovery == null || string.IsNullOrEmpty(skinId))
+        if (discovery == null)
+        {
+            return;
+        }
+
+        var resolved = MultiplayerSkinSync.ResolveCompanionSelection(owner, CompanionGroupId, creature);
+        var skinId = resolved.Mode == CompanionSelectionMode.ProviderVariant
+            ? resolved.ProviderVariantSkinId
+            : null;
+        if (string.IsNullOrEmpty(skinId))
         {
             return;
         }
@@ -128,9 +132,9 @@ internal static class PoroVariantBridge
         }
     }
 
-    /// <summary>游戏自己的随从结构：有主人，且怪物就是奥斯提。跟提供者是谁无关。</summary>
+    /// <summary>游戏自己的随从结构：有主人，且怪物就是奥斯提。跟提供者是谁及是否本机玩家无关。</summary>
     private static bool IsCompanion(Creature? creature) =>
-        creature?.Monster is Osty && creature.PetOwner is { } owner && LocalContext.IsMe(owner);
+        creature?.Monster is Osty && creature.PetOwner != null;
 
     /// <summary>随从的骨骼节点：先按作者用的名字找，再按能力找，最后放弃。</summary>
     private static Node2D? FindSpine(Node owner)
@@ -498,13 +502,12 @@ internal static class PoroVariantBridge
     }
 
     internal static string? ResolveRestSiteSkinId(
-        bool localOwner,
         bool isNecrobinder,
         bool decoupled,
         string? localProviderVariantId,
         string? localImpostorSkinId)
     {
-        if (!localOwner || !isNecrobinder || !decoupled ||
+        if (!isNecrobinder || !decoupled ||
             !string.IsNullOrEmpty(localImpostorSkinId) ||
             string.IsNullOrWhiteSpace(localProviderVariantId))
         {
@@ -523,13 +526,18 @@ internal static class PoroVariantBridge
             Scale: new Vector2(0.45f * sign, 0.45f));
     }
 
-    internal static string? ResolveRestSiteSkinIdForOwner(Player owner) =>
-        ResolveRestSiteSkinId(
-            localOwner: LocalContext.IsMe(owner),
-            isNecrobinder: owner.Character is Necrobinder,
-            decoupled: SkinService.Config.CompanionSelectionDecoupled,
-            localProviderVariantId: SkinService.Config.CompanionProviderVariantId,
-            localImpostorSkinId: SkinService.Config.CompanionImpostorSkinId);
+    internal static string? ResolveRestSiteSkinIdForOwner(Player owner)
+    {
+        if (owner.Character is not Necrobinder)
+        {
+            return null;
+        }
+
+        var resolved = MultiplayerSkinSync.ResolveCompanionSelection(owner, CompanionGroupId, creature: null);
+        return resolved.Mode == CompanionSelectionMode.ProviderVariant
+            ? resolved.ProviderVariantSkinId
+            : null;
+    }
 
     internal static bool HasRestSiteActor(NRestSiteCharacter character) =>
         GodotObject.IsInstanceValid(character) && character.GetNodeOrNull<Node2D>(RestNode) != null;
@@ -591,15 +599,6 @@ internal static class PoroVariantBridge
             return false;
         }
 
-        if (character.GetNodeOrNull<CanvasItem>(AuthorRestPoroNode) is { } authorPoro)
-        {
-            if (!authorPoro.HasMeta(RestAuthorPoroSavedVisible))
-            {
-                authorPoro.SetMeta(RestAuthorPoroSavedVisible, authorPoro.Visible);
-            }
-            authorPoro.Hide();
-        }
-
         ModLog.Info($"奥斯提篝火外观：已挂载独立魄罗 {skinId}。");
         return true;
     }
@@ -616,14 +615,22 @@ internal static class PoroVariantBridge
             character.RemoveChild(node);
             node.QueueFree();
         }
+    }
 
-        if (character.GetNodeOrNull<CanvasItem>(AuthorRestPoroNode) is { } authorPoro &&
-            authorPoro.HasMeta(RestAuthorPoroSavedVisible))
+    internal static bool EnsureRestSiteActorVisible(NRestSiteCharacter character)
+    {
+        if (!GodotObject.IsInstanceValid(character) ||
+            character.GetNodeOrNull<Node2D>(RestNode) is not { } node)
         {
-            var priorVisible = authorPoro.GetMeta(RestAuthorPoroSavedVisible).AsBool();
-            authorPoro.RemoveMeta(RestAuthorPoroSavedVisible);
-            authorPoro.Visible = priorVisible;
+            return false;
         }
+
+        if (!node.Visible)
+        {
+            node.Visible = true;
+        }
+
+        return true;
     }
 
     private static bool IsRestSiteFlipped(NRestSiteCharacter character) =>

@@ -37,20 +37,54 @@ internal static class ExternalCardVisualBridge
         var ownership = default(ExternalCardVisualOwnership);
         foreach (var adapter in EnumerateAdapters())
         {
+            if (adapter is FullCardPresentationAdapter && SignatureCardPresentation.IsActive)
+            {
+                continue;
+            }
+
             ownership = ownership.Merge(adapter.GetOwnership(card));
         }
+
+        if (SignatureCardPresentation.IsActive)
+        {
+            ownership = ownership.Merge(SignatureCardPresentation.GetOwnership(null, card));
+        }
+
         return ownership;
     }
 
     public static ExternalCardVisualOwnership GetOwnership(NCard card)
     {
-        var ownership = card.Model == null
-            ? default
-            : GetOwnership(card.Model);
+        var ownership = default(ExternalCardVisualOwnership);
+        if (card.Model != null)
+        {
+            foreach (var adapter in EnumerateAdapters())
+            {
+                if (adapter is FullCardPresentationAdapter && SignatureCardPresentation.IsActive)
+                {
+                    continue;
+                }
+
+                ownership = ownership.Merge(adapter.GetOwnership(card.Model));
+            }
+
+            if (SignatureCardPresentation.IsActive)
+            {
+                ownership = ownership.Merge(SignatureCardPresentation.GetOwnership(card, card.Model));
+            }
+        }
+
         return ownership.Merge(GetScriptedManagerOwnership(card));
     }
 
-    public static void WarmUp() => EnumerateAdapters();
+    public static void WarmUp()
+    {
+        EnumerateAdapters();
+        if (SignatureCardPresentation.IsActive)
+        {
+            SignatureCardPresentation.ScheduleDeferredCatalogSync();
+        }
+    }
 
     /// <summary>
     /// Records the card types now supplied by a pure asset card-art pack. Their card presentation
@@ -185,13 +219,20 @@ internal static class ExternalCardVisualBridge
                     }
                 }
 
-                var fullPresentationAdapter = CreateFullCardPresentationAdapter(assembly, types);
-                if (fullPresentationAdapter != null)
+                if (SignatureCardPresentation.TryBindAssembly(assembly, types))
                 {
-                    Adapters.Add(fullPresentationAdapter);
-                    ModLog.Info(
-                        $"检测到外部完整卡牌呈现系统 {assembly.GetName().Name}；" +
-                        "启用中的完整卡图、卡框和文字布局将保留其最终显示权。");
+                    SignatureCardPresentation.ScheduleDeferredCatalogSync();
+                }
+                else
+                {
+                    var fullPresentationAdapter = CreateFullCardPresentationAdapter(assembly, types);
+                    if (fullPresentationAdapter != null)
+                    {
+                        Adapters.Add(fullPresentationAdapter);
+                        ModLog.Info(
+                            $"检测到外部完整卡牌呈现系统 {assembly.GetName().Name}；" +
+                            "启用中的完整卡图、卡框和文字布局将保留其最终显示权。");
+                    }
                 }
             }
             catch (Exception exception)

@@ -28,67 +28,75 @@ internal static class TomJerryOstyCompatTests
 
     private static void VerifySelectionResolution()
     {
-        // Local follow mode: follows necrobinder selection, ignores stale local osty.
+        // Follow mode (local or teammate with no manual body override): follows local necrobinder.
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, null, localOwner: true, decoupled: false,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: null, decoupled: false,
                 localOsty: Tom, localOwnerSelection: Tom, null, null) == Tom,
-            "本地跟随模式 + 骨妹选猫和老鼠：奥斯提应挂载剑客汤姆。");
+            "跟随模式 + 骨妹选猫和老鼠：奥斯提应挂载剑客汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, null, localOwner: true, decoupled: false,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: null, decoupled: false,
                 localOsty: Base, localOwnerSelection: TomSource, null, null) == Tom,
-            "本地跟随模式 + 骨妹选带来源后缀的猫和老鼠：奥斯提应挂载剑客汤姆。");
+            "跟随模式 + 骨妹选带来源后缀的猫和老鼠：奥斯提应挂载剑客汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, null, localOwner: true, decoupled: false,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: null, decoupled: false,
                 localOsty: Tom, localOwnerSelection: Base, null, null) == null,
-            "本地跟随模式 + 骨妹选原版（即使本地 osty 残留旧值）：不能挂载剑客汤姆。");
+            "跟随模式 + 骨妹选原版（即使本地 osty 残留旧值）：不能挂载剑客汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, null, localOwner: true, decoupled: false,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: null, decoupled: false,
                 localOsty: Tom, localOwnerSelection: "OrchisNecrobinderSkinMod", null, null) == null,
-            "本地跟随模式 + 骨妹选其它皮肤：不能挂载剑客汤姆。");
+            "跟随模式 + 骨妹选其它皮肤：不能挂载剑客汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, null, localOwner: true, decoupled: false,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: null, decoupled: false,
                 localOsty: Tom, localOwnerSelection: Tom, localImpostorSkinId: "OstyDefectImpostor.ground_defect", null) == null,
             "本地选中独立鸡煲随从时不能再挂剑客汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, null, localOwner: true, decoupled: false,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: null, decoupled: false,
                 localOsty: Tom, localOwnerSelection: Tom, null, localProviderVariantId: "redhood_maid_bot01") == null,
             "本地选中魄罗变体时不能再挂剑客汤姆。");
 
-        // Local standalone (decoupled) mode: strictly follows local osty selection.
+        // Standalone (decoupled) mode: strictly follows local osty selection for both local and teammates.
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, null, localOwner: true, decoupled: true,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: null, decoupled: true,
                 localOsty: Tom, localOwnerSelection: Base, null, null) == Tom,
-            "本地单独选剑客汤姆 + 骨妹原版：应挂载剑客汤姆。");
+            "单独选剑客汤姆 + 骨妹原版：应挂载剑客汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, null, localOwner: true, decoupled: true,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: null, decoupled: true,
                 localOsty: TomSource, localOwnerSelection: "BlueWitchNecrobinder", null, null) == TomSource,
-            "本地单独选带来源后缀的剑客汤姆 + 骨妹其它皮肤：应挂载剑客汤姆。");
+            "单独选带来源后缀的剑客汤姆 + 骨妹其它皮肤：应挂载剑客汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, null, localOwner: true, decoupled: true,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: null, decoupled: true,
                 localOsty: Base, localOwnerSelection: Tom, null, null) == null,
-            "本地解耦并手选游戏默认 + 骨妹猫和老鼠：不能挂载剑客汤姆。");
+            "解耦并手选游戏默认 + 骨妹猫和老鼠：不能挂载剑客汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, null, localOwner: true, decoupled: true,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: null, decoupled: true,
                 localOsty: BlueWitchHandCompat.Provider, localOwnerSelection: Tom, null, null) == null,
-            "本地解耦并手选小魔女手部 + 骨妹猫和老鼠：不能挂载剑客汤姆。");
+            "解耦并手选小魔女手部 + 骨妹猫和老鼠：不能挂载剑客汤姆。");
 
-        // Multiplayer remote owner: decided strictly by remote player's scoped selections.
+        // Teammate manual body override + per-creature pet choices.
         Require(
-            TomJerryOstyCompat.ResolveSelection(Tom, Base, localOwner: false, decoupled: false,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: Tom, decoupled: false,
                 localOsty: Base, localOwnerSelection: Base, null, null) == Tom,
-            "联机队友作用域显式选剑客汤姆：即使本机选原版，队友奥斯提也应挂载汤姆。");
+            "跟随模式下队友手动选猫和老鼠本体：队友奥斯提应跟随该队友本体挂载汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, Tom, localOwner: false, decoupled: true,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: Base, decoupled: false,
+                localOsty: Tom, localOwnerSelection: Tom, null, null) == null,
+            "跟随模式下队友手动改为原版本体：队友奥斯提应跟随该队友原版，不挂汤姆。");
+        Require(
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: null, scopedOwner: Base, decoupled: true,
+                localOsty: Tom, localOwnerSelection: Base, null, null) == Tom,
+            "本机随从已解耦为汤姆时，未逐只覆写的队友奥斯提按本机设置挂载汤姆。");
+        Require(
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: Tom, scopedOwner: Base, decoupled: false,
                 localOsty: Base, localOwnerSelection: Base, null, null) == Tom,
-            "联机队友作用域仅有骨妹=猫和老鼠（本机已解耦导致队友缺 osty 键）：应跟随队友骨妹挂载汤姆。");
+            "逐只手选剑客汤姆时，即使本体与本机均为原版也应挂载汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(Base, Tom, localOwner: false, decoupled: false,
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: Base, scopedOwner: Tom, decoupled: false,
                 localOsty: Tom, localOwnerSelection: Tom, null, null) == null,
-            "联机队友作用域显式把 osty 设为 __base__：不能给队友挂载汤姆。");
+            "逐只显式手选游戏默认（__base__）时，不能给该随从挂载汤姆。");
         Require(
-            TomJerryOstyCompat.ResolveSelection(null, Base, localOwner: false, decoupled: true,
-                localOsty: Tom, localOwnerSelection: Tom, null, null) == null,
-            "联机队友骨妹为原版时，绝不能泄漏本机选择的剑客汤姆。");
+            TomJerryOstyCompat.ResolveSelection(manualPetSkin: OstySkinChoices.FollowOwnerOptionId, scopedOwner: Tom, decoupled: true,
+                localOsty: Base, localOwnerSelection: Base, null, localProviderVariantId: "redhood_bot01") == Tom,
+            "逐只切回“跟随角色皮肤”时，应跟随该主人有效本体挂载汤姆。");
     }
 
     private static void VerifyRestSiteLayout()

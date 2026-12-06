@@ -148,6 +148,11 @@ internal static class GlobalResourceWrites
     internal static void RememberVerifiedOriginal(Resource resource, string canonicalPath) =>
         OriginalResources.AddOrUpdate(resource, new OriginalResource(canonicalPath));
 
+    internal static bool IsVerifiedOriginal(Resource? resource, string canonicalPath) =>
+        resource != null &&
+        OriginalResources.TryGetValue(resource, out var original) &&
+        original.Path.Equals(canonicalPath, StringComparison.OrdinalIgnoreCase);
+
     internal static void VerifyOriginalResource(Resource resource, string canonicalPath, string loadedPath,
         byte[] gameBytes)
     {

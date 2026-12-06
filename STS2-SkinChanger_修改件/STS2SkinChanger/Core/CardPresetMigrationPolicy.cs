@@ -42,7 +42,9 @@ internal static class CardPresetMigrationPolicy
                 {
                     Name = name, CategoryId = group.Key,
                     CardSkinPriorities = new(StringComparer.OrdinalIgnoreCase) { [group.Key] = entries?.ToList() ?? [] },
-                    Selections = selected, AllOriginal = legacy.AllOriginal
+                    Selections = selected,
+                    AllOriginal = legacy.AllOriginal,
+                    ExplicitCategoryAllOriginal = legacy.ExplicitCategoryAllOriginal
                 });
                 remainder.CardSkinPriorities.Remove(group.Key);
                 foreach (var key in selected.Keys) remainder.Selections.Remove(key);

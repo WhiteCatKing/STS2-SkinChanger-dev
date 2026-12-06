@@ -7,10 +7,11 @@ using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 namespace STS2SkinChanger.Core;
 
 // Portraits belong to each saved character selection, not the currently focused runtime.
-// Read only icon getter/Init postfixes; never initialize a provider or replay SelectCharacter.
+// Read only icon getter/Init contracts (including icon Prefix/Postfix); never initialize a
+// provider or replay SelectCharacter.
 internal static class CharacterStripPortraits
 {
-    internal sealed record Callback(MethodInfo Method, MethodBase Target, int Priority);
+    internal sealed record Callback(MethodInfo Method, MethodBase Target, int Priority, bool IsPrefix = false);
     private static readonly Dictionary<Assembly, Callback[]> Contracts = new();
 
     internal static Callback[] ReadContracts(Assembly assembly)
@@ -18,7 +19,10 @@ internal static class CharacterStripPortraits
         if (Contracts.TryGetValue(assembly, out var cached)) return cached;
         var result = new List<Callback>();
         foreach (var type in assembly.GetTypes()) result.AddRange(ReadTypeContracts(type));
-        return Contracts[assembly] = result.OrderByDescending(c => c.Priority).ToArray();
+        return Contracts[assembly] = result
+            .OrderByDescending(c => c.IsPrefix)
+            .ThenByDescending(c => c.Priority)
+            .ToArray();
     }
 
     internal static List<Callback> ReadTypeContracts(Type type)
@@ -26,14 +30,18 @@ internal static class CharacterStripPortraits
         var result = new List<Callback>();
         foreach (var method in type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
         {
-            if (!method.IsDefined(typeof(HarmonyPostfix)) && method.Name != "Postfix") continue;
+            var isPrefix = method.IsDefined(typeof(HarmonyPrefix)) || method.Name == "Prefix";
+            var isPostfix = method.IsDefined(typeof(HarmonyPostfix)) || method.Name == "Postfix";
+            if (!isPrefix && !isPostfix) continue;
+            if (isPrefix && method.ReturnType != typeof(void) && method.ReturnType != typeof(bool)) continue;
+
             var info = HarmonyMethodExtensions.GetMergedFromType(type)
                 .Merge(HarmonyMethodExtensions.GetMergedFromMethod(method));
             var parameters = method.GetParameters();
             var getter = parameters.Any(p => p.Name == "__result" && p.ParameterType.IsByRef &&
                 typeof(Texture2D).IsAssignableFrom(p.ParameterType.GetElementType()));
             var targets = new List<MethodBase>();
-            if (info.declaringType == typeof(NCharacterSelectButton) && info.methodName == "Init")
+            if (!isPrefix && info.declaringType == typeof(NCharacterSelectButton) && info.methodName == "Init")
                 targets.Add(AccessTools.Method(typeof(NCharacterSelectButton), "Init"));
             if (getter && info.declaringType == typeof(CharacterModel))
             {
@@ -44,7 +52,8 @@ internal static class CharacterStripPortraits
             }
             // A button-portrait postfix may also name its targets through TargetMethods
             // (BlueWitchNecrobinder.SelectionPortraitPatch: Init and four lock/saturation methods).
-            var buttonPostfix = parameters.Any(p => p.Name == "__instance" && p.ParameterType != typeof(object) &&
+            // NCharacterSelectButton.Init stays strictly Postfix-only.
+            var buttonPostfix = !isPrefix && parameters.Any(p => p.Name == "__instance" && p.ParameterType != typeof(object) &&
                 p.ParameterType.IsAssignableFrom(typeof(NCharacterSelectButton)));
             // Harmony's explicit TargetMethods contract is used by packed/embedded icon skins.
             // Only inspect it for a texture-result or button postfix, never unrelated gameplay patch classes.
@@ -58,18 +67,22 @@ internal static class CharacterStripPortraits
                         targets.AddRange(originals.Where(t => t != null && (getter
                             ? t.DeclaringType == typeof(CharacterModel) &&
                               IsSupportedIconGetter(t.Name)
-                            : t.DeclaringType == typeof(NCharacterSelectButton) && t.Name == "Init")));
+                            : !isPrefix && t.DeclaringType == typeof(NCharacterSelectButton) && t.Name == "Init")));
                 }
                 catch (Exception e) { ModLog.Warn("读取头像声明失败：" + e.GetBaseException().Message); }
             }
             result.AddRange(targets.Distinct().Select(t => new Callback(method, t,
-                info.priority < 0 ? Priority.Normal : info.priority)));
+                info.priority < 0 ? Priority.Normal : info.priority, IsPrefix: isPrefix)));
         }
         return result;
     }
 
     private static bool IsSupportedIconGetter(string? name) =>
-        name is "get_CharacterSelectIcon" or "get_CharacterSelectLockedIcon" or "get_IconTexture";
+        name is "get_CharacterSelectIcon" or "get_CharacterSelectLockedIcon"
+            or "get_IconTexture" or "get_IconOutlineTexture";
+
+    internal static bool HasTextureGetterCallbacks(Assembly assembly, string getterName) =>
+        ReadContracts(assembly).Any(c => c.Target.Name == getterName);
 
     internal static Texture2D? ReplayGetter(Assembly assembly, CharacterModel character, bool locked,
         Texture2D? baseline) => ReplayTextureGetter(assembly, character,
@@ -78,33 +91,106 @@ internal static class CharacterStripPortraits
     internal static Texture2D? ReplayRunIcon(Assembly assembly, CharacterModel character, Texture2D? baseline) =>
         ReplayTextureGetter(assembly, character, "get_IconTexture", baseline);
 
+    internal static Texture2D? ReplayRunIconOutline(Assembly assembly, CharacterModel character, Texture2D? baseline) =>
+        ReplayTextureGetter(assembly, character, "get_IconOutlineTexture", baseline);
+
     private static Texture2D? ReplayTextureGetter(Assembly assembly, CharacterModel character,
         string name, Texture2D? baseline)
     {
-        foreach (var callback in ReadContracts(assembly).Where(c => c.Target.Name == name))
+        var callbacks = ReadContracts(assembly).Where(c => c.Target.Name == name).ToArray();
+        if (callbacks.Length == 0)
         {
-            var parameters = callback.Method.GetParameters();
-            var values = new object?[parameters.Length];
-            var valid = true;
-            for (var i = 0; i < parameters.Length; i++)
-            {
-                var p = parameters[i];
-                values[i] = p.Name switch
-                {
-                    "__instance" when p.ParameterType.IsInstanceOfType(character) => character,
-                    "__originalMethod" when p.ParameterType == typeof(MethodBase) => callback.Target,
-                    "__result" when p.ParameterType.IsByRef &&
-                        (baseline == null || p.ParameterType.GetElementType()!.IsInstanceOfType(baseline)) => baseline,
-                    _ => null
-                };
-                if (values[i] == null && p.Name != "__result") valid = false;
-            }
-            if (!valid) continue;
-            callback.Method.Invoke(null, values);
-            var index = Array.FindIndex(parameters, p => p.Name == "__result");
-            if (index >= 0 && values[index] is Texture2D texture) baseline = texture;
+            return baseline;
         }
-        return baseline;
+
+        var current = baseline;
+        var runOriginal = true;
+        foreach (var callback in callbacks.Where(c => c.IsPrefix))
+        {
+            if (!runOriginal)
+            {
+                break;
+            }
+
+            if (!TryInvokeTextureCallback(callback, character, ref current, runOriginal, out var continueOriginal))
+            {
+                continue;
+            }
+
+            if (!continueOriginal)
+            {
+                runOriginal = false;
+            }
+        }
+
+        foreach (var callback in callbacks.Where(c => !c.IsPrefix))
+        {
+            TryInvokeTextureCallback(callback, character, ref current, runOriginal, out _);
+        }
+
+        return current;
+    }
+
+    private static bool TryInvokeTextureCallback(
+        Callback callback,
+        CharacterModel character,
+        ref Texture2D? current,
+        bool runOriginal,
+        out bool continueOriginal)
+    {
+        continueOriginal = true;
+        var parameters = callback.Method.GetParameters();
+        var values = new object?[parameters.Length];
+        var resultIndex = -1;
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            var p = parameters[i];
+            if (p.Name == "__instance" && p.ParameterType.IsInstanceOfType(character))
+            {
+                values[i] = character;
+            }
+            else if (p.Name == "__originalMethod" && p.ParameterType == typeof(MethodBase))
+            {
+                values[i] = callback.Target;
+            }
+            else if (p.Name == "__runOriginal" && !callback.IsPrefix && p.ParameterType == typeof(bool))
+            {
+                values[i] = runOriginal;
+            }
+            else if (p.Name == "__result" && p.ParameterType.IsByRef &&
+                     typeof(Texture2D).IsAssignableFrom(p.ParameterType.GetElementType()) &&
+                     (current == null || p.ParameterType.GetElementType()!.IsInstanceOfType(current)))
+            {
+                resultIndex = i;
+                values[i] = current;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            var ret = callback.Method.Invoke(null, values);
+            if (resultIndex >= 0 && values[resultIndex] is Texture2D updated)
+            {
+                current = updated;
+            }
+
+            if (callback.IsPrefix && callback.Method.ReturnType == typeof(bool) && ret is bool prefixContinue)
+            {
+                continueOriginal = prefixContinue;
+            }
+
+            return true;
+        }
+        catch (Exception e)
+        {
+            ModLog.Warn($"重放头像回调 {callback.Method.DeclaringType?.Name}.{callback.Method.Name} 失败：" +
+                        e.GetBaseException().Message);
+            return false;
+        }
     }
 
     internal static void Refresh(NCharacterSelectButton button, CharacterModel character, Action baseline)

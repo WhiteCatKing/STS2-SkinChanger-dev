@@ -53,31 +53,37 @@ internal static class BlueWitchCompanionGateTests
 
     private static void VerifyFollowDecision()
     {
-        Require(BlueWitchCompanionCompat.CompanionFollowsOwner(localOwner: true, scopedSelection: null, decoupled: false),
-            "本地“跟随角色皮肤”：整包魔女应画母亲。");
-        Require(!BlueWitchCompanionCompat.CompanionFollowsOwner(localOwner: true, scopedSelection: null, decoupled: true),
-            "本地手选（手部、游戏默认、鸡煲、魄罗、其它骨手包都会解耦）：整包魔女不能再挂母亲。");
-        Require(BlueWitchCompanionCompat.CompanionFollowsOwner(localOwner: false, scopedSelection: null, decoupled: true),
-            "队友没有骨手值时沿用主人映射语义，本机自己的解耦状态不能替队友决定。");
-        Require(BlueWitchCompanionCompat.CompanionFollowsOwner(localOwner: false, SkinCatalog.BaseOptionId, decoupled: true),
-            "队友映射里的 __base__ 同时表示原版和无匹配的跟随，沿用主人语义。");
-        Require(!BlueWitchCompanionCompat.CompanionFollowsOwner(localOwner: false, BlueWitchHandCompat.Provider, decoupled: false),
-            "队友显式选了独立手部：整包魔女不能再挂母亲。");
-        Require(!BlueWitchCompanionCompat.CompanionFollowsOwner(localOwner: false, "Moe-Necrobinder", decoupled: false),
-            "队友显式选了其它骨手包：整包魔女不能再挂母亲。");
+        Require(BlueWitchCompanionCompat.CompanionFollowsOwner(manualPetSkin: null, decoupled: false),
+            "本机“跟随角色皮肤”：本机与队友的整包魔女均应画母亲。");
+        Require(!BlueWitchCompanionCompat.CompanionFollowsOwner(manualPetSkin: null, decoupled: true),
+            "本机已解耦（手部、游戏默认、鸡煲、魄罗、其它骨手包都会解耦）：整包魔女不能再挂母亲。");
+        Require(!BlueWitchCompanionCompat.CompanionFollowsOwner(manualPetSkin: null, decoupled: false, localProviderVariantId: "redhood_bot01"),
+            "存在独立魄罗变体时：整包魔女不能再挂母亲。");
+        Require(BlueWitchCompanionCompat.CompanionFollowsOwner(manualPetSkin: STS2SkinChanger.Ui.OstySkinChoices.FollowOwnerOptionId, decoupled: true),
+            "逐只手选切回“跟随角色皮肤”：整包魔女应恢复画母亲。");
+        Require(!BlueWitchCompanionCompat.CompanionFollowsOwner(manualPetSkin: SkinCatalog.BaseOptionId, decoupled: false),
+            "逐只显式手选游戏默认（__base__）必须与“跟随”区分，挡住整包魔女挂母亲。");
+        Require(!BlueWitchCompanionCompat.CompanionFollowsOwner(manualPetSkin: BlueWitchHandCompat.Provider, decoupled: false),
+            "逐只显式选了独立手部：整包魔女不能再挂母亲。");
+        Require(!BlueWitchCompanionCompat.CompanionFollowsOwner(manualPetSkin: "Moe-Necrobinder", decoupled: false),
+            "逐只显式选了其它骨手包：整包魔女不能再挂母亲。");
     }
 
     private static void VerifyHandSelectionSource()
     {
         const string hand = BlueWitchHandCompat.Provider;
-        Require(BlueWitchHandCompat.HandSelectionSource(hand, localOwner: false, decoupled: false, SkinCatalog.BaseOptionId) == hand,
-            "联机显式手部值应按该玩家绑定手部。");
-        Require(BlueWitchHandCompat.HandSelectionSource(null, localOwner: false, decoupled: true, hand) == null,
-            "队友缺少骨手值时不能兜底拿本机的手部选择。");
-        Require(BlueWitchHandCompat.HandSelectionSource(null, localOwner: true, decoupled: false, hand) == null,
-            "本地处于跟随时不挂独立手部（跟随由主人整包负责）。");
-        Require(BlueWitchHandCompat.HandSelectionSource(null, localOwner: true, decoupled: true, hand) == hand,
-            "本地手选独立手部时按本地选择绑定。");
+        Require(BlueWitchHandCompat.HandSelectionSource(manualPetSkin: hand, decoupled: false, localSelection: SkinCatalog.BaseOptionId) == hand,
+            "逐只显式手部值应按该随从绑定手部。");
+        Require(BlueWitchHandCompat.HandSelectionSource(manualPetSkin: STS2SkinChanger.Ui.OstySkinChoices.FollowOwnerOptionId, decoupled: true, localSelection: hand) == null,
+            "逐只切回“跟随角色皮肤”时不挂独立手部。");
+        Require(BlueWitchHandCompat.HandSelectionSource(manualPetSkin: "poro:base", decoupled: true, localSelection: hand) == null,
+            "逐只切到魄罗时不挂独立手部。");
+        Require(BlueWitchHandCompat.HandSelectionSource(manualPetSkin: null, decoupled: false, localSelection: hand) == null,
+            "本机处于跟随时不挂独立手部（跟随由主人整包负责）。");
+        Require(BlueWitchHandCompat.HandSelectionSource(manualPetSkin: null, decoupled: true, localSelection: hand) == hand,
+            "本机手选独立手部时按本机选择绑定（本机与队友同路径）。");
+        Require(BlueWitchHandCompat.HandSelectionSource(manualPetSkin: null, decoupled: true, localSelection: hand, localProviderVariantId: "redhood_bot01") == null,
+            "已选魄罗变体时让位给魄罗，不挂独立手部。");
     }
 
     private static void VerifyHandPackageSkipsBehaviorRegistration()

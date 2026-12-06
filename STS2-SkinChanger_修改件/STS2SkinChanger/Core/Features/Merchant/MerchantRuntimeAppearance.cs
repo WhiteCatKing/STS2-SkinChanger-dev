@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.Bindings.MegaSpine;
 using MegaCrit.Sts2.Core.ControllerInput;
 using MegaCrit.Sts2.Core.Context;
@@ -468,7 +469,6 @@ internal static class MerchantRuntimeAppearance
             optionId,
             value,
             save);
-        MultiplayerSkinSync.OnLocalTransformChanged(groupId);
         return normalized;
     }
 
@@ -1392,6 +1392,7 @@ internal static class MerchantRuntimeAppearance
         var listSwapped = false;
         var replacementAdded = false;
         var replayedRoots = new List<Node>();
+        TomJerryOstyCompat.OutgoingShopActorGuard? outgoingTomJerryActor = null;
         try
         {
             previous = visuals[0];
@@ -1399,9 +1400,14 @@ internal static class MerchantRuntimeAppearance
                      throw new InvalidOperationException("merchant player visual has no parent");
             previousIndex = previous.GetIndex();
             previousName = previous.Name.ToString();
-            replacement = SkinService
-                .GetOrLoadRuntimeScene(groupId, player.Character.MerchantAnimPath)
+            var merchantPath = player.Character.MerchantAnimPath;
+            using var sceneLease = RemoteRoomSceneLease.Begin(player, merchantPath, "商人");
+            replacement = (SkinService.SelectedSkinProvidesResource(groupId, merchantPath)
+                    ? SkinService.GetOrLoadRuntimeScene(groupId, merchantPath)
+                    : PreloadManager.Cache.GetScene(merchantPath))
                 .Instantiate<NMerchantCharacter>(PackedScene.GenEditState.Disabled);
+            RemoteRoomSceneLease.RestoreCanonicalSceneFilePathIfNeeded(replacement, merchantPath, sceneLease);
+            RedHoodCompanionCompat.BindMerchantOwner(replacement, player);
             using var appearanceOwner = CznPresentationBridge.BeginNonCombatOwnerScope(player, replacement);
 
             // NMerchantRoom.AfterRoomIsLoaded always assigns the local player's slot to (0, 0).
@@ -1425,19 +1431,14 @@ internal static class MerchantRuntimeAppearance
             replacementAdded = true;
             parent.MoveChild(replacement, previousIndex);
 
+            // Isolate any existing TomJerryShop_0 owned by this slot so replaying creates a fresh
+            // slot-0 actor and switching away removes ONLY slot 0 without touching other slots.
+            outgoingTomJerryActor = TomJerryOstyCompat.TryIsolateOutgoingShopActor(parent, slotIndex: 0);
+
             // Complete character skins can attach a separate shop presentation from an
-            // NMerchantRoom._Ready postfix. That callback already ran when the room was first
-            // created, so replay it after a hot swap as well; the loader tracks its added nodes
-            // and visibility changes and restores them when the provider is left.
-            var providerId = SkinService.GetSelectedFullRuntimeProvider(groupId);
-            if (providerId != null)
-            {
-                foreach (var replay in ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(room, providerId))
-                {
-                    replayedRoots.AddRange(replay.AddedRoots);
-                    TrackProviderRoots(replacement, replay.AddedRoots);
-                }
-            }
+            // NMerchantRoom._Ready postfix. Replay only the selected provider while isolating
+            // other players and the merchant node.
+            ReplayMerchantRoomBehaviorForPlayer(room, player, replacement, groupId, replayedRoots, slotIndex: 0);
             LjhcxSkinCompat.RefreshMerchantRoomVisual(room, player, groupId);
 
             // Match initial room creation: first let the scene and provider finish _Ready, then
@@ -1445,6 +1446,8 @@ internal static class MerchantRuntimeAppearance
             CaptureLocalPlayerBaseline(replacement);
             ApplyLocalPlayerTransform(replacement, groupId);
 
+            ManagedSkinModLoader.RestoreUnselectedNodeReadyBehaviors(previous, []);
+            outgoingTomJerryActor?.Commit();
             previous.GetParent()?.RemoveChild(previous);
             ShopProviderRoots.Remove(previous.GetInstanceId());
             previous.QueueFree();
@@ -1457,6 +1460,7 @@ internal static class MerchantRuntimeAppearance
         }
         catch (Exception exception)
         {
+            outgoingTomJerryActor?.Rollback();
             // A failed character scene or provider callback must leave the live shop exactly as
             // it was. Previously the old node had already been queued for deletion, so the caller
             // received an error while the room kept a half-created replacement.
@@ -1494,6 +1498,287 @@ internal static class MerchantRuntimeAppearance
 
             error = exception.GetBaseException().Message;
             ModLog.Error("刷新商店角色外观失败：" + exception);
+            return false;
+        }
+        finally
+        {
+            if (replacement != null && GodotObject.IsInstanceValid(replacement))
+            {
+                replacement.Free();
+            }
+        }
+    }
+
+    internal static void ReplayMerchantRoomBehaviorForPlayer(
+        NMerchantRoom room,
+        Player player,
+        NMerchantCharacter replacement,
+        string groupId,
+        List<Node> replayedRoots,
+        int slotIndex = -1)
+    {
+        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, player.Character);
+        var providerId = SkinService.GetSelectedFullRuntimeProvider(groupId);
+        if (string.IsNullOrWhiteSpace(providerId))
+        {
+            return;
+        }
+
+        var behaviorId = ManagedSkinModLoader.ResolveBehaviorProviderId(providerId);
+        var visuals = room.PlayerVisuals as List<NMerchantCharacter>;
+        var players = MerchantRoomPlayersField?.GetValue(room) as List<Player>;
+        var resolvedSlotIndex = slotIndex;
+        if (resolvedSlotIndex < 0 && players != null)
+        {
+            resolvedSlotIndex = players.FindIndex(candidate => candidate.NetId == player.NetId);
+        }
+        if (resolvedSlotIndex < 0 && visuals != null)
+        {
+            resolvedSlotIndex = visuals.FindIndex(candidate => ReferenceEquals(candidate, replacement));
+        }
+
+        List<NMerchantCharacter>? savedVisuals = null;
+        List<Player>? savedPlayers = null;
+        if (TomJerryOstyCompat.MatchesProvider(behaviorId))
+        {
+            // TomAndJerry names shop actors TomJerryShop_<i> by list index and reuses any existing
+            // root with that name. Preserve the full list length and true slot index, substituting
+            // non-matching sentinel players at all other slots so TomJerryShop_<other> is untouched.
+            if (players != null && players.Count > 1 &&
+                resolvedSlotIndex >= 0 && resolvedSlotIndex < players.Count)
+            {
+                savedPlayers = [.. players];
+                var sentinel = TomJerryOstyCompat.CreateNonMatchingSentinelPlayer(player.Character);
+                for (var i = 0; i < players.Count; i++)
+                {
+                    if (i != resolvedSlotIndex)
+                    {
+                        players[i] = sentinel;
+                    }
+                }
+            }
+        }
+        else
+        {
+            if (visuals != null && visuals.Count > 1)
+            {
+                savedVisuals = [.. visuals];
+                visuals.Clear();
+                visuals.Add(replacement);
+            }
+
+            if (players != null && players.Count > 1)
+            {
+                savedPlayers = [.. players];
+                players.Clear();
+                players.Add(player);
+            }
+        }
+
+        try
+        {
+            foreach (var replay in ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviorForTarget(
+                         room,
+                         replacement,
+                         providerId))
+            {
+                replayedRoots.AddRange(replay.AddedRoots);
+                TrackProviderRoots(replacement, replay.AddedRoots);
+            }
+        }
+        finally
+        {
+            if (savedVisuals != null && visuals != null)
+            {
+                visuals.Clear();
+                visuals.AddRange(savedVisuals);
+            }
+
+            if (savedPlayers != null && players != null)
+            {
+                players.Clear();
+                players.AddRange(savedPlayers);
+            }
+        }
+    }
+
+    internal static void ReplayInitialMerchantRoomPlayerBehaviors(NMerchantRoom room)
+    {
+        if (MerchantRoomPlayersField?.GetValue(room) is List<Player> roomPlayers &&
+            roomPlayers.Count > 0 && room.PlayerVisuals.Count > 0)
+        {
+            var count = Math.Min(roomPlayers.Count, room.PlayerVisuals.Count);
+            for (var i = 0; i < count; i++)
+            {
+                var slotPlayer = roomPlayers[i];
+                var slotVisual = room.PlayerVisuals[i];
+                if (slotPlayer == null || slotVisual == null || !GodotObject.IsInstanceValid(slotVisual))
+                {
+                    continue;
+                }
+
+                var slotGroup = ContextualSkinControls.FindGroup(
+                    slotPlayer.Character.Id.Entry,
+                    slotPlayer.Character.GetType().Name);
+                if (slotGroup != null)
+                {
+                    ReplayMerchantRoomBehaviorForPlayer(room, slotPlayer, slotVisual, slotGroup.Id, [], slotIndex: i);
+                }
+            }
+
+            return;
+        }
+
+        var providerId = GetSelectedLocalCharacterProvider();
+        foreach (var replay in ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(room, providerId))
+        {
+            TrackProviderRoots(room.PlayerVisuals[0], replay.AddedRoots);
+        }
+    }
+
+    internal static bool TryRefreshPlayer(Player player, out string? error)
+    {
+        error = null;
+        if (MultiplayerMerchantPlayerVisualIsolationPatch.RequiresNativeCharacterCreation([player]))
+        {
+            error = "custom character merchant visuals remain owned by their native provider";
+            return false;
+        }
+
+        var room = NMerchantRoom.Instance;
+        if (room == null || !GodotObject.IsInstanceValid(room))
+        {
+            error = "merchant room unavailable";
+            return false;
+        }
+
+        if (room.PlayerVisuals is not List<NMerchantCharacter> visuals ||
+            MerchantRoomPlayersField?.GetValue(room) is not List<Player> players ||
+            visuals.Count == 0 || players.Count == 0)
+        {
+            error = "merchant player visual unavailable";
+            return false;
+        }
+
+        var index = players.FindIndex(candidate => candidate.NetId == player.NetId);
+        if (index < 0 || index >= visuals.Count)
+        {
+            error = "merchant player slot not found";
+            return false;
+        }
+
+        var group = ContextualSkinControls.FindGroup(
+            player.Character.Id.Entry,
+            player.Character.GetType().Name);
+        if (group == null)
+        {
+            error = "character group unavailable";
+            return false;
+        }
+
+        if (index == 0 && CharacterAppearanceRuntime.GetLocalPlayer()?.NetId == player.NetId)
+        {
+            return TryRefreshLocalPlayer(player, group.Id, out _, out error);
+        }
+
+        NMerchantCharacter? replacement = null;
+        NMerchantCharacter? previous = null;
+        Node? parent = null;
+        var previousName = string.Empty;
+        var previousIndex = -1;
+        var listSwapped = false;
+        var replacementAdded = false;
+        var replayedRoots = new List<Node>();
+        TomJerryOstyCompat.OutgoingShopActorGuard? outgoingTomJerryActor = null;
+        try
+        {
+            previous = visuals[index];
+            if (previous == null || !GodotObject.IsInstanceValid(previous))
+            {
+                error = "merchant player visual invalid";
+                return false;
+            }
+
+            parent = previous.GetParent() ??
+                     throw new InvalidOperationException("merchant player visual has no parent");
+            previousIndex = previous.GetIndex();
+            previousName = previous.Name.ToString();
+
+            var merchantPath = player.Character.MerchantAnimPath;
+            using var scope = MultiplayerSkinSync.BeginPlayerRuntimeScope(player, merchantPath);
+            using var sceneLease = RemoteRoomSceneLease.Begin(player, merchantPath, "商人");
+            replacement = PreloadManager.Cache
+                .GetScene(merchantPath)
+                .Instantiate<NMerchantCharacter>(PackedScene.GenEditState.Disabled);
+            RemoteRoomSceneLease.RestoreCanonicalSceneFilePathIfNeeded(replacement, merchantPath, sceneLease);
+            RedHoodCompanionCompat.BindMerchantOwner(replacement, player);
+            using var appearanceOwner = CznPresentationBridge.BeginNonCombatOwnerScope(player, replacement);
+
+            replacement.Position = previous.Position;
+            replacement.Visible = previous.Visible;
+            replacement.Modulate = previous.Modulate;
+            replacement.SelfModulate = previous.SelfModulate;
+            replacement.ZIndex = previous.ZIndex;
+            replacement.ZAsRelative = previous.ZAsRelative;
+
+            previous.Name = previousName + "__SkinChangerPrevious";
+            replacement.Name = previousName;
+            visuals[index] = replacement;
+            listSwapped = true;
+            parent.AddChild(replacement);
+            replacementAdded = true;
+            parent.MoveChild(replacement, previousIndex);
+
+            outgoingTomJerryActor = TomJerryOstyCompat.TryIsolateOutgoingShopActor(parent, slotIndex: index);
+            ReplayMerchantRoomBehaviorForPlayer(room, player, replacement, group.Id, replayedRoots, slotIndex: index);
+
+            ManagedSkinModLoader.RestoreUnselectedNodeReadyBehaviors(previous, []);
+            outgoingTomJerryActor?.Commit();
+            previous.GetParent()?.RemoveChild(previous);
+            ShopProviderRoots.Remove(previous.GetInstanceId());
+            previous.QueueFree();
+            replacement = null;
+            listSwapped = false;
+            replacementAdded = false;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            outgoingTomJerryActor?.Rollback();
+            foreach (var replayedRoot in replayedRoots.Distinct().ToArray())
+            {
+                if (!GodotObject.IsInstanceValid(replayedRoot))
+                {
+                    continue;
+                }
+
+                replayedRoot.GetParent()?.RemoveChild(replayedRoot);
+                replayedRoot.Free();
+            }
+
+            if (replacement != null && GodotObject.IsInstanceValid(replacement))
+            {
+                ShopProviderRoots.Remove(replacement.GetInstanceId());
+                if (replacementAdded)
+                {
+                    replacement.GetParent()?.RemoveChild(replacement);
+                }
+                replacement.Free();
+                replacement = null;
+            }
+
+            if (listSwapped && previous != null && GodotObject.IsInstanceValid(previous))
+            {
+                visuals[index] = previous;
+                previous.Name = previousName;
+                if (parent != null && previous.GetParent() == parent && previousIndex >= 0)
+                {
+                    parent.MoveChild(previous, previousIndex);
+                }
+            }
+
+            error = exception.GetBaseException().Message;
+            ModLog.Warn($"刷新商店队友 {player.NetId} 外观失败：{error}");
             return false;
         }
         finally
@@ -2138,13 +2423,7 @@ internal static class MerchantRoomPlayerAppearancePatch
                 __instance.PlayerVisuals[0],
                 group.Id);
 
-            var providerId = MerchantRuntimeAppearance.GetSelectedLocalCharacterProvider();
-            foreach (var replay in ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(__instance, providerId))
-            {
-                MerchantRuntimeAppearance.TrackProviderRoots(
-                    __instance.PlayerVisuals[0],
-                    replay.AddedRoots);
-            }
+            MerchantRuntimeAppearance.ReplayInitialMerchantRoomPlayerBehaviors(__instance);
 
             MerchantRuntimeAppearance.ApplyLocalPlayerTransform(
                 __instance.PlayerVisuals[0],
@@ -2301,8 +2580,22 @@ internal static class RestSitePlayerAppearancePatch
     [HarmonyPriority(Priority.Last)]
     private static void Postfix(NRestSiteRoom __instance)
     {
-        var providerId = MerchantRuntimeAppearance.GetSelectedLocalCharacterProvider();
-        ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(__instance, providerId);
+        if (__instance.Characters is { Count: > 0 })
+        {
+            foreach (var character in __instance.Characters.ToArray())
+            {
+                if (GodotObject.IsInstanceValid(character) && character.Player is { } player)
+                {
+                    RoomPlayerAppearance.ReplayRestSiteRoomBehaviorForPlayer(__instance, player, character);
+                }
+            }
+        }
+        else
+        {
+            var providerId = MerchantRuntimeAppearance.GetSelectedLocalCharacterProvider();
+            ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(__instance, providerId);
+        }
+
         TomJerryOstyCompat.DeduplicateRestSiteRoom(__instance);
     }
 }

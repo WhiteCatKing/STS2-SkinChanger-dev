@@ -881,7 +881,12 @@ internal partial class CharacterAppearanceScreen : NSubmenu
             CharacterSkinRandomExclusionUi.Attach(_skinDropdown, choices, () =>
                 _group != null && SkinService.Catalog?.IsCharacterAppearanceGroup(_group.Id) == true
                     ? _group.Id : null);
-        var selection = CharacterAppearanceRuntime.GetRequestedOption(_group.Id) ??
+        var isIndividualOrTeammateTarget = _targetCreature != null &&
+                                           (MultiplayerSkinSync.CanEditPetIndividually(_targetCreature.Entity) ||
+                                            MultiplayerSkinSync.UsesLocalFallbackControls(_targetCreature.Entity));
+        var selection = (isIndividualOrTeammateTarget
+                            ? null
+                            : CharacterAppearanceRuntime.GetRequestedOption(_group.Id)) ??
                         (hasMonsterPriorityContext
                             ? SkinService.GetMonsterOverrideSelection(_group.Id)
                             : isCompanionGroup
@@ -903,11 +908,18 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         if (AppearanceDiagnostics.Enabled && _group != null)
         {
             var effective = SkinService.GetDisplayedSelection(_group.Id);
+            var companionDiag = string.Empty;
+            if (_targetCreature?.Entity?.PetOwner is { } petOwner)
+            {
+                var resolved = MultiplayerSkinSync.ResolveCompanionSelection(petOwner, _group.Id, _targetCreature.Entity);
+                companionDiag = $" 随从模式={resolved.Mode} 主人={petOwner.NetId}({resolved.OwnerEffectiveSelection}) 推导={resolved.ResourceOptionId}";
+            }
+
             AppearanceDiagnostics.Log(
                 "下拉同步",
                 $"分组={_group.Id} 配置={SkinService.Config.GetSelection(_group.Id)} " +
                 $"生效={effective} 用于显示={selection} 选中行={selectedIndex} " +
-                $"行数={_skinDropdown.ItemCount}" +
+                $"行数={_skinDropdown.ItemCount}{companionDiag}" +
                 (effective.Equals(SkinService.Config.GetSelection(_group.Id), StringComparison.OrdinalIgnoreCase)
                     ? string.Empty
                     : " ⚠ 生效≠配置"),

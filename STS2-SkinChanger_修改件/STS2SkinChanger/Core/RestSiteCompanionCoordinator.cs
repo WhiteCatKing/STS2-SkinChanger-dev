@@ -36,8 +36,12 @@ internal interface IRestSiteCompanionHost
     bool? SavedOstyVisibility { get; set; }
     void RemoveTomActor();
     void RemovePoroActor();
+    void EnsureTomActorVisible();
+    void EnsurePoroActorVisible();
     bool TryAttachTomActor();
     bool TryAttachPoroActor(string skinId);
+    bool RemoveAuthorTomActors() => false;
+    void RestoreOriginalOstyOpacity() { }
 }
 
 /// <summary>
@@ -48,7 +52,8 @@ internal interface IRestSiteCompanionHost
 /// </summary>
 internal static class RestSiteCompanionCoordinator
 {
-    private static readonly StringName SavedOstyVisibilityMeta = new("sts2sc_rest_osty_saved_visible");
+    private static StringName? _savedOstyVisibilityMeta;
+    private static StringName SavedOstyVisibilityMeta => _savedOstyVisibilityMeta ??= new("sts2sc_rest_osty_saved_visible");
 
     internal static void BindCharacter(NRestSiteCharacter character)
     {
@@ -58,12 +63,36 @@ internal static class RestSiteCompanionCoordinator
             return;
         }
 
-        var target = ResolveTarget(character, owner, out var tomOption);
+        var suppressAuthorPoro = RedHoodCompanionCompat.ShouldSuppressAuthorRestPoroForOwner(owner);
+        if (suppressAuthorPoro)
+        {
+            RedHoodCompanionCompat.ReconcileRestSiteCompanion(
+                character,
+                suppressAuthorPoro: true,
+                hasSwitcherActor: TomJerryOstyCompat.HasRestSiteActor(character) ||
+                                  PoroVariantBridge.HasRestSiteActor(character));
+        }
+
+        var target = ResolveTarget(character, owner, suppressAuthorPoro, out var tomOption);
         var host = new NodeHost(character, tomOption);
         Apply(host, target);
+
+        if (!suppressAuthorPoro)
+        {
+            RedHoodCompanionCompat.ReconcileRestSiteCompanion(
+                character,
+                suppressAuthorPoro: false,
+                hasSwitcherActor: host.HasTomActor || !string.IsNullOrWhiteSpace(host.MountedPoroSkinId));
+        }
     }
 
-    internal static void RefreshActiveRestSite()
+    internal static void RefreshActiveRestSite() =>
+        RefreshActiveRestSiteCore(onlyPlayerNetId: MultiplayerSkinSync.LocalPlayerNetId);
+
+    internal static void RefreshActiveRestSiteForPlayer(ulong playerNetId) =>
+        RefreshActiveRestSiteCore(onlyPlayerNetId: playerNetId);
+
+    private static void RefreshActiveRestSiteCore(ulong? onlyPlayerNetId)
     {
         if (NRestSiteRoom.Instance is not { } room || !GodotObject.IsInstanceValid(room) ||
             room.Characters == null)
@@ -74,6 +103,11 @@ internal static class RestSiteCompanionCoordinator
         foreach (var character in room.Characters)
         {
             if (!GodotObject.IsInstanceValid(character) || character.Player == null)
+            {
+                continue;
+            }
+
+            if (onlyPlayerNetId.HasValue && character.Player.NetId != onlyPlayerNetId.Value)
             {
                 continue;
             }
@@ -96,6 +130,27 @@ internal static class RestSiteCompanionCoordinator
     /// Removes a switcher-mounted Tom node when the author's own rest-site Tom is present, clearing
     /// saved <c>Osty</c> visibility metadata without unhiding <c>Osty</c> behind the author's actor.
     /// </summary>
+    internal static void ReconcileAfterAuthorTomRemoval(NRestSiteCharacter character, Player owner)
+    {
+        if (!GodotObject.IsInstanceValid(character))
+        {
+            return;
+        }
+
+        RestoreOriginalOstyOpacity(character);
+        try
+        {
+            using var scope = MultiplayerSkinSync.BeginPlayerRuntimeScope(
+                owner,
+                owner.Character.RestSiteAnimPath);
+            BindCharacter(character);
+        }
+        catch (Exception error)
+        {
+            CombatAppearanceBoundary.Warn("RestSite Companion", error);
+        }
+    }
+
     internal static void ReleaseTomToAuthor(NRestSiteCharacter character)
     {
         if (!GodotObject.IsInstanceValid(character))
@@ -113,7 +168,14 @@ internal static class RestSiteCompanionCoordinator
     internal static RestSiteCompanionTarget ResolveTarget(
         string? poroSkinId,
         string? tomOptionId,
-        bool hasAuthorRestTom)
+        bool hasAuthorRestTom) =>
+        ResolveTarget(poroSkinId, tomOptionId, hasAuthorRestTom, hasAuthorRestPoro: false);
+
+    internal static RestSiteCompanionTarget ResolveTarget(
+        string? poroSkinId,
+        string? tomOptionId,
+        bool hasAuthorRestTom,
+        bool hasAuthorRestPoro)
     {
         if (!string.IsNullOrWhiteSpace(poroSkinId))
         {
@@ -127,7 +189,9 @@ internal static class RestSiteCompanionCoordinator
                 : RestSiteCompanionTarget.Tom(tomOptionId);
         }
 
-        return RestSiteCompanionTarget.GameDefault;
+        return hasAuthorRestPoro
+            ? RestSiteCompanionTarget.AuthorOwned
+            : RestSiteCompanionTarget.GameDefault;
     }
 
     internal static bool Apply(IRestSiteCompanionHost host, RestSiteCompanionTarget target)
@@ -139,6 +203,7 @@ internal static class RestSiteCompanionCoordinator
                 if (host.HasTomActor)
                 {
                     host.RemovePoroActor();
+                    host.EnsureTomActorVisible();
                     HideOriginalOsty(host);
                     return true;
                 }
@@ -160,11 +225,14 @@ internal static class RestSiteCompanionCoordinator
                 if (string.Equals(host.MountedPoroSkinId, skinId, StringComparison.OrdinalIgnoreCase))
                 {
                     host.RemoveTomActor();
+                    host.RemoveAuthorTomActors();
+                    host.EnsurePoroActorVisible();
                     HideOriginalOsty(host);
                     return true;
                 }
 
                 host.RemoveTomActor();
+                host.RemoveAuthorTomActors();
                 host.RemovePoroActor();
                 if (host.TryAttachPoroActor(skinId))
                 {
@@ -173,6 +241,7 @@ internal static class RestSiteCompanionCoordinator
                 }
 
                 RestoreOriginalOsty(host);
+                host.RestoreOriginalOstyOpacity();
                 return false;
             }
 
@@ -187,8 +256,15 @@ internal static class RestSiteCompanionCoordinator
             default:
             {
                 host.RemoveTomActor();
+                var removedAuthorTom = host.RemoveAuthorTomActors();
                 host.RemovePoroActor();
                 RestoreOriginalOsty(host);
+                host.RestoreOriginalOstyOpacity();
+                if (removedAuthorTom && host.HasOriginalOsty && !host.OriginalOstyVisible)
+                {
+                    host.OriginalOstyVisible = true;
+                }
+
                 return false;
             }
         }
@@ -197,6 +273,7 @@ internal static class RestSiteCompanionCoordinator
     private static RestSiteCompanionTarget ResolveTarget(
         NRestSiteCharacter character,
         Player owner,
+        bool suppressAuthorPoro,
         out SkinOption? tomOption)
     {
         tomOption = null;
@@ -209,7 +286,9 @@ internal static class RestSiteCompanionCoordinator
         var tomSelection = TomJerryOstyCompat.ResolveRestSiteSelection(owner);
         if (tomSelection == null)
         {
-            return RestSiteCompanionTarget.GameDefault;
+            return !suppressAuthorPoro && RedHoodCompanionCompat.HasAuthorRestPoro(character)
+                ? RestSiteCompanionTarget.AuthorOwned
+                : RestSiteCompanionTarget.GameDefault;
         }
 
         if (TomJerryOstyCompat.HasAuthorRestTom(character))
@@ -219,7 +298,9 @@ internal static class RestSiteCompanionCoordinator
 
         tomOption = TomJerryOstyCompat.ResolveTomOption(tomSelection);
         return tomOption == null
-            ? RestSiteCompanionTarget.GameDefault
+            ? (!suppressAuthorPoro && RedHoodCompanionCompat.HasAuthorRestPoro(character)
+                ? RestSiteCompanionTarget.AuthorOwned
+                : RestSiteCompanionTarget.GameDefault)
             : RestSiteCompanionTarget.Tom(tomOption.Id);
     }
 
@@ -255,6 +336,28 @@ internal static class RestSiteCompanionCoordinator
             osty.HasMeta(SavedOstyVisibilityMeta))
         {
             osty.RemoveMeta(SavedOstyVisibilityMeta);
+        }
+    }
+
+    internal static void RestoreOriginalOstyOpacity(NRestSiteCharacter character)
+    {
+        if (!GodotObject.IsInstanceValid(character) ||
+            character.GetNodeOrNull<CanvasItem>("Osty") is not { } osty ||
+            !GodotObject.IsInstanceValid(osty))
+        {
+            return;
+        }
+
+        if (osty.Modulate.A < 0.999f)
+        {
+            var modulate = osty.Modulate;
+            osty.Modulate = new Color(modulate.R, modulate.G, modulate.B, 1f);
+        }
+
+        if (osty.SelfModulate.A < 0.999f)
+        {
+            var selfModulate = osty.SelfModulate;
+            osty.SelfModulate = new Color(selfModulate.R, selfModulate.G, selfModulate.B, 1f);
         }
     }
 
@@ -307,10 +410,20 @@ internal static class RestSiteCompanionCoordinator
 
         public void RemovePoroActor() => PoroVariantBridge.RemoveRestSiteActor(character);
 
+        public void EnsureTomActorVisible() => TomJerryOstyCompat.EnsureRestSiteActorVisible(character);
+
+        public void EnsurePoroActorVisible() => PoroVariantBridge.EnsureRestSiteActorVisible(character);
+
         public bool TryAttachTomActor() =>
             tomOption != null && TomJerryOstyCompat.TryAttachRestSiteActor(character, tomOption);
 
         public bool TryAttachPoroActor(string skinId) =>
             PoroVariantBridge.TryAttachRestSiteActor(character, skinId);
+
+        public bool RemoveAuthorTomActors() =>
+            TomJerryOstyCompat.RemoveAuthorRestTomActors(character);
+
+        public void RestoreOriginalOstyOpacity() =>
+            RestSiteCompanionCoordinator.RestoreOriginalOstyOpacity(character);
     }
 }

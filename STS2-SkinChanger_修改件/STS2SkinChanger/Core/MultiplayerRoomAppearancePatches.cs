@@ -64,16 +64,19 @@ internal static class MultiplayerMerchantPlayerVisualIsolationPatch
                 }
 
                 var player = ____players[playerIndex];
+                var merchantAnimPath = player.Character.MerchantAnimPath;
                 using var scope = MultiplayerSkinSync.BeginPlayerRuntimeScope(
                     player,
-                    player.Character.MerchantAnimPath);
+                    merchantAnimPath);
                 using var sceneLease = RemoteRoomSceneLease.Begin(
                     player,
-                    player.Character.MerchantAnimPath,
+                    merchantAnimPath,
                     "商人");
                 var visual = PreloadManager.Cache
-                    .GetScene(player.Character.MerchantAnimPath)
+                    .GetScene(merchantAnimPath)
                     .Instantiate<NMerchantCharacter>(PackedScene.GenEditState.Disabled);
+                RemoteRoomSceneLease.RestoreCanonicalSceneFilePathIfNeeded(visual, merchantAnimPath, sceneLease);
+                RedHoodCompanionCompat.BindMerchantOwner(visual, player);
                 using var appearanceOwner = CznPresentationBridge.BeginNonCombatOwnerScope(player, visual);
                 ____characterContainer.AddChildSafely(visual);
                 ____characterContainer.MoveChildSafely(visual, 0);
@@ -185,7 +188,21 @@ internal static class MultiplayerRestSiteCreateScopePatch
         var path = player.Character.RestSiteAnimPath;
         __state = new RoomScope(
             MultiplayerSkinSync.BeginPlayerRuntimeScope(player, path),
-            RemoteRoomSceneLease.Begin(player, path, "火堆"));
+            RemoteRoomSceneLease.Begin(player, path, "火堆"),
+            path);
+    }
+
+    [HarmonyPostfix]
+    [HarmonyPriority(Priority.First)]
+    private static void Postfix(NRestSiteCharacter? __result, IDisposable? __state)
+    {
+        if (__state is RoomScope roomScope)
+        {
+            RemoteRoomSceneLease.RestoreCanonicalSceneFilePathIfNeeded(
+                __result,
+                roomScope.ScenePath,
+                roomScope.SceneLease);
+        }
     }
 
     private static Exception? Finalizer(Exception? __exception, IDisposable? __state)
@@ -195,8 +212,11 @@ internal static class MultiplayerRestSiteCreateScopePatch
     }
 
     /// <summary>Disposes the player scope first, then restores the shared scene cache entry.</summary>
-    internal sealed class RoomScope(IDisposable? playerScope, IDisposable? sceneLease) : IDisposable
+    internal sealed class RoomScope(IDisposable? playerScope, IDisposable? sceneLease, string? scenePath = null) : IDisposable
     {
+        internal RemoteRoomSceneLease? SceneLease => sceneLease as RemoteRoomSceneLease;
+        internal string? ScenePath => scenePath;
+
         public void Dispose()
         {
             playerScope?.Dispose();

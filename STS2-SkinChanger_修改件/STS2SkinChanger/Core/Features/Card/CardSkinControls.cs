@@ -64,6 +64,152 @@ internal static class CardSkinControls
         AccessTools.Field(typeof(NCardHighlight), "_shaderMaterial");
     private static Texture2D? _normalTextBackgroundCoverTexture;
 
+    static CardSkinControls()
+    {
+        SignatureCardPresentation.ReleaseNormalPresentationHandler = ReleaseNormalPresentationForExternal;
+        SignatureCardPresentation.RestoreBaselineHandler = RestoreCapturedBaselineForExternalRecovery;
+        SignatureCardPresentation.ExternalNodeStateChangedHandler = RefreshExternallyChangedCardNode;
+        SkinService.CardCatalogRefreshedHandler = RefreshAfterExternalCatalogChange;
+    }
+
+    private static string ExternalSignatureLibOffHint()
+    {
+        var lang = ModLocalization.CurrentLanguage;
+        if (lang.StartsWith("zht", StringComparison.OrdinalIgnoreCase))
+        {
+            return "（異畫庫已關閉，暫顯原版）";
+        }
+
+        if (lang.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+        {
+            return "（异画库已关闭，暂显原版）";
+        }
+
+        return " (SignatureLib Off - showing vanilla)";
+    }
+
+    private static void ReleaseNormalPresentationForExternal(NCard card)
+    {
+        ReleaseSelectedPresentation(card);
+        ApplyBuiltInOverlay(card, null);
+        CardSurfaceView.Release(card);
+    }
+
+    private static void RestoreCapturedBaselineForExternalRecovery(NCard card)
+    {
+        if (!GodotObject.IsInstanceValid(card) || card.IsQueuedForDeletion() || card.Model == null)
+        {
+            return;
+        }
+
+        if (BaselineLayouts.TryGetValue(card, out var baseline) && baseline.BelongsTo(card.Model))
+        {
+            baseline.Restore();
+        }
+    }
+
+    private static void RefreshExternallyChangedCardNode(NCard card)
+    {
+        if (!GodotObject.IsInstanceValid(card) || card.IsQueuedForDeletion() || card.Model == null)
+        {
+            return;
+        }
+
+        var ownership = ExternalCardVisualBridge.GetOwnership(card);
+        ApplySelectedPresentation(card, ownership);
+        ApplySelectedPortraitToNode(card, ownership);
+        StatefulCardArtView.Apply(card, ownership);
+        ExternalCardVisualBridge.SynchronizeProvider(card);
+        UpdateLibrarySourceIndicators(card);
+        if (card.GetParent() is NInspectCardScreen inspectScreen && GodotObject.IsInstanceValid(inspectScreen))
+        {
+            CardInspectSkinControls.Sync(inspectScreen);
+        }
+    }
+
+    private static void RefreshAfterExternalCatalogChange(IReadOnlySet<string>? changedGroupIds)
+    {
+        if (Godot.Engine.GetMainLoop() is not SceneTree tree ||
+            tree.Root == null ||
+            !GodotObject.IsInstanceValid(tree.Root))
+        {
+            return;
+        }
+
+        foreach (var node in Descendants(tree.Root).ToArray())
+        {
+            if (node is NCardLibrary library && GodotObject.IsInstanceValid(library))
+            {
+                var selector = FindToolbarSelector(library);
+                var currentGroupId = selector?.GetMeta(GroupMeta, string.Empty).AsString();
+                if (selector != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(currentGroupId) && FindGroup(currentGroupId) != null)
+                    {
+                        Populate(selector, currentGroupId);
+                    }
+                    else
+                    {
+                        ShowFirstAvailableGroup(selector);
+                    }
+                }
+
+                var priorityOverlay = library.GetNodeOrNull<Control>(PriorityOverlayName);
+                if (selector != null && priorityOverlay is { Visible: true })
+                {
+                    BuildPriorityOverlay(library, selector, priorityOverlay);
+                }
+
+                foreach (var card in Descendants(library).OfType<NCard>().ToArray())
+                {
+                    if (!GodotObject.IsInstanceValid(card) || card.Model == null)
+                    {
+                        continue;
+                    }
+
+                    if (changedGroupIds == null || changedGroupIds.Count == 0 ||
+                        changedGroupIds.Any(groupId => SkinService.CardBelongsToGroup(card.Model, groupId)))
+                    {
+                        RefreshCardSkin(card);
+                    }
+                    else
+                    {
+                        UpdateLibrarySourceIndicators(card);
+                    }
+                }
+
+                CardPoolFilterPortraits.Sync(library);
+            }
+            else if (node is NInspectCardScreen inspectScreen && GodotObject.IsInstanceValid(inspectScreen))
+            {
+                RefreshInspectScreenAfterExternalCatalogChange(inspectScreen, changedGroupIds);
+            }
+        }
+    }
+
+    internal static void RefreshInspectScreenAfterExternalCatalogChange(
+        NInspectCardScreen inspectScreen,
+        IReadOnlySet<string>? changedGroupIds)
+    {
+        var inspectCard = inspectScreen.GetNodeOrNull<NCard>("Card");
+        if (inspectCard?.Model != null &&
+            (changedGroupIds == null || changedGroupIds.Count == 0 ||
+             changedGroupIds.Any(groupId => SkinService.CardBelongsToGroup(inspectCard.Model, groupId))))
+        {
+            var decision = SkinService.ResolveCardVisualDecision(inspectCard.Model, inspectCard);
+            if (decision.Mode == CardSignatureMode.FollowExternal)
+            {
+                SignatureCardPresentation.SynchronizeCardNode(inspectCard);
+            }
+            else
+            {
+                RefreshCardSkin(inspectCard);
+            }
+        }
+
+        CardInspectSkinControls.Sync(inspectScreen);
+    }
+
     private static HBoxContainer? FindToolbarSelector(NCardLibrary screen) =>
         screen.GetNodeOrNull<HBoxContainer>($"{LibraryToolbarParentPath}/{ToolbarName}/{SelectorName}");
 
@@ -241,11 +387,13 @@ internal static class CardSkinControls
             return;
         }
 
+        var isExtLibOff = SkinService.IsCardExternalSignatureDisabledByLib(card.Model, card);
         var inheritedText = card.Model.Rarity == CardRarity.Ancient && !card.Model.Pool.IsColorless &&
                             SkinService.GetCardOverrideSelection(card.Model).Equals(
                                 SkinService.InheritCardSelectionId, StringComparison.OrdinalIgnoreCase)
             ? InheritedSelectionText(card.Model) : null;
         var signature = ModLocalization.CurrentLanguage + "\n" + displayGroupId + "\n" + inheritedText + "\n" +
+                        isExtLibOff + "\n" +
                         string.Join("\n", sources.Select(source =>
                             $"{source.OptionId}:{source.Enabled}:{source.ColorIndex}:{source.IsCurrent}"));
         var indicatorParent = card.GetNodeOrNull<Control>("%CardContainer") ?? card;
@@ -257,7 +405,7 @@ internal static class CardSkinControls
         }
 
         RemoveSourceIndicators(card);
-        var tooltip = BuildSourceTooltip(sources, inheritedText);
+        var tooltip = BuildSourceTooltip(sources, inheritedText, isExtLibOff);
         const float tabHeight = 12f;
         const float tabBottomInset = 36f;
         var height = sources.Count * tabHeight;
@@ -302,15 +450,24 @@ internal static class CardSkinControls
         }
     }
 
-    private static string BuildSourceTooltip(IReadOnlyList<CardSkinSourceState> sources, string? inheritedText)
+    private static string BuildSourceTooltip(
+        IReadOnlyList<CardSkinSourceState> sources,
+        string? inheritedText,
+        bool isExtLibOff)
     {
         var lines = new List<string>();
         var current = sources.FirstOrDefault(source => source.IsCurrent);
         if (current != null)
         {
-            lines.Add(string.Format(
+            var currentLine = string.Format(
                 ModLocalization.Get(ModText.CurrentCardSource),
-                ModLocalization.DisplayOptionName(current.Name)));
+                ModLocalization.DisplayOptionName(current.Name));
+            if (isExtLibOff)
+            {
+                currentLine += ExternalSignatureLibOffHint();
+            }
+
+            lines.Add(currentLine);
             if (inheritedText != null) lines.Add(inheritedText);
         }
 
@@ -391,6 +548,7 @@ internal static class CardSkinControls
 
     public static void RestoreBaselineLayout(NCard card)
     {
+        SignatureCardPresentation.PrepareForBaselineOrReuse(card, isReuse: false);
         CardSurfaceView.Release(card);
         StatefulCardArtView.BeforeRefresh(card, reload: true);
         if (PresentationLayouts.TryGetValue(card, out var presentation))
@@ -427,6 +585,7 @@ internal static class CardSkinControls
 
     internal static void ReleasePresentationForReuse(NCard card)
     {
+        SignatureCardPresentation.PrepareForBaselineOrReuse(card, isReuse: true);
         CardSurfaceView.Release(card);
         // Pool return clears _model directly; set_Model also assigns the new model BEFORE
         // Reload. Restore while the old model still owns this snapshot, or hidden text and
@@ -522,6 +681,7 @@ internal static class CardSkinControls
         // UpdateVisuals. Exported skin packs also patch this boundary. The first tree entry is
         // before _Ready, so only restore nodes whose current model has a captured native layout.
         if (!HasCurrentCardLayout(card)) return;
+        SignatureCardPresentation.SynchronizeCardNode(card);
         var ownership = ExternalCardVisualBridge.GetOwnership(card);
         // Tree entry does not reset native visuals. Keep the current hover/fade state instead
         // of restoring the old Reload snapshot; the guard removes unselected provider reentry
@@ -1174,6 +1334,13 @@ internal static class CardSkinControls
             return;
         }
 
+        // In FollowExternal mode, SignatureLib owns card portrait replacement (including box-only signatures).
+        if (SignatureCardPresentation.ShouldYieldPortraitToExternalSignature(card))
+        {
+            CardSurfaceView.Release(card);
+            return;
+        }
+
         // CardModel.Portrait 的 getter 已被 Priority.Last 的 Postfix 接管，这里拿到的已是换肤后的贴图。
         var portrait = card.Model.Portrait;
         var presentation = SkinService.GetCardPresentation(card.Model);
@@ -1818,13 +1985,13 @@ internal static class CardSkinControls
         }).CallDeferred();
     }
 
-    private static Dictionary<NCard, (CardModel Model, string Selection)>? CaptureCardSelections(NCardLibrary screen, string groupId)
+    private static Dictionary<NCard, (CardModel Model, string RefreshKey)>? CaptureCardSelections(NCardLibrary screen, string groupId)
     {
         try
         {
             return Descendants(screen).OfType<NCard>()
                 .Where(card => GodotObject.IsInstanceValid(card) && card.Model != null && SkinService.CardBelongsToGroup(card.Model, groupId))
-                .ToDictionary(card => card, card => (card.Model!, SkinService.GetEffectiveCardSelection(card.Model!)));
+                .ToDictionary(card => card, card => (card.Model!, SkinService.GetCardLibraryRefreshKey(card.Model!, card)));
         }
         catch (Exception exception)
         {
@@ -1867,7 +2034,7 @@ internal static class CardSkinControls
     }
 
     private static void RefreshVisibleCards(NCardLibrary screen, string groupId,
-        IReadOnlyDictionary<NCard, (CardModel Model, string Selection)>? before = null)
+        IReadOnlyDictionary<NCard, (CardModel Model, string RefreshKey)>? before = null)
     {
         try
         {
@@ -1884,7 +2051,7 @@ internal static class CardSkinControls
 
                 if (before != null && before.TryGetValue(card, out var old) &&
                     ReferenceEquals(old.Model, card.Model) &&
-                    old.Selection.Equals(SkinService.GetEffectiveCardSelection(card.Model), StringComparison.OrdinalIgnoreCase))
+                    old.RefreshKey.Equals(SkinService.GetCardLibraryRefreshKey(card.Model, card), StringComparison.OrdinalIgnoreCase))
                 {
                     // Coverage/priority colors may change even when this card keeps its winner.
                     UpdateLibrarySourceIndicators(card);
@@ -2162,6 +2329,13 @@ internal static class CardInspectSkinControls
             dropdown,
             popup.GetItemIndex(checked((int)id)));
         popup.PopupHide += () => RestorePreview(screen);
+        screen.VisibilityChanged += () =>
+        {
+            if (!screen.Visible)
+            {
+                RestorePreview(screen);
+            }
+        };
         dropdown.ItemSelected += index => ApplySelection(
             screen,
             selector,
@@ -2303,13 +2477,31 @@ internal static class CardInspectSkinControls
         SkinService.SetIndividualCardSkinSelectorPosition(normalized.X, normalized.Y);
     }
 
+    private const string SignatureSwitchHiddenMeta = "sc_hidden_signature_switch";
+
     public static void Sync(NInspectCardScreen screen)
     {
         var selector = screen.GetNodeOrNull<HBoxContainer>(SelectorName);
-        var card = screen.GetNodeOrNull<NCard>("Card")?.Model;
-        if (selector == null || card == null)
+        var cardNode = screen.GetNodeOrNull<NCard>("Card");
+        var card = cardNode?.Model;
+        if (cardNode != null && card != null && selector == null)
+        {
+            SyncSignatureSwitchVisibility(screen, cardNode, card);
+            return;
+        }
+
+        if (selector == null || cardNode == null || card == null)
         {
             return;
+        }
+
+        if (screen.HasMeta(PreviewCardMeta) &&
+            !screen.GetMeta(PreviewCardMeta, string.Empty).AsString()
+                .Equals(card.Id.ToString(), StringComparison.OrdinalIgnoreCase))
+        {
+            screen.RemoveMeta(PreviewCardMeta);
+            screen.RemoveMeta(PreviewOptionMeta);
+            SkinService.ClearInspectNodePreview(cardNode);
         }
 
         var dropdown = selector.GetNode<OptionButton>(DropdownName);
@@ -2318,12 +2510,73 @@ internal static class CardInspectSkinControls
         dropdown.Clear();
         dropdown.TooltipText = string.Empty;
         var selected = SkinService.GetCardOverrideSelection(card);
-        dropdown.AddItem(SelectionDisplayName(selected, card));
+        var displayText = SelectionDisplayName(selected, card);
+        if (SkinService.IsCardExternalSignatureDisabledByLib(card, cardNode))
+        {
+            var suffix = ModLocalization.CurrentLanguage.StartsWith("zht", StringComparison.OrdinalIgnoreCase)
+                ? "（異畫庫已關閉）"
+                : ModLocalization.CurrentLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
+                    ? "（异画库已关闭）"
+                    : " (SignatureLib Off)";
+            displayText += suffix;
+            dropdown.TooltipText = displayText;
+        }
+
+        dropdown.AddItem(displayText);
         dropdown.SetItemMetadata(0, selected);
         dropdown.Select(0);
         SkinWorkshopEntry.RefreshSelectionColor(dropdown);
         selector.SetMeta(UpdatingMeta, false);
         selector.Visible = true;
+        SyncSignatureSwitchVisibility(screen, cardNode, card);
+    }
+
+    internal static void SyncSignatureSwitchVisibility(
+        NInspectCardScreen screen,
+        NCard cardNode,
+        CardModel card)
+    {
+        var signatureSwitch = screen.GetNodeOrNull<CanvasItem>("%SignatureSwitch");
+        if (signatureSwitch == null || !GodotObject.IsInstanceValid(signatureSwitch))
+        {
+            return;
+        }
+
+        var decision = SkinService.ResolveCardVisualDecision(card, cardNode);
+        var allowExternalArrow = decision.Mode == CardSignatureMode.FollowExternal;
+        var cardId = card.Id.Entry;
+        var hasMarker = signatureSwitch.HasMeta(SignatureSwitchHiddenMeta);
+        var hiddenForCardId = hasMarker
+            ? signatureSwitch.GetMeta(SignatureSwitchHiddenMeta, string.Empty).AsString()
+            : string.Empty;
+
+        if (allowExternalArrow)
+        {
+            if (hasMarker)
+            {
+                if (decision.ExternalEnabled &&
+                    string.Equals(hiddenForCardId, cardId, StringComparison.OrdinalIgnoreCase))
+                {
+                    signatureSwitch.Visible = true;
+                }
+
+                signatureSwitch.RemoveMeta(SignatureSwitchHiddenMeta);
+            }
+
+            return;
+        }
+
+        if (signatureSwitch.Visible)
+        {
+            signatureSwitch.SetMeta(SignatureSwitchHiddenMeta, cardId);
+            signatureSwitch.Visible = false;
+        }
+        else if (hasMarker &&
+                 (!decision.ExternalEnabled ||
+                  !string.Equals(hiddenForCardId, cardId, StringComparison.OrdinalIgnoreCase)))
+        {
+            signatureSwitch.RemoveMeta(SignatureSwitchHiddenMeta);
+        }
     }
 
     private static void PopulateOptions(
@@ -2338,8 +2591,9 @@ internal static class CardInspectSkinControls
         }
 
         var cardId = card.Id.ToString();
+        var optionsCacheKey = $"{cardId}\n{SkinService.CardCatalogGeneration}";
         if (selector.GetMeta(OptionsCardMeta, string.Empty).AsString().Equals(
-                cardId,
+                optionsCacheKey,
                 StringComparison.OrdinalIgnoreCase))
         {
             return;
@@ -2378,7 +2632,7 @@ internal static class CardInspectSkinControls
         // single rows, so the popup draws through the shared colored list. The collapsed button
         // keeps its own SkinWorkshopEntry coloring, hence colorSelection: false.
         PresetChoiceColoring.Attach(dropdown, SkinOptionStylePolicy.IsAccented, colorSelection: false);
-        selector.SetMeta(OptionsCardMeta, cardId);
+        selector.SetMeta(OptionsCardMeta, optionsCacheKey);
         selector.SetMeta(UpdatingMeta, false);
     }
 
@@ -2413,11 +2667,16 @@ internal static class CardInspectSkinControls
             return;
         }
 
-        var card = screen.GetNodeOrNull<NCard>("Card")?.Model;
-        if (card == null || index < 0 || index >= dropdown.ItemCount)
+        var cardNode = screen.GetNodeOrNull<NCard>("Card");
+        var card = cardNode?.Model;
+        if (cardNode == null || card == null || index < 0 || index >= dropdown.ItemCount)
         {
             return;
         }
+
+        screen.RemoveMeta(PreviewCardMeta);
+        screen.RemoveMeta(PreviewOptionMeta);
+        SkinService.ClearInspectNodePreview(cardNode);
 
         var optionId = dropdown.GetItemMetadata(index).AsString();
         if (SkinWorkshopEntry.Open(optionId, screen, SkinService.GetCardInheritedGroupId(card) ?? "", () => Sync(screen), cards: true)) return;
@@ -2474,23 +2733,33 @@ internal static class CardInspectSkinControls
 
         screen.SetMeta(PreviewCardMeta, cardId);
         screen.SetMeta(PreviewOptionMeta, optionId);
+        SkinService.SetInspectNodePreview(cardNode, cardId, optionId);
         try
         {
             SkinService.WithCardPreviewSelection(
                 card,
                 optionId,
                 () => CardSkinControls.RefreshCardSkin(cardNode));
+            SyncSignatureSwitchVisibility(screen, cardNode, card);
         }
         catch (Exception exception)
         {
             screen.RemoveMeta(PreviewCardMeta);
             screen.RemoveMeta(PreviewOptionMeta);
+            SkinService.ClearInspectNodePreview(cardNode);
+            SyncSignatureSwitchVisibility(screen, cardNode, card);
             ModLog.Error("预览单卡皮肤失败：" + exception);
         }
     }
 
     private static void RestorePreview(NInspectCardScreen screen)
     {
+        var cardNode = screen.GetNodeOrNull<NCard>("Card");
+        if (cardNode != null)
+        {
+            SkinService.ClearInspectNodePreview(cardNode);
+        }
+
         if (!screen.HasMeta(PreviewOptionMeta))
         {
             return;
@@ -2500,7 +2769,6 @@ internal static class CardInspectSkinControls
         screen.RemoveMeta(PreviewCardMeta);
         screen.RemoveMeta(PreviewOptionMeta);
 
-        var cardNode = screen.GetNodeOrNull<NCard>("Card");
         if (cardNode?.Model?.Id.ToString().Equals(
                 previewCardId,
                 StringComparison.OrdinalIgnoreCase) != true)
@@ -2515,6 +2783,13 @@ internal static class CardInspectSkinControls
         catch (Exception exception)
         {
             ModLog.Error("恢复单卡皮肤预览失败：" + exception);
+        }
+        finally
+        {
+            if (cardNode.Model != null)
+            {
+                SyncSignatureSwitchVisibility(screen, cardNode, cardNode.Model);
+            }
         }
     }
 
@@ -2587,11 +2862,21 @@ internal static class CardInspectSkinDisplayPatch
         // the grid here, after that final write, including upgrade/arrow navigation.
         if (__instance.GetNodeOrNull<NCard>("Card") is { Model: not null } card)
         {
+            SignatureCardPresentation.SynchronizeCardNode(card);
             CardSkinControls.ApplySelectedPortraitToNode(card, ExternalCardVisualBridge.GetOwnership(card));
             ExternalCardVisualBridge.SynchronizeProvider(card);
         }
         CardInspectSkinControls.Sync(__instance);
     }
+}
+
+[FeaturePatch(FeatureIds.Card)]
+[HarmonyPatch(typeof(NInspectCardScreen), "SetCard")]
+internal static class CardInspectSkinSetCardPatch
+{
+    [HarmonyPriority(Priority.Last)]
+    private static void Postfix(NInspectCardScreen __instance) =>
+        CardInspectSkinControls.Sync(__instance);
 }
 
 [FeaturePatch(FeatureIds.Card)]
@@ -2789,7 +3074,8 @@ internal static class CardLayoutFinalPatch
     private static void Postfix(NCard __instance, System.Reflection.MethodBase __originalMethod, object[] __args)
     {
         // 基线已在 Priority.First 的 Postfix 中捕获，避免把其他 Mod 后置
-        // 修改过的卡框误当成原版。这里最后只做当前所有者的呈现。
+        // 修改过的卡框误当成原版。这里先同步外部异画节点作用域，再做当前所有者的呈现。
+        SignatureCardPresentation.SynchronizeCardNode(__instance);
         var externalOwnership = ExternalCardVisualBridge.GetOwnership(__instance);
         CardSkinControls.ApplySelectedPresentation(__instance, externalOwnership);
         CardSkinControls.ApplySelectedPortraitToNode(__instance, externalOwnership);

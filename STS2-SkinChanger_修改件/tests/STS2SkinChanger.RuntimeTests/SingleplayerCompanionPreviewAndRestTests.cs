@@ -16,8 +16,9 @@ internal static class SingleplayerCompanionPreviewAndRestTests
         VerifyCharSelectFollowOwnerPckCompanionPreview();
         VerifyRestSitePoroResolutionLayoutAndWiring();
         VerifyRestSiteTomPoroHandoff();
+        VerifyRedHoodRestSitePoroSuppression();
         Console.WriteLine(
-            "Singleplayer companion preview & rest-site tests passed: PCK follow-owner preview (base/variant/decoupled guard), RestSite Poro binding/layout/wiring, and Tom<->Poro handoff visibility.");
+            "Singleplayer companion preview & rest-site tests passed: PCK follow-owner preview (base/variant/decoupled guard), RestSite Poro binding/layout/wiring, Tom<->Poro handoff visibility, and RedHood decoupled rest-site Poro suppression.");
     }
 
     private static void VerifyCharSelectFollowOwnerPckCompanionPreview()
@@ -169,31 +170,28 @@ internal static class SingleplayerCompanionPreviewAndRestTests
 
     private static void VerifyRestSitePoroResolutionLayoutAndWiring()
     {
-        // 1. Necrobinder = Jerry (or any non-RedHood skin), Osty = independent Poro -> resolves Poro skin ID at RestSite.
+        // 1. Necrobinder = Jerry (or any non-RedHood skin), Osty = independent Poro -> resolves Poro skin ID at RestSite (local and teammate).
         Require(
             PoroVariantBridge.ResolveRestSiteSkinId(
-                localOwner: true,
                 isNecrobinder: true,
                 decoupled: true,
                 localProviderVariantId: "redhood_bot01",
                 localImpostorSkinId: null) == "redhood_bot01",
-            "本地亡灵契约师单独选魄罗（本体选杰瑞或其它皮肤）时，火堆必须解析出魄罗骨架 ID。");
+            "亡灵契约师单独选魄罗（本体选杰瑞或其它皮肤）时，火堆必须解析出魄罗骨架 ID（本机与队友同路径）。");
 
         Require(
             PoroVariantBridge.ResolveRestSiteSkinId(
-                localOwner: true,
                 isNecrobinder: true,
                 decoupled: true,
                 localProviderVariantId: "redhood_maid_bot01",
                 localImpostorSkinId: null) == "redhood_maid_bot01",
-            "本地亡灵契约师单独选女仆魄罗时，火堆必须解析出女仆魄罗骨架 ID。");
+            "亡灵契约师单独选女仆魄罗时，火堆必须解析出女仆魄罗骨架 ID。");
 
         // 2. TomAndJerry companion compat must yield cleanly when Poro is selected (both combat and RestSite).
         Require(
             TomJerryOstyCompat.ResolveSelection(
-                scopedOsty: null,
+                manualPetSkin: null,
                 scopedOwner: null,
-                localOwner: true,
                 decoupled: true,
                 localOsty: SkinCatalog.BaseOptionId,
                 localOwnerSelection: TomJerryOstyCompat.ProviderId,
@@ -201,21 +199,18 @@ internal static class SingleplayerCompanionPreviewAndRestTests
                 localProviderVariantId: "redhood_bot01") == null,
             "本体选杰瑞、奥斯提单独选魄罗时，剑客汤姆随从兼容层必须让位，由魄罗桥接接管。");
 
-        // 3. Follow-owner / vanilla / impostor / remote / non-Necrobinder must return null so other owners keep control.
+        // 3. Follow-owner / vanilla / impostor / non-Necrobinder must return null so other owners keep control.
         Require(
-            PoroVariantBridge.ResolveRestSiteSkinId(true, true, decoupled: false, "redhood_bot01", null) == null,
+            PoroVariantBridge.ResolveRestSiteSkinId(true, decoupled: false, "redhood_bot01", null) == null,
             "跟随模式下火堆不应触发独立魄罗覆盖。");
         Require(
-            PoroVariantBridge.ResolveRestSiteSkinId(true, true, decoupled: true, null, null) == null,
+            PoroVariantBridge.ResolveRestSiteSkinId(true, decoupled: true, null, null) == null,
             "奥斯提选原版时火堆应保持原版骨手。");
         Require(
-            PoroVariantBridge.ResolveRestSiteSkinId(true, true, decoupled: true, "redhood_bot01", "ground_defect") == null,
+            PoroVariantBridge.ResolveRestSiteSkinId(true, decoupled: true, "redhood_bot01", "ground_defect") == null,
             "已选独立冒充者皮肤时火堆不应被魄罗覆盖。");
         Require(
-            PoroVariantBridge.ResolveRestSiteSkinId(localOwner: false, true, decoupled: true, "redhood_bot01", null) == null,
-            "远端联机玩家不走本机火堆魄罗分支。");
-        Require(
-            PoroVariantBridge.ResolveRestSiteSkinId(true, isNecrobinder: false, decoupled: true, "redhood_bot01", null) == null,
+            PoroVariantBridge.ResolveRestSiteSkinId(isNecrobinder: false, decoupled: true, "redhood_bot01", null) == null,
             "非亡灵契约师角色在火堆不得挂载魄罗。");
 
         // 4. Layout symmetry for unflipped vs already-flipped (odd seat) RestSite characters.
@@ -390,12 +385,177 @@ internal static class SingleplayerCompanionPreviewAndRestTests
             "让位给作者火堆汤姆时应移除切换器节点、清除保存标记且保持原版奥斯提隐藏。");
     }
 
+    private static void VerifyRedHoodRestSitePoroSuppression()
+    {
+        // 1. Predicate: Follow-owner allows RedHood's PoroRestSkin; explicit GameDefault / Tom / Poro / Impostor suppresses it.
+        Require(
+            !RedHoodCompanionCompat.ShouldSuppressAuthorRestPoro(
+                isNecrobinder: true,
+                companionSelectionDecoupled: false,
+                ostySelection: SkinCatalog.BaseOptionId,
+                localProviderVariantId: null,
+                localImpostorSkinId: null),
+            "跟随角色皮肤模式下，小红帽的作者火堆魄罗 PoroRestSkin 应正常显示。");
+        Require(
+            RedHoodCompanionCompat.ShouldSuppressAuthorRestPoro(
+                isNecrobinder: true,
+                companionSelectionDecoupled: true,
+                ostySelection: SkinCatalog.BaseOptionId,
+                localProviderVariantId: null,
+                localImpostorSkinId: null),
+            "明确选择「游戏默认」（decoupled=true, __base__）时，必须压制小红帽的作者火堆魄罗并显回原版奥斯提。");
+        Require(
+            RedHoodCompanionCompat.ShouldSuppressAuthorRestPoro(
+                isNecrobinder: true,
+                companionSelectionDecoupled: true,
+                ostySelection: TomJerryOstyCompat.ProviderId,
+                localProviderVariantId: null,
+                localImpostorSkinId: null),
+            "奥斯提选汤姆时必须压制小红帽的作者火堆魄罗。");
+        Require(
+            RedHoodCompanionCompat.ShouldSuppressAuthorRestPoro(
+                isNecrobinder: true,
+                companionSelectionDecoupled: true,
+                ostySelection: SkinCatalog.BaseOptionId,
+                localProviderVariantId: "redhood_maid_bot01",
+                localImpostorSkinId: null),
+            "奥斯提选独立魄罗变体时必须压制小红帽的作者火堆魄罗，由切换器统一挂载。");
+        Require(
+            !RedHoodCompanionCompat.ShouldSuppressAuthorRestPoro(
+                isNecrobinder: false,
+                companionSelectionDecoupled: true,
+                ostySelection: SkinCatalog.BaseOptionId,
+                localProviderVariantId: null,
+                localImpostorSkinId: null),
+            "非亡灵契约师角色不应触发作者火堆魄罗压制。");
+
+        // 2. State machine: RedHood Decorate hid vanilla Osty and added visible PoroRestSkin.
+        //    (a) Enter RestSite with explicit GameDefault -> PoroRestSkin hidden, vanilla Osty restored visible.
+        var host = new FakeAuthorRestPoroHost(authorPoroVisible: true, ostyVisible: false);
+        RedHoodCompanionCompat.ReconcileAuthorRestPoro(host, suppressAuthorPoro: true, hasSwitcherActor: false);
+        Require(!host.AuthorPoroVisible && host.AuthorPoroSuppressed &&
+                host.OriginalOstyVisible && host.RestoredOstyForSuppressedPoro,
+            "骨妹选小红帽 + 奥斯提明确选「游戏默认」进火堆时，必须隐藏 PoroRestSkin 并恢复原版奥斯提可见。");
+
+        //    (b) Hot-switch back to Follow inside RestSite -> PoroRestSkin restored, vanilla Osty hidden again (no overlap).
+        RedHoodCompanionCompat.ReconcileAuthorRestPoro(host, suppressAuthorPoro: false, hasSwitcherActor: false);
+        Require(host.AuthorPoroVisible && !host.AuthorPoroSuppressed &&
+                !host.OriginalOstyVisible && !host.RestoredOstyForSuppressedPoro,
+            "火堆内从「游戏默认」切回「跟随角色皮肤」时，应恢复 PoroRestSkin 并重新隐藏原版奥斯提防叠画。");
+
+        //    (c) Follow -> Tom -> GameDefault -> Follow on the SAME node:
+        //        Step 1 (Follow -> Tom): suppress hides PoroRestSkin & restores Osty so coordinator saves true before mounting Tom.
+        RedHoodCompanionCompat.ReconcileAuthorRestPoro(host, suppressAuthorPoro: true, hasSwitcherActor: false);
+        Require(!host.AuthorPoroVisible && host.OriginalOstyVisible,
+            "从跟随切到汤姆前，应先隐藏 PoroRestSkin 并恢复原版奥斯提显隐供协调器记录。");
+        var coordHost = new FakeRestSiteHost(initialOstyVisible: host.OriginalOstyVisible);
+        Require(RestSiteCompanionCoordinator.Apply(coordHost, RestSiteCompanionTarget.Tom(TomJerryOstyCompat.ProviderId)),
+            "切到汤姆应挂载成功并隐藏原版奥斯提。");
+        host.OriginalOstyVisible = coordHost.OriginalOstyVisible;
+        //        Step 2 (Tom -> GameDefault): PoroRestSkin stays hidden, Tom removed, vanilla Osty returns visible.
+        RedHoodCompanionCompat.ReconcileAuthorRestPoro(host, suppressAuthorPoro: true, hasSwitcherActor: true);
+        RestSiteCompanionCoordinator.Apply(coordHost, RestSiteCompanionTarget.GameDefault);
+        host.OriginalOstyVisible = coordHost.OriginalOstyVisible;
+        Require(!host.AuthorPoroVisible && host.OriginalOstyVisible && coordHost.ActiveActorCount == 0,
+            "从汤姆切到显式「游戏默认」时，PoroRestSkin 必须保持隐藏且原版奥斯提恢复可见。");
+        //        Step 3 (GameDefault -> Follow): coordinator yields AuthorOwned, PoroRestSkin returns and Osty hides.
+        Require(RestSiteCompanionCoordinator.ResolveTarget(null, null, hasAuthorRestTom: false, hasAuthorRestPoro: true) ==
+                RestSiteCompanionTarget.AuthorOwned,
+            "跟随模式下存在作者火堆魄罗时，协调器目标应解析为 AuthorOwned。");
+        RestSiteCompanionCoordinator.Apply(coordHost, RestSiteCompanionTarget.AuthorOwned);
+        RedHoodCompanionCompat.ReconcileAuthorRestPoro(host, suppressAuthorPoro: false, hasSwitcherActor: false);
+        Require(host.AuthorPoroVisible && !host.OriginalOstyVisible,
+            "切回跟随角色皮肤后应恢复 PoroRestSkin 并隐藏原版奥斯提。");
+
+        // 3. Issue 4 regression (#550): Pre-selected independent Poro mounted on RestSite _Ready,
+        //    then RedHood deferred Decorate -> HideSpines hides SkinChangerPoroRest (a SpineSprite) and
+        //    shows PoroRestSkin -> AfterRestSiteDecorate re-invokes coordinator -> SkinChangerPoroRest
+        //    MUST be restored visible while PoroRestSkin and vanilla Osty both remain hidden.
+        var hideSpinesCoordHost = new FakeRestSiteHost(initialOstyVisible: true);
+        Require(RestSiteCompanionCoordinator.Apply(hideSpinesCoordHost, RestSiteCompanionTarget.Poro("redhood_bot01")),
+            "进火堆 _Ready 时预选独立魄罗应挂载成功。");
+        Require(hideSpinesCoordHost.MountedPoroSkinId == "redhood_bot01" &&
+                hideSpinesCoordHost.PoroActorVisible &&
+                !hideSpinesCoordHost.OriginalOstyVisible,
+            "挂载后独立魄罗应可见且原版奥斯提已隐藏。");
+
+        // Simulate RedHood deferred Decorate -> HideSpines hiding every SpineSprite (including SkinChangerPoroRest)
+        // and adding visible author PoroRestSkin.
+        hideSpinesCoordHost.PoroActorVisible = false;
+        hideSpinesCoordHost.OriginalOstyVisible = false;
+        var hideSpinesAuthorHost = new FakeAuthorRestPoroHost(authorPoroVisible: true, ostyVisible: false);
+
+        // Simulate AfterRestSiteDecorate -> BindCharacter: suppress author Poro, then Apply Poro target.
+        RedHoodCompanionCompat.ReconcileAuthorRestPoro(hideSpinesAuthorHost, suppressAuthorPoro: true, hasSwitcherActor: true);
+        var poroAttachBeforeRebind = hideSpinesCoordHost.PoroAttachCount;
+        Require(RestSiteCompanionCoordinator.Apply(hideSpinesCoordHost, RestSiteCompanionTarget.Poro("redhood_bot01")),
+            "RedHood 延迟 Decorate 后重绑已挂载的独立魄罗应返回成功。");
+        Require(hideSpinesCoordHost.PoroActorVisible &&
+                hideSpinesCoordHost.PoroAttachCount == poroAttachBeforeRebind &&
+                !hideSpinesAuthorHost.AuthorPoroVisible &&
+                !hideSpinesCoordHost.OriginalOstyVisible &&
+                !hideSpinesAuthorHost.OriginalOstyVisible,
+            "模拟 RedHood HideSpines 隐藏 SkinChangerPoroRest 后，重绑必须恢复独立魄罗可见且不重复重建，同时保持 PoroRestSkin 与原版奥斯提均隐藏。");
+
+        // Defensive parity for Tom actor visibility restoration as well.
+        var hiddenTomHost = new FakeRestSiteHost(initialOstyVisible: true);
+        Require(RestSiteCompanionCoordinator.Apply(hiddenTomHost, RestSiteCompanionTarget.Tom(TomJerryOstyCompat.ProviderId)),
+            "挂载独立汤姆应成功。");
+        hiddenTomHost.TomActorVisible = false;
+        var tomAttachBeforeRebind = hiddenTomHost.TomAttachCount;
+        Require(RestSiteCompanionCoordinator.Apply(hiddenTomHost, RestSiteCompanionTarget.Tom(TomJerryOstyCompat.ProviderId)) &&
+                hiddenTomHost.TomActorVisible &&
+                hiddenTomHost.TomAttachCount == tomAttachBeforeRebind &&
+                !hiddenTomHost.OriginalOstyVisible,
+            "已挂载的独立汤姆若被外部隐藏，重绑时也必须恢复其可见性。");
+
+        // 4. Wiring verification: RedHood Decorate must have AfterRestSiteDecorate Postfix,
+        //    RestSiteCompanionCoordinator.BindCharacter must invoke RedHood author-poro reconciliation,
+        //    and NodeHost must wire EnsurePoroActorVisible / EnsureTomActorVisible to bridge helpers.
+        var afterDecorate = AccessTools.DeclaredMethod(typeof(RedHoodCompanionCompat), "AfterRestSiteDecorate")
+            ?? throw new InvalidOperationException("缺少 RedHoodCompanionCompat.AfterRestSiteDecorate 后置补丁。");
+        Require(
+            Calls(afterDecorate).Any(m => m.DeclaringType == typeof(RestSiteCompanionCoordinator) &&
+                                          m.Name == nameof(RestSiteCompanionCoordinator.BindCharacter)),
+            "RedHoodCompanionCompat.AfterRestSiteDecorate 必须回调 RestSiteCompanionCoordinator.BindCharacter 以兜住延迟 Decorate。");
+        var bindChar = AccessTools.DeclaredMethod(typeof(RestSiteCompanionCoordinator), nameof(RestSiteCompanionCoordinator.BindCharacter))
+            ?? throw new InvalidOperationException("找不到 RestSiteCompanionCoordinator.BindCharacter。");
+        var bindCalls = Calls(bindChar);
+        Require(
+            bindCalls.Any(m => m.DeclaringType == typeof(RedHoodCompanionCompat) &&
+                               m.Name == nameof(RedHoodCompanionCompat.ShouldSuppressAuthorRestPoroForOwner)) &&
+            bindCalls.Any(m => m.DeclaringType == typeof(RedHoodCompanionCompat) &&
+                               m.Name == nameof(RedHoodCompanionCompat.ReconcileRestSiteCompanion)),
+            "RestSiteCompanionCoordinator.BindCharacter 必须在进场与热切路径统一压制/恢复小红帽作者火堆魄罗。");
+        var nodeHostType = typeof(RestSiteCompanionCoordinator).GetNestedType("NodeHost", BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("找不到 RestSiteCompanionCoordinator.NodeHost。");
+        Require(
+            Calls(AccessTools.DeclaredMethod(nodeHostType, nameof(IRestSiteCompanionHost.EnsurePoroActorVisible))!)
+                .Any(m => m.DeclaringType == typeof(PoroVariantBridge) && m.Name == nameof(PoroVariantBridge.EnsureRestSiteActorVisible)) &&
+            Calls(AccessTools.DeclaredMethod(nodeHostType, nameof(IRestSiteCompanionHost.EnsureTomActorVisible))!)
+                .Any(m => m.DeclaringType == typeof(TomJerryOstyCompat) && m.Name == nameof(TomJerryOstyCompat.EnsureRestSiteActorVisible)),
+            "RestSiteCompanionCoordinator.NodeHost 必须把 EnsurePoroActorVisible / EnsureTomActorVisible 接到对应桥接显隐恢复入口。");
+    }
+
+    private sealed class FakeAuthorRestPoroHost(bool authorPoroVisible, bool ostyVisible)
+        : RedHoodCompanionCompat.IAuthorRestPoroHost
+    {
+        public bool HasAuthorPoro => true;
+        public bool AuthorPoroVisible { get; set; } = authorPoroVisible;
+        public bool AuthorPoroSuppressed { get; set; }
+        public bool HasOriginalOsty => true;
+        public bool OriginalOstyVisible { get; set; } = ostyVisible;
+        public bool RestoredOstyForSuppressedPoro { get; set; }
+    }
+
     private sealed class FakeRestSiteHost(bool initialOstyVisible) : IRestSiteCompanionHost
     {
         private bool _ostyVisible = initialOstyVisible;
 
         public bool HasTomActor { get; private set; }
+        public bool TomActorVisible { get; set; }
         public string? MountedPoroSkinId { get; private set; }
+        public bool PoroActorVisible { get; set; }
         public bool HasOriginalOsty => true;
         public bool? SavedOstyVisibility { get; set; }
         public bool FailNextAttach { get; set; }
@@ -428,12 +588,30 @@ internal static class SingleplayerCompanionPreviewAndRestTests
         {
             Events.Add("remove_tom");
             HasTomActor = false;
+            TomActorVisible = false;
         }
 
         public void RemovePoroActor()
         {
             Events.Add("remove_poro");
             MountedPoroSkinId = null;
+            PoroActorVisible = false;
+        }
+
+        public void EnsureTomActorVisible()
+        {
+            if (HasTomActor)
+            {
+                TomActorVisible = true;
+            }
+        }
+
+        public void EnsurePoroActorVisible()
+        {
+            if (MountedPoroSkinId != null)
+            {
+                PoroActorVisible = true;
+            }
         }
 
         public bool TryAttachTomActor()
@@ -446,6 +624,7 @@ internal static class SingleplayerCompanionPreviewAndRestTests
             }
 
             HasTomActor = true;
+            TomActorVisible = true;
             TomAttachCount++;
             return true;
         }
@@ -460,6 +639,7 @@ internal static class SingleplayerCompanionPreviewAndRestTests
             }
 
             MountedPoroSkinId = skinId;
+            PoroActorVisible = true;
             PoroAttachCount++;
             return true;
         }

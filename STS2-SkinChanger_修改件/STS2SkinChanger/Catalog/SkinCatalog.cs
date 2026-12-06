@@ -94,6 +94,8 @@ internal sealed partial class SkinCatalog : IDisposable
     private readonly IReadOnlyList<CardSkinGroup> _configuredCardGroups;
     private readonly IReadOnlyList<CardSkinOption> _pckCardOptions;
     private readonly List<CardSkinGroup> _cardGroups;
+    private List<CardSkinGroup>? _localCardGroupsSnapshot;
+    private CardCatalogEntry[] _cardCatalogEntries = [];
     private HashSet<string>? _knownCardGroups;
     private HashSet<string>? _cardTypesSharedAcrossPools;
     internal bool IsCardTypeSharedAcrossPools(string cardType) => _cardTypesSharedAcrossPools?.Contains(cardType) == true;
@@ -513,76 +515,6 @@ internal sealed partial class SkinCatalog : IDisposable
         SortGroupsAndOptions();
     }
 
-    public bool TryCreateSessionCharacterComposition(
-        string groupId,
-        IReadOnlyList<string> sourceOptionIds,
-        out string optionId)
-    {
-        optionId = BaseOptionId;
-        var group = _groups.FirstOrDefault(candidate => candidate.Id.Equals(
-            groupId,
-            StringComparison.OrdinalIgnoreCase));
-        if (group == null || !IsCharacterAppearanceGroup(group.Id))
-        {
-            return false;
-        }
-
-        var available = CharacterSkinCompositionPolicy.ResolveAvailableSourceIds(
-            sourceOptionIds,
-            GetRawCharacterOptions(groupId).Select(option => option.Id));
-        if (available.Count == 0)
-        {
-            return false;
-        }
-        if (available.Count == 1)
-        {
-            optionId = available[0];
-            return true;
-        }
-
-        var sessionOptionId = CharacterSkinCompositionPolicy.CreateSessionId(
-            groupId,
-            available);
-        optionId = sessionOptionId;
-        if (group.Options.Any(option => option.Id.Equals(
-                sessionOptionId,
-                StringComparison.OrdinalIgnoreCase)))
-        {
-            return true;
-        }
-
-        var composition = new CharacterSkinComposition
-        {
-            Id = optionId,
-            GroupId = group.Id,
-            Name = "Session composition",
-            SourceOptionIds = available.ToList()
-        };
-        if (!TryBuildCompositionOption(group, composition, session: true, out var sessionOption))
-        {
-            optionId = BaseOptionId;
-            return false;
-        }
-
-        group.Options.Add(sessionOption);
-        return true;
-    }
-
-    public IReadOnlyList<string> ClearSessionCharacterCompositions()
-    {
-        var affectedGroups = _groups
-            .Where(group => group.Options.RemoveAll(option =>
-                option.IsSessionComposition) > 0)
-            .Select(group => group.Id)
-            .ToArray();
-        if (affectedGroups.Length > 0)
-        {
-            SortGroupsAndOptions();
-        }
-
-        return affectedGroups;
-    }
-
     public IReadOnlySet<string> CardProviderRoots => _cardGroups
         .SelectMany(group => group.Options)
         .Select(option => option.ProviderRootPath)
@@ -717,146 +649,6 @@ internal sealed partial class SkinCatalog : IDisposable
 
         bytes = _gameArchive.ReadFile(resourcePath);
         return true;
-    }
-
-    public bool TryAddSessionVisualProvider(
-        string optionId,
-        string optionName,
-        string pckPath,
-        string expectedGroupId,
-        IReadOnlyDictionary<string, VisualResourceBinding> resourceBindings,
-        out string error)
-    {
-        error = string.Empty;
-        if (_groups.SelectMany(group => group.Options).Any(option =>
-                option.Id.Equals(optionId, StringComparison.OrdinalIgnoreCase)))
-        {
-            error = "外观选项已存在。";
-            return false;
-        }
-
-        PckArchive? archive = null;
-        PckResourceIndex? index = null;
-        try
-        {
-            archive = PckArchive.Open(pckPath);
-            index = PckResourceIndex.Build(
-                new SkinModDescriptor(optionId, optionName, pckPath, false),
-                archive,
-                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-                remapFilter: null);
-            archive = null;
-            SkinGroup discoveredGroup;
-            if (resourceBindings.Count > 0)
-            {
-                var boundAssets = new Dictionary<string, ResourceAsset>(
-                    StringComparer.OrdinalIgnoreCase);
-                foreach (var binding in resourceBindings)
-                {
-                    if (!IsSafeOnlineResourceRootForGroup(binding.Key, expectedGroupId))
-                    {
-                        error = $"联机资源映射不属于角色 {expectedGroupId}：{binding.Key}。";
-                        return false;
-                    }
-
-                    var asset = new ResourceAsset(binding.Value.SourcePath);
-                    foreach (var resourcePath in binding.Value.Files)
-                    {
-                        if (!index.Archive.Contains(resourcePath))
-                        {
-                            error = $"安全资源包缺少映射文件：{resourcePath}。";
-                            return false;
-                        }
-                        asset.AddFile(index.Archive, resourcePath);
-                    }
-                    if (asset.Files.Count > 0)
-                    {
-                        boundAssets[binding.Key] = asset;
-                    }
-                }
-
-                discoveredGroup = new SkinGroup(
-                    expectedGroupId,
-                    TryGetPrimaryGroup(resourceBindings.Keys.FirstOrDefault() ?? string.Empty)
-                        ?.DisplayName ?? expectedGroupId);
-                discoveredGroup.Options.Add(new SkinOption(
-                    optionId,
-                    optionName,
-                    boundAssets,
-                    ProviderId: optionId));
-            }
-            else
-            {
-                var discovered = BuildGroups([index], _baselineIndexes);
-                var matchingGroups = discovered
-                    .Where(group => group.Id.Equals(expectedGroupId, StringComparison.OrdinalIgnoreCase))
-                    .ToArray();
-                if (matchingGroups.Length != 1 || matchingGroups[0].Options.Count != 1)
-                {
-                    error = "安全资源包未形成匹配的角色外观。";
-                    return false;
-                }
-                discoveredGroup = matchingGroups[0];
-            }
-
-            var target = _groups.FirstOrDefault(group => group.Id.Equals(
-                expectedGroupId,
-                StringComparison.OrdinalIgnoreCase));
-            if (!IsCharacterAppearanceOption(discoveredGroup.Options[0]))
-            {
-                error = "找不到对应的角色外观分组。";
-                return false;
-            }
-
-            // A player may not have any local skin for this character. In that case the normal
-            // catalog has no group yet, but an online-only provider must still be attachable.
-            if (target == null)
-            {
-                target = new SkinGroup(discoveredGroup.Id, discoveredGroup.DisplayName);
-                _groups.Add(target);
-            }
-
-            target.Options.Add(discoveredGroup.Options[0]);
-            target.Options.Sort((left, right) => string.Compare(
-                left.Name,
-                right.Name,
-                StringComparison.CurrentCultureIgnoreCase));
-            _cosmeticIndexes.Add(index);
-            _providerPackFiles.Clear();
-            index = null;
-            return true;
-        }
-        catch (Exception exception)
-        {
-            error = exception.GetBaseException().Message;
-            return false;
-        }
-        finally
-        {
-            index?.Dispose();
-            archive?.Dispose();
-        }
-    }
-
-    public IReadOnlyList<string> RemoveSessionVisualProvider(string optionId)
-    {
-        var affectedGroups = _groups
-            .Where(group => group.Options.RemoveAll(option => option.Id.Equals(
-                optionId,
-                StringComparison.OrdinalIgnoreCase)) > 0)
-            .Select(group => group.Id)
-            .ToArray();
-        foreach (var index in _cosmeticIndexes.Where(index => index.Mod.Id.Equals(
-                     optionId,
-                     StringComparison.OrdinalIgnoreCase)).ToArray())
-        {
-            _cosmeticIndexes.Remove(index);
-            _providerPackFiles.Clear();
-            index.Dispose();
-        }
-        _groups.RemoveAll(group => group.Options.Count == 0);
-
-        return affectedGroups;
     }
 
     public IReadOnlySet<string> GetSelectedLocalizationProviderIds(
@@ -2546,17 +2338,30 @@ internal sealed partial class SkinCatalog : IDisposable
     /// </summary>
     public bool IsCompanionOnlyProviderSelection(
         string providerId,
-        IReadOnlyDictionary<string, string> selections)
+        IReadOnlyDictionary<string, string> selections) =>
+        IsCompanionOnlyProviderSelection(providerId, [selections]);
+
+    /// <summary>
+    /// Evaluates companion-only status across all active player selection maps (local config plus
+    /// any manually overridden teammates). If this machine uses pack B only as a companion while
+    /// manually assigning pack B to a teammate's body, pack B has a non-companion owner and must
+    /// remain eligible for runtime activation.
+    /// </summary>
+    public bool IsCompanionOnlyProviderSelection(
+        string providerId,
+        IEnumerable<IReadOnlyDictionary<string, string>> selectionSets)
     {
+        var maps = selectionSets as IReadOnlyCollection<IReadOnlyDictionary<string, string>> ??
+                   selectionSets.ToArray();
         // Derived from the selections themselves rather than from the provider's owned-group list:
         // some packs (Orchis) advertise only the owner character in their runtime group table while
         // still shipping summon assets, and that made this check return false exactly when the pack
         // was chosen through the summon only.
         var usedByCompanion = Groups
             .Where(group => IsCompanionGroup(group.Id))
-            .Any(group =>
+            .Any(group => maps.Any(selections =>
                 selections.TryGetValue(group.Id, out var companionSelection) &&
-                SelectionUsesProvider(group.Id, companionSelection, providerId));
+                SelectionUsesProvider(group.Id, companionSelection, providerId)));
         if (!usedByCompanion)
         {
             return false;
@@ -2564,9 +2369,9 @@ internal sealed partial class SkinCatalog : IDisposable
 
         return Groups
             .Where(group => !IsCompanionGroup(group.Id))
-            .All(group =>
+            .All(group => maps.All(selections =>
                 !selections.TryGetValue(group.Id, out var selectedId) ||
-                !SelectionUsesProvider(group.Id, selectedId, providerId));
+                !SelectionUsesProvider(group.Id, selectedId, providerId)));
     }
 
     public bool IsCharacterAppearanceGroup(string groupId)
@@ -2917,6 +2722,11 @@ internal sealed partial class SkinCatalog : IDisposable
 
         foreach (var option in group.Options)
         {
+            if (option.IsExternalSignature)
+            {
+                continue;
+            }
+
             var identity = FindProviderIdentity(option.ProviderId ?? option.Id);
             if (identity != null && ProviderInstanceIdentityPolicy.IsOptionSelectionAlias(
                     identity.ManifestId,
@@ -4365,7 +4175,8 @@ internal sealed partial class SkinCatalog : IDisposable
             var selectedOptions = priorityStacks.TryGetValue(group.Id, out var priorityIds)
                 ? priorityIds
                     .Select(id => group.Options.FirstOrDefault(option =>
-                        option.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))
+                        option.Id.Equals(id, StringComparison.OrdinalIgnoreCase) &&
+                        !option.IsExternalSignature))
                     .Where(option => option != null)
                     .Cast<CardSkinOption>()
                     .ToArray()
@@ -4374,7 +4185,8 @@ internal sealed partial class SkinCatalog : IDisposable
                 selections.TryGetValue("cards:" + group.Id, out var selectedId))
             {
                 var legacySelected = group.Options.FirstOrDefault(option =>
-                    option.Id.Equals(selectedId, StringComparison.OrdinalIgnoreCase));
+                    option.Id.Equals(selectedId, StringComparison.OrdinalIgnoreCase) &&
+                    !option.IsExternalSignature);
                 if (legacySelected != null)
                 {
                     selectedOptions = [legacySelected];
@@ -4421,7 +4233,9 @@ internal sealed partial class SkinCatalog : IDisposable
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var option = CardGroups.SelectMany(group => group.Options)
-                .FirstOrDefault(candidate => candidate.Id.Equals(selection, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(candidate =>
+                    candidate.Id.Equals(selection, StringComparison.OrdinalIgnoreCase) &&
+                    !candidate.IsExternalSignature);
             if (option != null)
             {
                 selectedProviderIds.Add(option.ProviderId ?? option.Id);
@@ -5393,6 +5207,132 @@ internal sealed partial class SkinCatalog : IDisposable
             group.Options.Sort((left, right) =>
                 string.Compare(left.Name, right.Name, StringComparison.CurrentCultureIgnoreCase));
         }
+
+        _cardCatalogEntries = cardEntries;
+        _localCardGroupsSnapshot = _cardGroups.Select(CloneCardGroup).ToList();
+    }
+
+    public void ReplaceExternalCardSignatureOptions(
+        IReadOnlyList<ExternalSignatureCatalogEntry> externalEntries)
+    {
+        var baseGroups = _localCardGroupsSnapshot ??
+                         _cardGroups
+                             .Select(group =>
+                             {
+                                 var clone = new CardSkinGroup(group.Id, group.DisplayName);
+                                 clone.Options.AddRange(group.Options.Where(option => !option.IsExternalSignature));
+                                 return clone;
+                             })
+                             .Where(group => group.Options.Count > 0)
+                             .ToList();
+
+        var groups = baseGroups.ToDictionary(
+            group => group.Id,
+            CloneCardGroup,
+            StringComparer.OrdinalIgnoreCase);
+
+        if (externalEntries.Count > 0 && _cardCatalogEntries.Length > 0)
+        {
+            var cardsByKey = new Dictionary<string, List<CardCatalogEntry>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var card in _cardCatalogEntries)
+            {
+                var key = !string.IsNullOrWhiteSpace(card.ModelId) ? card.ModelId : card.TypeName;
+                if (!cardsByKey.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    cardsByKey.Add(key, list);
+                }
+
+                list.Add(card);
+            }
+
+            var emptyNormal = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var emptyAncient = new Dictionary<string, AncientCardPortrait>(StringComparer.OrdinalIgnoreCase);
+            foreach (var external in externalEntries)
+            {
+                var byGroup = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var pair in external.CoveredModelNames)
+                {
+                    if (!cardsByKey.TryGetValue(pair.Key, out var matchedCards))
+                    {
+                        continue;
+                    }
+
+                    foreach (var card in matchedCards)
+                    {
+                        var modelKey = !string.IsNullOrWhiteSpace(card.ModelId) ? card.ModelId : card.TypeName;
+                        var primaryGroupId = card.FilterGroupId.Equals(
+                            card.CatalogGroupId,
+                            StringComparison.OrdinalIgnoreCase)
+                            ? card.CatalogGroupId
+                            : card.FilterGroupId;
+                        AddExternalCoverage(byGroup, primaryGroupId, modelKey, pair.Value);
+
+                        if (card.IsCharacterPool &&
+                            card.FilterGroupId.Equals("ancients", StringComparison.OrdinalIgnoreCase))
+                        {
+                            AddExternalCoverage(byGroup, card.PoolGroupId, modelKey, pair.Value);
+                            AddExternalCoverage(byGroup, "ancients", modelKey, pair.Value);
+                        }
+                    }
+                }
+
+                foreach (var groupPair in byGroup)
+                {
+                    var option = new CardSkinOption(
+                        external.OptionId,
+                        external.DisplayName,
+                        emptyNormal,
+                        emptyAncient)
+                    {
+                        ExternalSignatureRawId = external.RawSignatureId,
+                        ExternalSignatureModelNames = groupPair.Value
+                    };
+                    AddCardOption(groups, groupPair.Key, option);
+                }
+            }
+        }
+
+        _cardGroups.Clear();
+        _cardGroups.AddRange(groups.Values
+            .Where(group => group.Options.Count > 0)
+            .OrderBy(group => GroupSortOrder(group.Id))
+            .ThenBy(group => group.DisplayName, StringComparer.CurrentCultureIgnoreCase));
+        foreach (var group in _cardGroups)
+        {
+            group.Options.Sort((left, right) =>
+                string.Compare(left.Name, right.Name, StringComparison.CurrentCultureIgnoreCase));
+        }
+    }
+
+    private static void AddExternalCoverage(
+        IDictionary<string, Dictionary<string, string>> byGroup,
+        string groupId,
+        string modelId,
+        string localizedName)
+    {
+        if (string.IsNullOrWhiteSpace(groupId))
+        {
+            return;
+        }
+
+        if (!byGroup.TryGetValue(groupId, out var models))
+        {
+            models = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            byGroup.Add(groupId, models);
+        }
+
+        if (!models.ContainsKey(modelId))
+        {
+            models[modelId] = localizedName;
+        }
+    }
+
+    private static CardSkinGroup CloneCardGroup(CardSkinGroup source)
+    {
+        var clone = new CardSkinGroup(source.Id, source.DisplayName);
+        clone.Options.AddRange(source.Options);
+        return clone;
     }
 
     private static IReadOnlyDictionary<string, string> BuildUniqueCardTypesByStem(
@@ -10669,6 +10609,10 @@ internal sealed record CardSkinOption(
         Presentations ?? new Dictionary<string, CardPresentationDefinition>(StringComparer.OrdinalIgnoreCase);
     public IReadOnlyDictionary<string, string> CardNames { get; init; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    public string? ExternalSignatureRawId { get; init; }
+    public IReadOnlyDictionary<string, string> ExternalSignatureModelNames { get; init; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    public bool IsExternalSignature => !string.IsNullOrWhiteSpace(ExternalSignatureRawId);
 
     public string GetNameForCard(string cardType) => CardNames.GetValueOrDefault(cardType) ?? Name;
 
@@ -10699,6 +10643,14 @@ internal sealed record CardSkinOption(
             presentations[pair.Key] = pair.Value;
         }
         var names = new Dictionary<string, string>(CardNames, StringComparer.OrdinalIgnoreCase);
+        var externalModelNames = new Dictionary<string, string>(
+            ExternalSignatureModelNames,
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in other.ExternalSignatureModelNames)
+        {
+            externalModelNames[pair.Key] = pair.Value;
+        }
+
         var surfaces = new Dictionary<string, CardSurfaceDefinition>(CardSurfaces, StringComparer.OrdinalIgnoreCase);
         foreach (var pair in other.CardSurfaces) surfaces[pair.Key] = pair.Value;
         foreach (var pair in other.CardNames)
@@ -10713,6 +10665,8 @@ internal sealed record CardSkinOption(
             Assets = assets,
             CardPresentations = presentations,
             CardNames = names,
+            ExternalSignatureRawId = ExternalSignatureRawId ?? other.ExternalSignatureRawId,
+            ExternalSignatureModelNames = externalModelNames,
             CardSurfaces = surfaces,
             ProviderRootPath = ProviderRootPath ?? other.ProviderRootPath,
             ProviderId = ProviderId ?? other.ProviderId,
@@ -10744,6 +10698,7 @@ internal sealed record CardCatalogEntry(
 {
     public bool IsCharacterPool { get; init; }
     public bool IsGameCard { get; init; }
+    public string? ModelId { get; init; }
 }
 
 internal sealed record AncientCardPortrait(string? NormalPortrait, string? AncientPortrait);

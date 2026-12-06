@@ -24,6 +24,48 @@ if (args is ["--test-pack-selection-cache"])
     return;
 }
 
+if (args is ["--test-run-load-and-portraits"])
+{
+    try { RunLoadReadinessAndPortraitTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
+if (args is ["--test-osty-placement-and-inspect-signature"])
+{
+    try { OstyPlacementAndInspectSignatureTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
+if (args is ["--test-merchant-room-ownership-gate"])
+{
+    try { MerchantRoomLocalSlotOwnershipGateTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
+if (args is ["--test-companion-revive-ownership-gate"])
+{
+    try { CompanionReviveOwnershipGateTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
+if (args is ["--test-companion-hit-and-inline-gate"])
+{
+    try { CompanionCombatHitAndInlineGateTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
+if (args is ["--test-inspect-signature-switch-click"])
+{
+    try { InspectSignatureSwitchClickTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
 if (args is ["--test-relic-bundle-residency"])
 {
     try { RelicBundleResidencyTests.Run(); }
@@ -336,6 +378,12 @@ if (args.Length == 1 && args[0] == "--test-card-portrait-session")
     return;
 }
 
+if (args.Length == 1 && args[0] == "--test-signature-card-compat")
+{
+    SignatureCardCompatTests.Run();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--test-provider-assembly-reuse")
 {
     ProviderAssemblyReuseTests.Run();
@@ -510,11 +558,6 @@ if (args.Length == 1 && args[0] == "--test-multiplayer-retries")
     return;
 }
 
-if (args.Length == 1 && args[0] == "--test-multiplayer-sources")
-{
-    MultiplayerSourceTests.Run();
-    return;
-}
 if (args.Length == 1 && args[0] == "--test-multiplayer-hands")
 {
     MultiplayerSourceTests.Run(handsOnly: true);
@@ -1061,7 +1104,6 @@ Gate.Run("IntrinsicPreviewTests", () => IntrinsicPreviewTests.Run());
 Gate.Run("AnimatorPatchDiscoveryTests", () => AnimatorPatchDiscoveryTests.Run());
 Gate.Run("MultiplayerAppearanceIdentityTests", () => MultiplayerAppearanceIdentityTests.Run());
 Gate.Run("MultiplayerAppearanceIdentityTests", () => MultiplayerAppearanceIdentityTests.Run(testRetries: true));
-Gate.Run("MultiplayerSourceTests", () => MultiplayerSourceTests.Run());
 Gate.Run("MultiplayerSourceTests", () => MultiplayerSourceTests.Run(handsOnly: true));
 Gate.Run("MultiplayerAppearanceIdentityTests", () => MultiplayerAppearanceIdentityTests.Run(testHands: true));
 Gate.Run("OptionalCharacterVfxTests", () => OptionalCharacterVfxTests.Run());
@@ -1255,17 +1297,6 @@ var skinServiceType = typeof(Entry).Assembly.GetType("STS2SkinChanger.Core.SkinS
                       throw new InvalidOperationException("找不到 SkinService 类型。");
 var skinConfigType = typeof(Entry).Assembly.GetType("STS2SkinChanger.Core.SkinConfig") ??
                      throw new InvalidOperationException("找不到 SkinConfig 类型。");
-var multiplayerSyncType = typeof(Entry).Assembly.GetType(
-                              "STS2SkinChanger.Core.MultiplayerSkinSync") ??
-                          throw new InvalidOperationException("找不到联机皮肤同步类型。");
-var sendChangesProperty = skinConfigType.GetProperty(
-                              "MultiplayerSkinSyncEnabled",
-                              BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) ??
-                          throw new InvalidOperationException("找不到发送皮肤改变配置。");
-var receiveChangesProperty = skinConfigType.GetProperty(
-                                 "LoadOtherPlayersCustomSkins",
-                                 BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) ??
-                             throw new InvalidOperationException("找不到接收皮肤改变配置。");
 var skinConfigBackingField = skinServiceType.GetField(
                                  "<Config>k__BackingField",
                                  BindingFlags.Static | BindingFlags.NonPublic) ??
@@ -1275,164 +1306,34 @@ var configLoadedField = skinServiceType.GetField(
                             BindingFlags.Static | BindingFlags.NonPublic) ??
                         throw new InvalidOperationException("找不到 SkinService 配置加载状态。");
 var testConfig = Activator.CreateInstance(skinConfigType) ??
-                 throw new InvalidOperationException("无法建立隔离的联机测试配置。");
+                 throw new InvalidOperationException("无法建立隔离的测试配置。");
 skinConfigBackingField.SetValue(null, testConfig);
 configLoadedField.SetValue(null, true);
-var appendCapabilityTrailer = multiplayerSyncType.GetMethod(
-                                  "AppendCapabilityTrailer",
-                                  BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) ??
-                              throw new InvalidOperationException("找不到联机能力握手写入方法。");
-var readCapabilityTrailer = multiplayerSyncType.GetMethod(
-                                "TryReadCapabilityTrailer",
-                                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) ??
-                            throw new InvalidOperationException("找不到联机能力握手读取方法。");
+var multiplayerSyncType = typeof(Entry).Assembly.GetType(
+                              "STS2SkinChanger.Core.MultiplayerSkinSync") ??
+                          throw new InvalidOperationException("找不到联机皮肤类型。");
+var legacyCompatType = typeof(Entry).Assembly.GetType(
+                           "STS2SkinChanger.Core.LegacySkinSyncCompat") ??
+                       throw new InvalidOperationException("找不到旧版联机包只收兼容类型。");
+var legacyMessageType = typeof(Entry).Assembly.GetType(
+                            "STS2SkinChanger.Core.LegacySkinChangerNetMessage") ??
+                        throw new InvalidOperationException("找不到旧版联机消息接收壳类型。");
 var getAvailableSelectionMaps = multiplayerSyncType.GetMethod(
                                     "GetAvailableSelectionMaps",
                                     BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) ??
-                                throw new InvalidOperationException("找不到远端玩家皮肤映射读取方法。");
-var sessionSelectionType = typeof(Entry).Assembly.GetType(
-                               "STS2SkinChanger.Core.SessionCharacterSelection") ??
-                           throw new InvalidOperationException("找不到联机玩家皮肤快照类型。");
-var characterCombatTransformType = typeof(Entry).Assembly.GetType(
-                                       "STS2SkinChanger.Core.CharacterCombatTransform") ??
-                                   throw new InvalidOperationException("找不到角色局内外观参数类型。");
-var availableSelectionsField = multiplayerSyncType.GetField(
-                                   "AvailableSelections",
-                                   BindingFlags.Static | BindingFlags.NonPublic) ??
-                               throw new InvalidOperationException("找不到联机玩家皮肤快照缓存。");
-
-var multiplayerModeProperty = skinConfigType.GetProperty("MultiplayerSkinMode")!;
-// The legacy toggles are migration inputs. All three current display modes announce
-// this player's appearance; only Shared applies announcements from other players.
-foreach (var mode in new[] { 0, 1, 2 })
+                                throw new InvalidOperationException("找不到联机手动皮肤映射读取方法。");
+if (legacyCompatType.GetMethod("EnsureRegistered", BindingFlags.Static | BindingFlags.NonPublic) == null ||
+    !typeof(INetMessage).IsAssignableFrom(legacyMessageType))
 {
-    multiplayerModeProperty.SetValue(testConfig, mode);
-    sendChangesProperty.SetValue(testConfig, false);
-    receiveChangesProperty.SetValue(testConfig, false);
-    var writer = new PacketWriter();
-    appendCapabilityTrailer.Invoke(null, [writer]);
-    object?[] readArguments = [writer.Buffer, (byte)0];
-    if (writer.BitPosition != 72 || readCapabilityTrailer.Invoke(null, readArguments) is not true ||
-        readArguments[1] is not byte protocolVersion || protocolVersion != 9 ||
-        System.Text.Encoding.ASCII.GetString(writer.Buffer, 0, 8) != "GSCAP09!")
-        throw new InvalidOperationException($"联机显示模式 {mode} 必须保留当前协议的能力握手。");
-    object?[] invalidRead = [Array.Empty<byte>(), (byte)0];
-    if (readCapabilityTrailer.Invoke(null, invalidRead) is not false)
-        throw new InvalidOperationException("不含能力标记的原版数据不能被识别为支持同步。");
+    throw new InvalidOperationException("旧版联机包只收兼容契约不完整。");
 }
-
-var netMessageType = typeof(Entry).Assembly.GetType(
-                         "STS2SkinChanger.Core.SkinChangerNetMessage") ??
-                     throw new InvalidOperationException("找不到 Skin Changer 联机消息。");
-var sourceManifestField = netMessageType.GetField(
-                              "SourceOptionManifest",
-                              BindingFlags.Instance | BindingFlags.Public |
-                              BindingFlags.NonPublic) ??
-                          throw new InvalidOperationException(
-                              "联机消息没有携带合并皮肤的有序来源。");
-var netMessage = Activator.CreateInstance(netMessageType) ??
-                 throw new InvalidOperationException("无法建立联机消息测试对象。");
-netMessageType.GetField("ProtocolVersion")!.SetValue(netMessage, (byte)9);
-netMessageType.GetField("Kind")!.SetValue(
-    netMessage,
-    Enum.ToObject(netMessageType.GetField("Kind")!.FieldType, 1));
-netMessageType.GetField("PlayerNetId")!.SetValue(netMessage, 42UL);
-netMessageType.GetField("CharacterId")!.SetValue(netMessage, "REGENT");
-netMessageType.GetField("GroupId")!.SetValue(netMessage, "character:regent");
-netMessageType.GetField("OptionId")!.SetValue(netMessage, "composition:test");
-sourceManifestField.SetValue(netMessage, "[\"primary\",\"fallback\"]");
-netMessageType.GetField("TransformManifest")!.SetValue(netMessage, "{}");
-var messageWriter = new PacketWriter();
-netMessageType.GetMethod("Serialize")!.Invoke(netMessage, [messageWriter]);
-var messageReader = new PacketReader();
-messageReader.Reset(messageWriter.Buffer);
-var decodedMessage = Activator.CreateInstance(netMessageType) ??
-                     throw new InvalidOperationException("无法建立联机消息读取对象。");
-netMessageType.GetMethod("Deserialize")!.Invoke(decodedMessage, [messageReader]);
-if (sourceManifestField.GetValue(decodedMessage) as string !=
-    "[\"primary\",\"fallback\"]")
-{
-    throw new InvalidOperationException("合并皮肤来源没有按顺序完成联机消息往返。");
-}
-
-var tryParseSourceManifest = multiplayerSyncType.GetMethod(
-                                 "TryParseSourceOptionManifest",
-                                 BindingFlags.Static | BindingFlags.Public |
-                                 BindingFlags.NonPublic) ??
-                             throw new InvalidOperationException(
-                                 "缺少联机合并皮肤来源校验入口。");
-var serializeSourceManifest = multiplayerSyncType.GetMethod(
-                                  "SerializeSourceOptionManifest",
-                                  BindingFlags.Static | BindingFlags.Public |
-                                  BindingFlags.NonPublic) ??
-                              throw new InvalidOperationException(
-                                  "缺少本机皮肤来源清单生成入口。");
-if (serializeSourceManifest.Invoke(null, [Array.Empty<string>()]) as string != "[]" ||
-    serializeSourceManifest.Invoke(null, [new[] { "single-skin" }]) as string !=
-    "[\"single-skin\"]")
-{
-    throw new InvalidOperationException(
-        "游戏原皮必须广播空来源，普通皮肤必须广播唯一来源。");
-}
-object?[] validSourceArguments = ["[\"installed-a\",\"missing-b\",\"installed-c\"]", null];
-if (tryParseSourceManifest.Invoke(null, validSourceArguments) is not true ||
-    validSourceArguments[1] is not IReadOnlyList<string> validSources ||
-    !validSources.SequenceEqual(["installed-a", "missing-b", "installed-c"]))
-{
-    throw new InvalidOperationException("合法的合并皮肤来源顺序没有被保留。");
-}
-
-foreach (var invalidManifest in new[]
-         {
-             "[\"valid\",\"\"]",
-             "[\"duplicate\",\"DUPLICATE\"]",
-             System.Text.Json.JsonSerializer.Serialize(
-                 Enumerable.Range(0, 65).Select(index => $"skin-{index}").ToArray()),
-             new string('x', 32769)
-         })
-{
-    object?[] invalidSourceArguments = [invalidManifest, null];
-    if (tryParseSourceManifest.Invoke(null, invalidSourceArguments) is not false)
-    {
-        throw new InvalidOperationException(
-            "联机合并皮肤来源校验接受了空项、重复项或超限数据。");
-    }
-}
-
-var staleTransforms = Activator.CreateInstance(
-                          typeof(Dictionary<,>).MakeGenericType(
-                              typeof(string),
-                              characterCombatTransformType),
-                          StringComparer.OrdinalIgnoreCase) ??
-                      throw new InvalidOperationException("无法建立联机玩家外观参数快照。");
-var staleSelection = Activator.CreateInstance(
-                         sessionSelectionType,
-                         "REGENT",
-                         "character:regent",
-                         "provider:test",
-                         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                         {
-                             ["character:regent"] = "provider:test"
-                         },
-                         staleTransforms,
-                         true) ??
-                     throw new InvalidOperationException("无法建立联机玩家皮肤快照。");
-var availableSelections = availableSelectionsField.GetValue(null) as System.Collections.IDictionary ??
-                          throw new InvalidOperationException("联机玩家皮肤快照缓存类型不兼容。");
-availableSelections[99UL] = staleSelection;
-receiveChangesProperty.SetValue(testConfig, false);
-multiplayerModeProperty.SetValue(testConfig, 0);
 var disabledSelectionMaps = getAvailableSelectionMaps.Invoke(null, null)
                             as System.Collections.IEnumerable ??
-                            throw new InvalidOperationException("无法读取离线状态的远端皮肤映射。");
+                            throw new InvalidOperationException("无法读取离线状态的联机手动皮肤映射。");
 if (disabledSelectionMaps.Cast<object>().Any())
 {
-    throw new InvalidOperationException(
-        "未连接联机会话时仍向运行时暴露旧的远端玩家皮肤，可能继续覆盖模型或头像。");
+    throw new InvalidOperationException("未连接联机会话时不应向运行时暴露队友手动皮肤映射。");
 }
-availableSelections.Clear();
-receiveChangesProperty.SetValue(testConfig, true);
-multiplayerModeProperty.SetValue(testConfig, 1);
 var characterPreviewApply = skinServiceType.GetMethod(
     "ApplyCharacterPreviewSelection",
     BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
@@ -1864,8 +1765,6 @@ foreach (var methodName in new[]
              "GetRawCharacterOptions",
              "GetCompositionSourceOptionIds",
              "GetSelectionProviderIds",
-             "TryCreateSessionCharacterComposition",
-             "ClearSessionCharacterCompositions",
              "SelectionUsesVisualProvider"
          })
 {
@@ -1883,9 +1782,7 @@ foreach (var methodName in new[]
              "GetRawCharacterSkinOptions",
              "GetCharacterSkinCompositions",
              "SaveCharacterSkinComposition",
-             "DeleteCharacterSkinComposition",
-             "GetCharacterSelectionSourceIds",
-             "TryBuildSessionCharacterComposition"
+             "DeleteCharacterSkinComposition"
          })
 {
     if (skinServiceType.GetMethod(
@@ -2054,6 +1951,13 @@ Gate.Run("LjhcxSkinCompatTests", () => LjhcxSkinCompatTests.Run());
 Gate.Run("SingleplayerCompanionPreviewAndRestTests", () => SingleplayerCompanionPreviewAndRestTests.Run());
 Gate.Run("JoanStagePaletteTests", () => JoanStagePaletteTests.RunOffline());
 Gate.Run("CardLibraryMemoryTests", () => CardLibraryMemoryTests.Run());
+Gate.Run("SignatureCardCompatTests", () => SignatureCardCompatTests.Run());
+Gate.Run("RunLoadReadinessAndPortraitTests", () => RunLoadReadinessAndPortraitTests.Run());
+Gate.Run("OstyPlacementAndInspectSignatureTests", () => OstyPlacementAndInspectSignatureTests.Run());
+Gate.Run("MerchantRoomLocalSlotOwnershipGateTests", () => MerchantRoomLocalSlotOwnershipGateTests.Run());
+Gate.Run("CompanionReviveOwnershipGateTests", () => CompanionReviveOwnershipGateTests.Run());
+Gate.Run("CompanionCombatHitAndInlineGateTests", () => CompanionCombatHitAndInlineGateTests.Run());
+Gate.Run("InspectSignatureSwitchClickTests", () => InspectSignatureSwitchClickTests.Run());
 Console.WriteLine("Skin Changer runtime patch target tests passed.");
 Gate.Run("RequiredLibraryVisualGuardTests", () => RequiredLibraryVisualGuardTests.Run(args));
 Gate.Run("WorkshopTests", () => WorkshopTests.Run());

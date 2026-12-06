@@ -24,24 +24,19 @@ internal static class AppearanceDiagnostics
             return;
         }
 
-        ulong now;
-        try
+        var now = unchecked((ulong)System.Environment.TickCount64);
+        lock (LastLogged)
         {
-            now = Time.GetTicksMsec();
-        }
-        catch
-        {
-            now = 0;
+            if (now != 0 &&
+                LastLogged.TryGetValue(scope, out var last) &&
+                now - last < (ulong)Math.Max(0, minIntervalMsec))
+            {
+                return;
+            }
+
+            LastLogged[scope] = now;
         }
 
-        if (now != 0 &&
-            LastLogged.TryGetValue(scope, out var last) &&
-            now - last < (ulong)Math.Max(0, minIntervalMsec))
-        {
-            return;
-        }
-
-        LastLogged[scope] = now;
         ModLog.Info($"[外观诊断] {scope}: {message}");
     }
 

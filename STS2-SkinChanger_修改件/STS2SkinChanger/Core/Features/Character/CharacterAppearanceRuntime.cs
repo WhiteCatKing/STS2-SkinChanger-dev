@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Bindings.MegaSpine;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
@@ -38,6 +39,22 @@ internal enum AppearanceSelectionRequestState
 internal sealed record AppearanceSelectionRequestResult(
     AppearanceSelectionRequestState State,
     string? Error = null);
+
+internal enum PlayerRoomRefreshStatus
+{
+    NotApplicable,
+    Succeeded,
+    FailedOrPending
+}
+
+internal readonly record struct CombatRefreshOutcome(
+    IReadOnlySet<ulong> SucceededPlayers,
+    IReadOnlySet<ulong> FailedPlayers)
+{
+    internal static readonly CombatRefreshOutcome Empty = new(
+        new HashSet<ulong>(),
+        new HashSet<ulong>());
+}
 
 internal sealed record CreatureAppearanceBinding(
     SkinGroup Group,
@@ -100,6 +117,111 @@ internal static class CharacterAppearanceRuntime
         AccessTools.DeclaredMethod(typeof(NCreature), "OstyScaleToSize", [typeof(float), typeof(double)]);
     private static readonly FieldInfo? RunStateField =
         AccessTools.Field(typeof(NRun), "_state");
+    private static readonly object PendingCombatRetrySync = new();
+    private static readonly Dictionary<ulong, List<WeakReference<NCreature>>> PendingCombatRetryCreatures = [];
+
+    internal static void ClearPendingCombatRetryCreatures(ulong playerNetId)
+    {
+        lock (PendingCombatRetrySync)
+        {
+            PendingCombatRetryCreatures.Remove(playerNetId);
+        }
+    }
+
+    internal static void ClearAllPendingCombatRetryCreatures()
+    {
+        lock (PendingCombatRetrySync)
+        {
+            PendingCombatRetryCreatures.Clear();
+        }
+    }
+
+    internal static void SetPendingCombatRetryCreatures(ulong playerNetId, IEnumerable<NCreature> creatures)
+    {
+        var seen = new HashSet<NCreature>(ReferenceEqualityComparer.Instance);
+        var refs = new List<WeakReference<NCreature>>();
+        foreach (var creature in creatures)
+        {
+            if (creature != null && seen.Add(creature))
+            {
+                refs.Add(new WeakReference<NCreature>(creature));
+            }
+        }
+        lock (PendingCombatRetrySync)
+        {
+            if (refs.Count == 0)
+            {
+                PendingCombatRetryCreatures.Remove(playerNetId);
+            }
+            else
+            {
+                PendingCombatRetryCreatures[playerNetId] = refs;
+            }
+        }
+    }
+
+    internal static bool TryFilterPendingCombatRetryCreatures(
+        ulong playerNetId,
+        IReadOnlyList<NCreature> liveCreatures,
+        out NCreature[] narrowed,
+        out bool allPreviousTargetsGone)
+    {
+        List<WeakReference<NCreature>>? tracked;
+        lock (PendingCombatRetrySync)
+        {
+            if (!PendingCombatRetryCreatures.TryGetValue(playerNetId, out tracked) || tracked.Count == 0)
+            {
+                narrowed = [];
+                allPreviousTargetsGone = false;
+                return false;
+            }
+
+            tracked = [.. tracked];
+        }
+
+        var remaining = new List<NCreature>();
+        foreach (var reference in tracked)
+        {
+            if (!reference.TryGetTarget(out var target))
+            {
+                continue;
+            }
+
+            for (var i = 0; i < liveCreatures.Count; i++)
+            {
+                if (ReferenceEquals(liveCreatures[i], target))
+                {
+                    remaining.Add(target);
+                    break;
+                }
+            }
+        }
+
+        if (remaining.Count == 0)
+        {
+            ClearPendingCombatRetryCreatures(playerNetId);
+            narrowed = [];
+            allPreviousTargetsGone = true;
+            return true;
+        }
+
+        narrowed = remaining.ToArray();
+        allPreviousTargetsGone = false;
+        return true;
+    }
+
+    internal static bool IsCreatureOwnedByIndependentSummonMod(Creature? entity)
+    {
+        if (entity?.PetOwner == null || MultiplayerSkinSync.IsTeammatePlayer(entity.PetOwner))
+        {
+            return false;
+        }
+
+        var group = ContextualSkinControls.FindGroup(
+            entity.ModelId.Entry,
+            entity.Monster?.GetType().Name);
+        return group != null && OstyImpostorCompat.OwnsSummonBody(group.Id);
+    }
     private static readonly FieldInfo? RunRoomContainerField =
         AccessTools.Field(typeof(NRun), "_roomContainer");
     private static readonly FieldInfo? MapMarkerField =
@@ -236,6 +358,25 @@ internal static class CharacterAppearanceRuntime
 
         character = null!;
         return false;
+    }
+
+    internal static IReadOnlyList<(ulong PlayerId, CharacterModel Character)> GetRunPlayers()
+    {
+        try
+        {
+            if (TryGetRunState(NRun.Instance, out var runState))
+            {
+                return runState.Players
+                    .Select(player => (player.NetId, player.Character))
+                    .ToArray();
+            }
+        }
+        catch
+        {
+            // The run state can be torn down while a UI node is being freed.
+        }
+
+        return [];
     }
 
     internal static bool PlayerMatchesCharacterSelection(
@@ -715,11 +856,6 @@ internal static class CharacterAppearanceRuntime
                 optionId,
                 value,
                 save);
-            // Use the authoritative local-player lookup for the network advertisement.  The
-            // creature's owner link can briefly be null or carry a stale NetId while a combat
-            // node is being rebuilt; tying the broadcast to that transient link silently loses
-            // otherwise valid slider/drag edits.
-            MultiplayerSkinSync.OnLocalTransformChanged(creature.Entity, binding.Group.Id);
             return characterTransform;
         }
 
@@ -732,7 +868,6 @@ internal static class CharacterAppearanceRuntime
             optionId,
             value with { Scale = 1f },
             save);
-        MultiplayerSkinSync.OnLocalTransformChanged(creature.Entity, binding.Group.Id);
         return normalized with { Scale = monsterScale };
     }
 
@@ -1191,9 +1326,10 @@ internal static class CharacterAppearanceRuntime
 
             var refreshErrors = ApplyRunAppearanceRefresh(
                 affectedGroups,
-                "局内外观切换");
+                "局内外观切换",
+                out var combatOutcome);
             RefreshCurrentCharacterUi();
-            MultiplayerSkinSync.OnLocalCharacterSelectionChanged(groupId);
+            MultiplayerSkinSync.OnLocalSelectionsChanged(affectedGroups, combatOutcome);
             if (refreshErrors.Count > 0)
             {
                 var error = string.Join("; ", refreshErrors);
@@ -1214,9 +1350,14 @@ internal static class CharacterAppearanceRuntime
         }
     }
 
-    private static List<string> RefreshLiveCreatures(IReadOnlySet<string> affectedGroups)
+    private static List<string> RefreshLiveCreatures(
+        IReadOnlySet<string> affectedGroups,
+        out CombatRefreshOutcome outcome)
     {
         var errors = new List<string>();
+        var succeededPlayers = new HashSet<ulong>();
+        var failedPlayers = new HashSet<ulong>();
+        outcome = CombatRefreshOutcome.Empty;
         var room = NCombatRoom.Instance;
         if (room == null)
         {
@@ -1225,8 +1366,10 @@ internal static class CharacterAppearanceRuntime
 
         var creatures = room.CreatureNodes.ToArray();
         var rebuiltPlayerOrPet = false;
+        var failedCreaturesByPlayer = new Dictionary<ulong, List<NCreature>>();
         var affectedPlayers = creatures
-            .Where(creature => creature.Entity.Player != null)
+            .Where(creature => creature.Entity.Player != null &&
+                               !MultiplayerSkinSync.IsTeammatePlayer(creature.Entity.Player))
             .Where(creature =>
             {
                 var character = creature.Entity.Player!.Character;
@@ -1240,31 +1383,65 @@ internal static class CharacterAppearanceRuntime
 
         foreach (var creature in creatures)
         {
+            // Local selection changes never refresh teammates or teammates' companions.
+            if (MultiplayerSkinSync.IsTeammatePlayer(creature.Entity.Player) ||
+                MultiplayerSkinSync.IsTeammatePlayer(creature.Entity.PetOwner))
+            {
+                continue;
+            }
+
             var modelId = creature.Entity.ModelId.Entry;
             var typeName = creature.Entity.Player?.Character.GetType().Name ??
                            creature.Entity.Monster?.GetType().Name;
             var group = ContextualSkinControls.FindGroup(modelId, typeName);
             var directlyAffected = group != null && affectedGroups.Contains(group.Id);
             var ownerAffected = creature.Entity.PetOwner is { } owner &&
-                                affectedPlayers.Contains(owner);
+                                affectedPlayers.Contains(owner) &&
+                                (group == null ||
+                                 MultiplayerSkinSync.ResolveCompanionSelection(owner, group.Id, creature.Entity).FollowsOwnerBody);
             if (!directlyAffected && !ownerAffected)
             {
                 continue;
             }
 
+            if (IsCreatureOwnedByIndependentSummonMod(creature.Entity))
+            {
+                // Independent summon mod owns this pet body; skipping it is non-retryable and must
+                // not mark the owner as failed or force 1-second rebuild loops.
+                continue;
+            }
+
+            var ownerPlayerId = creature.Entity.Player?.NetId ?? creature.Entity.PetOwner?.NetId;
             if (HasActiveDeathAnimation(creature))
             {
                 errors.Add(modelId + ": death animation");
+                if (ownerPlayerId.HasValue)
+                {
+                    failedPlayers.Add(ownerPlayerId.Value);
+                    AddFailedCreature(failedCreaturesByPlayer, ownerPlayerId.Value, creature);
+                }
                 continue;
             }
 
             if (!TryRebuildCreatureVisuals(creature, out var error))
             {
                 errors.Add(modelId + ": " + error);
+                if (ownerPlayerId.HasValue)
+                {
+                    failedPlayers.Add(ownerPlayerId.Value);
+                    AddFailedCreature(failedCreaturesByPlayer, ownerPlayerId.Value, creature);
+                }
             }
-            else if (creature.Entity.IsPlayer || creature.Entity.PetOwner != null)
+            else
             {
-                rebuiltPlayerOrPet = true;
+                if (ownerPlayerId.HasValue)
+                {
+                    succeededPlayers.Add(ownerPlayerId.Value);
+                }
+                if (creature.Entity.IsPlayer || creature.Entity.PetOwner != null)
+                {
+                    rebuiltPlayerOrPet = true;
+                }
             }
         }
 
@@ -1273,8 +1450,35 @@ internal static class CharacterAppearanceRuntime
             RefreshPlayerAndPetLayout(room);
         }
 
+        succeededPlayers.ExceptWith(failedPlayers);
+        foreach (var playerId in succeededPlayers)
+        {
+            ClearPendingCombatRetryCreatures(playerId);
+        }
+        foreach (var (playerId, failedCreatures) in failedCreaturesByPlayer)
+        {
+            SetPendingCombatRetryCreatures(playerId, failedCreatures);
+        }
+        outcome = new CombatRefreshOutcome(succeededPlayers, failedPlayers);
         return errors;
     }
+
+    private static void AddFailedCreature(
+        Dictionary<ulong, List<NCreature>> map,
+        ulong playerId,
+        NCreature creature)
+    {
+        if (!map.TryGetValue(playerId, out var list))
+        {
+            list = [];
+            map[playerId] = list;
+        }
+
+        list.Add(creature);
+    }
+
+    internal static int RebuildSummonBodyForImpostor(string groupId) =>
+        RebuildSummonBodyForImpostor(groupId, out _);
 
     /// <summary>
     /// Mod-specific (OstyDefectImpostor): rebuild the summon's body as a plain vanilla body so that
@@ -1283,8 +1487,11 @@ internal static class CharacterAppearanceRuntime
     /// never construct its body again, so switching to its skin mid-battle used to do nothing until
     /// the next summon.
     /// </summary>
-    internal static int RebuildSummonBodyForImpostor(string groupId)
+    internal static int RebuildSummonBodyForImpostor(string groupId, out CombatRefreshOutcome outcome)
     {
+        var succeededPlayers = new HashSet<ulong>();
+        var failedPlayers = new HashSet<ulong>();
+        outcome = CombatRefreshOutcome.Empty;
         var room = NCombatRoom.Instance;
         if (room == null || string.IsNullOrWhiteSpace(groupId))
         {
@@ -1295,7 +1502,8 @@ internal static class CharacterAppearanceRuntime
         foreach (var creature in room.CreatureNodes.ToArray())
         {
             if (creature == null || !GodotObject.IsInstanceValid(creature) ||
-                creature.Entity?.PetOwner == null)
+                creature.Entity?.PetOwner == null ||
+                MultiplayerSkinSync.IsTeammatePlayer(creature.Entity.PetOwner))
             {
                 continue;
             }
@@ -1328,6 +1536,7 @@ internal static class CharacterAppearanceRuntime
                 }
             }
 
+            var ownerId = creature.Entity.PetOwner.NetId;
             var rebuiltBody = TryRebuildCreatureVisuals(
                 creature,
                 out var error,
@@ -1335,10 +1544,15 @@ internal static class CharacterAppearanceRuntime
             if (rebuiltBody)
             {
                 rebuilt++;
+                succeededPlayers.Add(ownerId);
             }
-            else if (!string.IsNullOrEmpty(error))
+            else
             {
-                ModLog.Warn($"[奥斯提] 重建召唤物身体失败：{error}");
+                failedPlayers.Add(ownerId);
+                if (!string.IsNullOrEmpty(error))
+                {
+                    ModLog.Warn($"[奥斯提] 重建召唤物身体失败：{error}");
+                }
             }
         }
 
@@ -1347,6 +1561,8 @@ internal static class CharacterAppearanceRuntime
             ModLog.Info($"[奥斯提] 已为独立 Mod 重建 {rebuilt} 只召唤物的身体（原版骨架），准备让它重建外观。");
         }
 
+        succeededPlayers.ExceptWith(failedPlayers);
+        outcome = new CombatRefreshOutcome(succeededPlayers, failedPlayers);
         return rebuilt;
     }
     /// <summary>
@@ -1385,7 +1601,7 @@ internal static class CharacterAppearanceRuntime
                     SkinCatalog.BaseOptionId,
                     StringComparison.OrdinalIgnoreCase))
             {
-                var rebuiltVanilla = RebuildSummonBodyForImpostor(groupId);
+                var rebuiltVanilla = RebuildSummonBodyForImpostor(groupId, out var vanillaOutcome);
                 if (rebuiltVanilla > 0 &&
                     ShouldReturnAfterVanillaSummonReset(
                         selection,
@@ -1396,15 +1612,17 @@ internal static class CharacterAppearanceRuntime
                         RestSiteCompanionCoordinator.RefreshActiveRestSite();
                     }
 
+                    MultiplayerSkinSync.OnLocalSelectionsChanged(groups, vanillaOutcome);
                     return;
                 }
             }
 
-            var errors = ApplyRunAppearanceRefresh(groups, "随从外观切换");
+            var errors = ApplyRunAppearanceRefresh(groups, "随从外观切换", out var combatOutcome);
             if (groupId.Equals("osty", StringComparison.OrdinalIgnoreCase))
             {
                 RestSiteCompanionCoordinator.RefreshActiveRestSite();
             }
+            MultiplayerSkinSync.OnLocalSelectionsChanged(groups, combatOutcome);
             if (errors.Count > 0)
             {
                 ModLog.Warn("随从外观已保存，但部分实战外观将在下次创建时生效：" +
@@ -1418,11 +1636,17 @@ internal static class CharacterAppearanceRuntime
     }
     private static List<string> ApplyRunAppearanceRefresh(
         IReadOnlySet<string> affectedGroups,
-        string reason)
+        string reason) =>
+        ApplyRunAppearanceRefresh(affectedGroups, reason, out _);
+
+    private static List<string> ApplyRunAppearanceRefresh(
+        IReadOnlySet<string> affectedGroups,
+        string reason,
+        out CombatRefreshOutcome combatOutcome)
     {
         FocusRuntimeProviderBehaviorsOnRunContext(affectedGroups, reason, refreshCurrentRoom: true);
 
-        var errors = RefreshLiveCreatures(affectedGroups);
+        var errors = RefreshLiveCreatures(affectedGroups, out combatOutcome);
         if (affectedGroups.Contains("kaiser_crab")) InsatiableMonsterCompat.RefreshCrabBackground();
         if (ResolveActiveCombatMonsterGroupIds().Overlaps(affectedGroups) &&
             CombatManager.Instance.IsInProgress &&
@@ -1509,23 +1733,91 @@ internal static class CharacterAppearanceRuntime
         }
     }
 
-    internal static bool RefreshPlayerAppearance(ulong playerNetId)
+    internal static bool RefreshPlayerAppearance(ulong playerNetId) =>
+        RefreshPlayerAppearance(playerNetId, out _);
+
+    internal static PlayerRoomRefreshStatus RefreshPlayerAppearanceWithStatus(ulong playerNetId)
     {
-        var handRefreshed = MultiplayerTreasureHandAppearance.RefreshPlayer(playerNetId);
+        RefreshPlayerAppearance(playerNetId, out var status);
+        return status;
+    }
+
+    internal static bool RefreshPlayerAppearance(ulong playerNetId, out PlayerRoomRefreshStatus status)
+    {
+        var handRefreshed = false;
+        var handFailed = false;
+        try
+        {
+            handRefreshed = MultiplayerTreasureHandAppearance.RefreshPlayer(playerNetId);
+        }
+        catch (Exception exception)
+        {
+            handFailed = true;
+            ModLog.Warn($"刷新联机玩家 {playerNetId} 宝箱手部失败：{exception.GetBaseException().Message}");
+        }
+
         var room = NCombatRoom.Instance;
         if (room == null)
         {
-            return handRefreshed;
+            ClearPendingCombatRetryCreatures(playerNetId);
+            var nonCombatStatus = RefreshNonCombatPlayerAppearanceWithStatus(playerNetId);
+            if (nonCombatStatus == PlayerRoomRefreshStatus.FailedOrPending || handFailed)
+            {
+                status = PlayerRoomRefreshStatus.FailedOrPending;
+                return false;
+            }
+
+            if (nonCombatStatus == PlayerRoomRefreshStatus.Succeeded || handRefreshed)
+            {
+                status = PlayerRoomRefreshStatus.Succeeded;
+                return true;
+            }
+
+            status = PlayerRoomRefreshStatus.NotApplicable;
+            return false;
+        }
+
+        var matched = room.CreatureNodes.Where(creature =>
+            creature != null &&
+            (creature.Entity.Player?.NetId == playerNetId ||
+             creature.Entity.PetOwner?.NetId == playerNetId)).ToArray();
+        if (matched.Length == 0)
+        {
+            status = PlayerRoomRefreshStatus.FailedOrPending;
+            return false;
+        }
+
+        var targets = matched;
+        if (TryFilterPendingCombatRetryCreatures(playerNetId, matched, out var narrowedTargets, out var allPreviousTargetsGone))
+        {
+            if (allPreviousTargetsGone)
+            {
+                // Every previously failed creature (e.g. a temporary summon) has left the room.
+                status = handFailed
+                    ? PlayerRoomRefreshStatus.FailedOrPending
+                    : (handRefreshed ? PlayerRoomRefreshStatus.Succeeded : PlayerRoomRefreshStatus.NotApplicable);
+                return status == PlayerRoomRefreshStatus.Succeeded;
+            }
+
+            targets = narrowedTargets;
         }
 
         var rebuilt = false;
         var failed = false;
-        foreach (var creature in room.CreatureNodes.Where(creature =>
-                     creature.Entity.Player?.NetId == playerNetId ||
-                     creature.Entity.PetOwner?.NetId == playerNetId).ToArray())
+        var skippedOwned = false;
+        var failedCreatures = new List<NCreature>();
+        foreach (var creature in targets)
         {
+            if (IsCreatureOwnedByIndependentSummonMod(creature.Entity))
+            {
+                skippedOwned = true;
+                continue;
+            }
+
             if (HasActiveDeathAnimation(creature))
             {
+                failed = true;
+                failedCreatures.Add(creature);
                 continue;
             }
 
@@ -1536,15 +1828,110 @@ internal static class CharacterAppearanceRuntime
             else
             {
                 failed = true;
+                failedCreatures.Add(creature);
                 ModLog.Warn($"刷新联机玩家 {playerNetId} 的外观失败：{error}");
             }
+        }
+
+        if (failedCreatures.Count > 0)
+        {
+            SetPendingCombatRetryCreatures(playerNetId, failedCreatures);
+        }
+        else
+        {
+            ClearPendingCombatRetryCreatures(playerNetId);
         }
 
         if (rebuilt)
         {
             RefreshPlayerAndPetLayout(room);
         }
-        return rebuilt && !failed;
+
+        if (failed || handFailed)
+        {
+            status = PlayerRoomRefreshStatus.FailedOrPending;
+            return false;
+        }
+
+        if (rebuilt || handRefreshed)
+        {
+            status = PlayerRoomRefreshStatus.Succeeded;
+            return true;
+        }
+
+        status = skippedOwned
+            ? PlayerRoomRefreshStatus.NotApplicable
+            : PlayerRoomRefreshStatus.FailedOrPending;
+        return false;
+    }
+
+    internal static bool RefreshNonCombatPlayerAppearance(ulong playerNetId) =>
+        RefreshNonCombatPlayerAppearanceWithStatus(playerNetId) == PlayerRoomRefreshStatus.Succeeded;
+
+    internal static PlayerRoomRefreshStatus ClassifyRestSiteRefreshResult(
+        Node? previous,
+        Node? refreshed) =>
+        refreshed != null && !ReferenceEquals(refreshed, previous)
+            ? PlayerRoomRefreshStatus.Succeeded
+            : PlayerRoomRefreshStatus.FailedOrPending;
+
+    internal static PlayerRoomRefreshStatus RefreshNonCombatPlayerAppearanceWithStatus(ulong playerNetId)
+    {
+        var activeRestRoom = NRestSiteRoom.Instance is { } restRoom && GodotObject.IsInstanceValid(restRoom)
+            ? restRoom
+            : null;
+        var activeMerchantRoom = NMerchantRoom.Instance is { } merchantRoom && GodotObject.IsInstanceValid(merchantRoom)
+            ? merchantRoom
+            : null;
+        if (activeRestRoom == null && activeMerchantRoom == null)
+        {
+            return PlayerRoomRefreshStatus.NotApplicable;
+        }
+
+        try
+        {
+            if (!TryGetRunState(NRun.Instance, out var runState))
+            {
+                return PlayerRoomRefreshStatus.FailedOrPending;
+            }
+
+            var player = runState.Players.FirstOrDefault(candidate => candidate.NetId == playerNetId);
+            if (player == null)
+            {
+                return PlayerRoomRefreshStatus.NotApplicable;
+            }
+
+            if (activeRestRoom != null)
+            {
+                var restCharacter = activeRestRoom.GetCharacterForPlayer(player);
+                if (restCharacter == null || !GodotObject.IsInstanceValid(restCharacter))
+                {
+                    return PlayerRoomRefreshStatus.FailedOrPending;
+                }
+
+                var refreshed = RoomPlayerAppearance.Refresh(player, restCharacter);
+                return ClassifyRestSiteRefreshResult(restCharacter, refreshed);
+            }
+
+            if (activeMerchantRoom != null)
+            {
+                if (MultiplayerMerchantPlayerVisualIsolationPatch.RequiresNativeCharacterCreation([player]))
+                {
+                    return PlayerRoomRefreshStatus.NotApplicable;
+                }
+
+                return MerchantRuntimeAppearance.TryRefreshPlayer(player, out _)
+                    ? PlayerRoomRefreshStatus.Succeeded
+                    : PlayerRoomRefreshStatus.FailedOrPending;
+            }
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn($"刷新非战斗房间玩家 {playerNetId} 外观失败：{exception.GetBaseException().Message}");
+            return PlayerRoomRefreshStatus.FailedOrPending;
+        }
+
+        return PlayerRoomRefreshStatus.NotApplicable;
     }
 
     internal static bool RefreshPlayerTransforms(ulong playerNetId)
@@ -1591,7 +1978,12 @@ internal static class CharacterAppearanceRuntime
         _fullyCenterPlayers = fullyCenterPlayers;
     }
 
-    private static void RefreshPlayerAndPetLayout(NCombatRoom room)
+    internal static bool IsLocalPlayerOsty(Creature? creature) =>
+        creature?.Monster is Osty &&
+        creature.PetOwner is { } petOwner &&
+        LocalContext.IsMe(petOwner);
+
+    internal static void RefreshPlayerAndPetLayout(NCombatRoom room)
     {
         try
         {
@@ -1610,10 +2002,14 @@ internal static class CharacterAppearanceRuntime
                 return;
             }
 
-            // Run the room layout for players and ordinary pets, then apply the game's
-            // summon offset to every Osty relative to its actual owner.
-            var ostyNodes = playersAndPets.Where(creature => creature.Entity.Monster is Osty).ToArray();
-            playersAndPets.RemoveAll(creature => creature.Entity.Monster is Osty);
+            // Only the local player's Osty uses the large summon offset relative to its owner.
+            // Teammate Ostys stay in playersAndPets so vanilla NCombatRoom.PositionPlayersAndPets
+            // keeps their compact remote pet slot, while still preserving behind-owner layer order.
+            var localOstyNodes = playersAndPets.Where(creature => IsLocalPlayerOsty(creature.Entity)).ToArray();
+            var teammateOstyNodes = playersAndPets
+                .Where(creature => creature.Entity.Monster is Osty && !IsLocalPlayerOsty(creature.Entity))
+                .ToArray();
+            playersAndPets.RemoveAll(creature => IsLocalPlayerOsty(creature.Entity));
             NCombatRoom.PositionPlayersAndPets(
                 playersAndPets,
                 _playerLayoutScaling,
@@ -1623,10 +2019,15 @@ internal static class CharacterAppearanceRuntime
                 RefreshCreatureAnchors(creature);
             }
 
-            foreach (var osty in ostyNodes)
+            foreach (var osty in localOstyNodes)
             {
                 RestoreOstyPlacement(room, osty);
                 RefreshCreatureAnchors(osty);
+            }
+
+            foreach (var teammateOsty in teammateOstyNodes)
+            {
+                EnsureOstyBehindOwner(room, teammateOsty.Entity);
             }
         }
         catch (Exception exception)
@@ -1635,8 +2036,14 @@ internal static class CharacterAppearanceRuntime
         }
     }
 
-    private static void RestoreOstyPlacement(NCombatRoom room, NCreature osty)
+    internal static void RestoreOstyPlacement(NCombatRoom room, NCreature osty)
     {
+        if (!IsLocalPlayerOsty(osty.Entity))
+        {
+            EnsureOstyBehindOwner(room, osty.Entity);
+            return;
+        }
+
         var owner = room.GetCreatureNode(osty.Entity.PetOwner?.Creature);
         var parent = osty.GetParent();
         if (owner == null || parent == null || !ReferenceEquals(parent, owner.GetParent()))
@@ -1656,9 +2063,89 @@ internal static class CharacterAppearanceRuntime
             OstyScaleAndPositionMethod.Invoke(osty, [(float)osty.Entity.MaxHp, 0d]);
         }
 
-        if (osty.GetIndex() > owner.GetIndex())
+        EnsureOstyBehindOwner(osty, owner);
+    }
+
+    internal static bool ShouldMoveOstyBehindOwner(
+        bool isOsty,
+        bool sameParent,
+        int ostyIndex,
+        int ownerIndex) =>
+        isOsty && sameParent && ostyIndex > ownerIndex;
+
+    internal static void EnsureOstyBehindOwner(NCreature? osty, NCreature? owner)
+    {
+        if (osty == null || owner == null ||
+            !GodotObject.IsInstanceValid(osty) || !GodotObject.IsInstanceValid(owner) ||
+            osty.Entity?.Monster is not Osty)
         {
-            parent.MoveChildSafely(osty, owner.GetIndex());
+            return;
+        }
+
+        var parent = osty.GetParent();
+        if (parent == null || !ReferenceEquals(parent, owner.GetParent()))
+        {
+            return;
+        }
+
+        var ownerIndex = owner.GetIndex();
+        if (ShouldMoveOstyBehindOwner(isOsty: true, sameParent: true, osty.GetIndex(), ownerIndex))
+        {
+            parent.MoveChildSafely(osty, ownerIndex);
+        }
+    }
+
+    internal static void EnsureOstyBehindOwner(NCombatRoom? room, Creature? creature)
+    {
+        if (room == null || !GodotObject.IsInstanceValid(room) ||
+            creature?.Monster is not Osty || creature.PetOwner?.Creature is not { } ownerCreature)
+        {
+            return;
+        }
+
+        try
+        {
+            EnsureOstyBehindOwner(room.GetCreatureNode(creature), room.GetCreatureNode(ownerCreature));
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("校正新增奥斯提层序失败：" + exception.GetBaseException().Message);
+        }
+    }
+
+    internal static void EnsureOstysBehindOwners(IEnumerable<NCreature>? creatures)
+    {
+        if (creatures == null)
+        {
+            return;
+        }
+
+        try
+        {
+            var list = creatures as IReadOnlyList<NCreature> ?? creatures.ToArray();
+            var ownersByPlayer = new Dictionary<Player, NCreature>();
+            foreach (var node in list)
+            {
+                if (node != null && GodotObject.IsInstanceValid(node) && node.Entity?.Player is { } player)
+                {
+                    ownersByPlayer[player] = node;
+                }
+            }
+
+            foreach (var node in list)
+            {
+                if (node != null && GodotObject.IsInstanceValid(node) &&
+                    node.Entity?.Monster is Osty &&
+                    node.Entity.PetOwner is { } owner &&
+                    ownersByPlayer.TryGetValue(owner, out var ownerNode))
+                {
+                    EnsureOstyBehindOwner(node, ownerNode);
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("校正战斗布局奥斯提层序失败：" + exception.GetBaseException().Message);
         }
     }
 
@@ -1692,7 +2179,10 @@ internal static class CharacterAppearanceRuntime
             creature.Entity.ModelId.Entry,
             creature.Entity.Player?.Character.GetType().Name ??
             creature.Entity.Monster?.GetType().Name);
-        if (!ignoreSummonOwnership && rebuildGroup != null && OstyImpostorCompat.OwnsSummonBody(rebuildGroup.Id))
+        if (!ignoreSummonOwnership &&
+            !MultiplayerSkinSync.IsTeammatePlayer(creature.Entity.PetOwner) &&
+            rebuildGroup != null &&
+            OstyImpostorCompat.OwnsSummonBody(rebuildGroup.Id))
         {
             // Its patch owns this body; rebuilding the node drops the sprite it installed.
             error = "independent summon mod owns this body";
@@ -2164,6 +2654,225 @@ internal static class CharacterAppearanceRuntime
         ReplaySelectedCreatureNodeReady(creature, GetSelectedCreatureProviderIds(creature));
     }
 
+    internal interface IIndependentCompanionVisualSurface
+    {
+        IEnumerable<object> GetChildren();
+        void RemoveAndFreeChild(object child);
+        bool BodyVisible { get; set; }
+        bool VisualsVisible { get; set; }
+    }
+
+    internal sealed class IndependentCompanionVisualGuard
+    {
+        public IndependentCompanionVisualGuard(
+            IIndependentCompanionVisualSurface surface,
+            HashSet<object> existingChildren,
+            bool bodyVisible,
+            bool visualsVisible)
+        {
+            Surface = surface;
+            ExistingChildren = existingChildren;
+            BodyVisible = bodyVisible;
+            VisualsVisible = visualsVisible;
+        }
+
+        public IIndependentCompanionVisualSurface Surface { get; }
+        public HashSet<object> ExistingChildren { get; }
+        public bool BodyVisible { get; }
+        public bool VisualsVisible { get; }
+    }
+
+    private sealed class GodotCompanionVisualSurface : IIndependentCompanionVisualSurface
+    {
+        private readonly NCreatureVisuals _visuals;
+        private readonly CanvasItem? _body;
+
+        public GodotCompanionVisualSurface(NCreatureVisuals visuals, CanvasItem? body)
+        {
+            _visuals = visuals;
+            _body = body;
+        }
+
+        public IEnumerable<object> GetChildren()
+        {
+            if (!GodotObject.IsInstanceValid(_visuals))
+            {
+                return Array.Empty<object>();
+            }
+
+            return _visuals.GetChildren().Cast<object>().ToArray();
+        }
+
+        public void RemoveAndFreeChild(object child)
+        {
+            if (!GodotObject.IsInstanceValid(_visuals) ||
+                child is not Node childNode ||
+                !GodotObject.IsInstanceValid(childNode) ||
+                ReferenceEquals(childNode, _body))
+            {
+                return;
+            }
+
+            if (childNode.GetParent() == _visuals)
+            {
+                _visuals.RemoveChild(childNode);
+            }
+
+            childNode.QueueFree();
+        }
+
+        public bool BodyVisible
+        {
+            get => _body != null && GodotObject.IsInstanceValid(_body) && _body.Visible;
+            set
+            {
+                if (_body != null && GodotObject.IsInstanceValid(_body))
+                {
+                    _body.Visible = value;
+                }
+            }
+        }
+
+        public bool VisualsVisible
+        {
+            get => GodotObject.IsInstanceValid(_visuals) && _visuals.Visible;
+            set
+            {
+                if (GodotObject.IsInstanceValid(_visuals))
+                {
+                    _visuals.Visible = value;
+                }
+            }
+        }
+    }
+
+    private static IIndependentCompanionVisualSurface? TryCreateGodotCompanionVisualSurface(NCreature companionNode)
+    {
+        if (!GodotObject.IsInstanceValid(companionNode) ||
+            !GodotObject.IsInstanceValid(companionNode.Visuals))
+        {
+            return null;
+        }
+
+        var visuals = companionNode.Visuals;
+        var body = GameBranchApi.CurrentBody(visuals);
+        return new GodotCompanionVisualSurface(visuals, body);
+    }
+
+    private static IEnumerable<NCreature>? TryGetCombatRoomCreatures()
+    {
+        try
+        {
+            return NCombatRoom.Instance?.CreatureNodes;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static List<IndependentCompanionVisualGuard>? CaptureIndependentCompanionGuards(
+        NCreature ownerCreature,
+        IReadOnlyList<string> providerIds,
+        IEnumerable<NCreature>? combatRoomCreatures = null,
+        Func<NCreature, IIndependentCompanionVisualSurface?>? surfaceFactory = null)
+    {
+        var owner = ownerCreature.Entity?.Player;
+        if (owner == null || providerIds.Count == 0)
+        {
+            return null;
+        }
+
+        HashSet<string>? replayedBehaviorIds = null;
+        foreach (var providerId in providerIds)
+        {
+            var resolved = ManagedSkinModLoader.ResolveBehaviorProviderId(providerId);
+            if (!string.IsNullOrWhiteSpace(resolved))
+            {
+                replayedBehaviorIds ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                replayedBehaviorIds.Add(resolved);
+            }
+        }
+
+        if (replayedBehaviorIds == null || replayedBehaviorIds.Count == 0)
+        {
+            return null;
+        }
+
+        var creatures = combatRoomCreatures ?? TryGetCombatRoomCreatures();
+        if (creatures == null)
+        {
+            return null;
+        }
+
+        var resolveSurface = surfaceFactory ?? TryCreateGodotCompanionVisualSurface;
+        List<IndependentCompanionVisualGuard>? guards = null;
+        foreach (var candidate in creatures)
+        {
+            if (candidate == null || ReferenceEquals(candidate, ownerCreature))
+            {
+                continue;
+            }
+
+            var petEntity = candidate.Entity;
+            if (petEntity == null || petEntity.PetOwner != owner)
+            {
+                continue;
+            }
+
+            var ownership = MultiplayerSkinSync.ResolveCreatureVisualOwnership(petEntity);
+            if (!ownership.IsCompanion || !ownership.IsIndependentCompanion)
+            {
+                continue;
+            }
+
+            var petBehaviorId = ownership.EffectiveBehaviorProviderId;
+            if (!string.IsNullOrEmpty(petBehaviorId) && replayedBehaviorIds.Contains(petBehaviorId))
+            {
+                continue;
+            }
+
+            var surface = resolveSurface(candidate);
+            if (surface == null)
+            {
+                continue;
+            }
+
+            var existingChildren = new HashSet<object>(surface.GetChildren());
+            guards ??= new List<IndependentCompanionVisualGuard>();
+            guards.Add(new IndependentCompanionVisualGuard(
+                surface,
+                existingChildren,
+                surface.BodyVisible,
+                surface.VisualsVisible));
+        }
+
+        return guards;
+    }
+
+    internal static void RestoreIndependentCompanionGuards(List<IndependentCompanionVisualGuard>? guards)
+    {
+        if (guards == null || guards.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var guard in guards)
+        {
+            var currentChildren = guard.Surface.GetChildren().ToArray();
+            foreach (var child in currentChildren)
+            {
+                if (!guard.ExistingChildren.Contains(child))
+                {
+                    guard.Surface.RemoveAndFreeChild(child);
+                }
+            }
+
+            guard.Surface.BodyVisible = guard.BodyVisible;
+            guard.Surface.VisualsVisible = guard.VisualsVisible;
+        }
+    }
+
     private static void ReplaySelectedCreatureNodeReady(
         NCreature creature,
         IReadOnlyList<string> providerIds)
@@ -2171,46 +2880,74 @@ internal static class CharacterAppearanceRuntime
         var character = creature.Entity.Player?.Character ?? creature.Entity.PetOwner?.Character;
         var groupId = character == null ? null : ContextualSkinControls.FindGroup(character.Id.Entry, character.GetType().Name)?.Id;
         using var modeScope = groupId == null ? null : ManualCharacterVariantBridge.BeginScope(groupId);
-        ManagedSkinModLoader.RestoreUnselectedNodeReadyBehaviors(creature, providerIds);
-        foreach (var providerId in providerIds)
+        var companionGuards = CaptureIndependentCompanionGuards(creature, providerIds);
+        try
         {
-            ManagedSkinModLoader.ReplaySelectedNodeReadyBehavior(providerId, creature);
+            ManagedSkinModLoader.RestoreUnselectedNodeReadyBehaviors(creature, providerIds);
+            foreach (var providerId in providerIds)
+            {
+                ManagedSkinModLoader.ReplaySelectedNodeReadyBehavior(providerId, creature);
+            }
+            TomJerryOstyCompat.DeduplicateBattleActor(creature);
+            ManagedSlotVisibilityBridge.BindPlayerScene(creature.Visuals, creature.Entity.Player);
         }
-        TomJerryOstyCompat.DeduplicateBattleActor(creature);
-        ManagedSlotVisibilityBridge.BindPlayerScene(creature.Visuals, creature.Entity.Player);
+        finally
+        {
+            RestoreIndependentCompanionGuards(companionGuards);
+        }
     }
 
     private static IReadOnlyList<string> GetSelectedCreatureProviderIds(NCreature creature)
     {
         var providerIds = new List<string>();
-        var modelId = creature.Entity.ModelId.Entry;
-        var typeName = creature.Entity.Player?.Character.GetType().Name ??
-                       creature.Entity.Monster?.GetType().Name;
-        var group = ContextualSkinControls.FindGroup(modelId, typeName);
-        if (group != null)
+        var entity = creature.Entity;
+        var ownership = MultiplayerSkinSync.ResolveCreatureVisualOwnership(entity);
+
+        if (ownership.IsCompanion)
         {
-            AddSelectedCreatureRuntimeProvider(providerIds, group.Id);
+            if (!ownership.FollowsOwnerBody)
+            {
+                if (ownership.TargetGroupId != null &&
+                    !string.IsNullOrWhiteSpace(ownership.EffectiveProviderId))
+                {
+                    // Independent companion choice: only allow a companion-owned runtime provider,
+                    // never the owner character's body suite provider.
+                    var companionProvider = SkinService.GetSelectedCreatureRuntimeProvider(ownership.TargetGroupId);
+                    if (companionProvider != null &&
+                        !providerIds.Contains(companionProvider, StringComparer.OrdinalIgnoreCase))
+                    {
+                        providerIds.Add(companionProvider);
+                    }
+                }
+                return providerIds;
+            }
+
+            if (ownership.TargetGroupId != null)
+            {
+                AddSelectedCreatureRuntimeProvider(providerIds, ownership.TargetGroupId);
+            }
+
+            if (ownership.FollowsOwnerBody && entity.PetOwner is { } owner)
+            {
+                var ownerCharacter = owner.Character;
+                var ownerGroup = ContextualSkinControls.FindGroup(
+                    ownerCharacter.Id.Entry,
+                    ownerCharacter.GetType().Name);
+                if (ownerGroup != null)
+                {
+                    using var ownerScope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(
+                        owner.NetId,
+                        ownerCharacter);
+                    AddSelectedCreatureRuntimeProvider(providerIds, ownerGroup.Id);
+                }
+            }
+
+            return providerIds;
         }
 
-        // A character skin can own the complete presentation of its pets as well as the player model.
-        // Replaying the owner's provider after the pet's own provider lets a suite skin deliberately
-        // override that companion, while rebuilding the pet still clears the suite when switching away.
-        // Once the pet group selects its own provider, the owner must not touch the pet any more:
-        // a character suite's creature-ready callback also repositions the pet root, which made the
-        // summoned body (health bar included) slide away from where Skin Changer placed it.
-        if (creature.Entity.PetOwner is { } owner &&
-            !(creature.Entity.Monster is Osty && MultiplayerSkinSync.GetScopedSelections() != null
-                ? MultiplayerSkinSync.HasIndependentRemoteOsty(creature.Entity)
-                : PetGroupOwnsProvider(group?.Id)))
+        if (ownership.TargetGroupId != null)
         {
-            var ownerCharacter = owner.Character;
-            var ownerGroup = ContextualSkinControls.FindGroup(
-                ownerCharacter.Id.Entry,
-                ownerCharacter.GetType().Name);
-            if (ownerGroup != null)
-            {
-                AddSelectedCreatureRuntimeProvider(providerIds, ownerGroup.Id);
-            }
+            AddSelectedCreatureRuntimeProvider(providerIds, ownership.TargetGroupId);
         }
 
         return providerIds;
@@ -2770,6 +3507,25 @@ internal static class CharacterAppearancePlayerLayoutPatch
     [HarmonyPriority(Priority.First)]
     private static void Prefix(float scaling, bool fullyCenterPlayers) =>
         CharacterAppearanceRuntime.CapturePlayerAndPetLayout(scaling, fullyCenterPlayers);
+
+    // Native PositionPlayersAndPets moves every player to index 0 and every pet to i + 1
+    // (in front of its owner). Keep every Osty (local and teammate) behind its actual owner.
+    [HarmonyPostfix]
+    [HarmonyPriority(Priority.Last)]
+    private static void Postfix(List<NCreature> __0) =>
+        CharacterAppearanceRuntime.EnsureOstysBehindOwners(__0);
+}
+
+[FeaturePatch(FeatureIds.Character)]
+[HarmonyPatch(typeof(NCombatRoom), nameof(NCombatRoom.AddCreature))]
+internal static class CharacterAppearanceAddCreaturePatch
+{
+    // Native NCombatRoom.AddCreature only moves LocalContext.IsMe Osty behind its owner after
+    // inserting pets at owner.GetIndex() + 1; ensure teammate-summoned Ostys also stay behind.
+    [HarmonyPostfix]
+    [HarmonyPriority(Priority.Last)]
+    private static void Postfix(NCombatRoom __instance, Creature __0) =>
+        CharacterAppearanceRuntime.EnsureOstyBehindOwner(__instance, __0);
 }
 
 [FeaturePatch(FeatureIds.Character)]

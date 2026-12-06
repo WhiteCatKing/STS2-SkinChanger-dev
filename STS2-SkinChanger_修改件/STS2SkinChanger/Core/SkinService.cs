@@ -120,6 +120,12 @@ internal static partial class SkinService
     private const long MaxSingleOverlayBytes = 1536L * 1024 * 1024;
     private static readonly Dictionary<string, HashSet<string>> RuntimeCanonicalDependencyPaths =
         new(StringComparer.OrdinalIgnoreCase);
+    // Tracks the active selection snapshot of each open temporary runtime resource scope on this
+    // thread so nested scopes (e.g. player B inside player A, or a companion postfix inside an
+    // owner's scope) restore strictly to their parent scope's resources without touching global
+    // provider activation or framework state.
+    [ThreadStatic]
+    private static Stack<IReadOnlyDictionary<string, string>>? _activeResourceScopeSelections;
     private static readonly HashSet<string> WarmedRuntimeProviderPacks =
         new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> WarmingRuntimeProviderPacks =
@@ -208,17 +214,124 @@ internal static partial class SkinService
     /// </summary>
     internal static string GetDisplayedSelection(string groupId) => GetVisualSelection(groupId);
 
+    /// <summary>
+    /// The client's committed global selection for a group (saved config plus any real character-
+    /// select preview), deliberately ignoring thread-local per-player multiplayer scopes.
+    /// </summary>
+    internal static string GetGlobalDisplayedSelection(string groupId)
+    {
+        var selection = CharacterPreviewSelections.GetValueOrDefault(groupId) ?? Config.GetSelection(groupId);
+        return ResolveUsableVisualSelection(Catalog, groupId, selection);
+    }
+
+    internal static string? ResolveRuntimeProviderForSelection(string groupId, string? selection)
+    {
+        if (string.IsNullOrWhiteSpace(groupId) || string.IsNullOrWhiteSpace(selection))
+        {
+            return null;
+        }
+
+        lock (Sync)
+        {
+            var catalog = Catalog;
+            if (catalog == null)
+            {
+                return null;
+            }
+
+            var usable = ResolveUsableVisualSelection(catalog, groupId, selection);
+            return catalog.IsRuntimeProviderOption(groupId, usable) &&
+                   catalog.TryGetVisualProviderId(groupId, usable, out var providerId)
+                ? providerId
+                : null;
+        }
+    }
+
+    internal static bool IsCreatureRuntimeProviderForGroup(
+        string groupId,
+        string? providerId,
+        IReadOnlyDictionary<string, string>? selectionsOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(groupId) || string.IsNullOrWhiteSpace(providerId))
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            var catalog = Catalog;
+            if (catalog == null)
+            {
+                return false;
+            }
+
+            if (catalog.ProviderUsesDirectCharacterRuntime(providerId))
+            {
+                return true;
+            }
+
+            if (!catalog.ProviderUsesFullRuntime(providerId))
+            {
+                return false;
+            }
+
+            var selections = selectionsOverride ?? GetVisualSelections();
+            return catalog.IsCharacterAppearanceGroup(groupId)
+                ? catalog.IsFullRuntimeProviderSelectedIgnoringCompanions(providerId, selections)
+                : catalog.IsFullRuntimeProviderFullySelected(providerId, selections);
+        }
+    }
+
+    /// <summary>
+    /// Global committed visual selections (saved config + real character-select preview) WITHOUT
+    /// thread-local multiplayer scopes. Global overlay rebuilds, framework synchronization and
+    /// active runtime provider sets must read this snapshot so a teammate's temporary scope can
+    /// never overwrite global state or deactivate the local player's providers.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> GetGlobalVisualSelections() =>
+        FilterVisualSelections(
+            VisualSelectionOverlayPolicy.Merge(
+                Config.Selections,
+                CharacterPreviewSelections,
+                scopedSelections: null));
+
     private static IReadOnlyDictionary<string, string> GetVisualSelections()
     {
-        var merged = VisualSelectionOverlayPolicy.Merge(
-            Config.Selections,
-            CharacterPreviewSelections,
-            MultiplayerSkinSync.GetScopedSelections());
+        var scoped = MultiplayerSkinSync.GetScopedSelections();
+        return FilterVisualSelections(
+            VisualSelectionOverlayPolicy.Merge(
+                Config.Selections,
+                CharacterPreviewSelections,
+                scoped),
+            scoped);
+    }
 
+    private static IReadOnlyDictionary<string, string> GetActiveParentResourceSelections(out bool hasParentScope)
+    {
+        var stack = _activeResourceScopeSelections;
+        if (stack is { Count: > 0 })
+        {
+            hasParentScope = true;
+            return stack.Peek();
+        }
+
+        hasParentScope = false;
+        return GetGlobalVisualSelections();
+    }
+
+    private static IReadOnlyDictionary<string, string> FilterVisualSelections(
+        IReadOnlyDictionary<string, string> merged,
+        IReadOnlyDictionary<string, string>? scopedSelections = null)
+    {
         // The Osty impostor mod owns that summon with its own SpineSprite. Mounting a skin's osty
         // resources on top of it made the model render dark and stay dark after an attack.
+        // Local companion deferral applies only to the local player's config, never to an explicit
+        // teammate scope entry.
+        bool ShouldDefer(string key) =>
+            scopedSelections?.ContainsKey(key) != true && OstyImpostorCompat.MustDefer(key);
+
         if (merged.Count == 0 ||
-             (!merged.Keys.Any(key => OstyImpostorCompat.MustDefer(key)) && SkippedRuntimeProviders.Count == 0 &&
+             (!merged.Keys.Any(ShouldDefer) && SkippedRuntimeProviders.Count == 0 &&
              !merged.Any(pair => Catalog?.IsSpineSelectionRejected(pair.Key, pair.Value) == true)))
         {
             return merged;
@@ -227,7 +340,7 @@ internal static partial class SkinService
         var filtered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in merged)
         {
-            if (!OstyImpostorCompat.MustDefer(pair.Key))
+            if (!ShouldDefer(pair.Key))
             {
                 filtered[pair.Key] = ResolveUsableVisualSelection(Catalog, pair.Key, pair.Value);
             }
@@ -279,6 +392,17 @@ internal static partial class SkinService
     public static bool TryBuildSessionCharacterSelection(
         string groupId,
         string optionId,
+        out IReadOnlyDictionary<string, string> selectionOverrides) =>
+        TryBuildSessionCharacterSelectionWithBaseline(
+            groupId,
+            optionId,
+            baselineSelections: null,
+            out selectionOverrides);
+
+    internal static bool TryBuildSessionCharacterSelectionWithBaseline(
+        string groupId,
+        string optionId,
+        IReadOnlyDictionary<string, string>? baselineSelections,
         out IReadOnlyDictionary<string, string> selectionOverrides)
     {
         lock (Sync)
@@ -297,60 +421,13 @@ internal static partial class SkinService
             }
 
             var workingSelections = new Dictionary<string, string>(
-                Config.Selections,
+                baselineSelections ?? Config.Selections,
                 StringComparer.OrdinalIgnoreCase);
             selectionOverrides = catalog.BuildVisualSelectionTransaction(
                 group.Id,
                 optionId,
                 workingSelections);
             return true;
-        }
-    }
-
-    public static bool TryBuildSessionCharacterComposition(
-        string groupId,
-        IReadOnlyList<string> sourceOptionIds,
-        out IReadOnlyDictionary<string, string> selectionOverrides,
-        out string resolvedOptionId)
-    {
-        lock (Sync)
-        {
-            selectionOverrides = null!;
-            resolvedOptionId = SkinCatalog.BaseOptionId;
-            var catalog = Catalog;
-            if (catalog == null || !catalog.IsCharacterAppearanceGroup(groupId))
-            {
-                return false;
-            }
-
-            if (!catalog.TryCreateSessionCharacterComposition(
-                    groupId,
-                    sourceOptionIds,
-                    out resolvedOptionId))
-            {
-                resolvedOptionId = SkinCatalog.BaseOptionId;
-            }
-
-            return TryBuildSessionCharacterSelection(
-                groupId,
-                resolvedOptionId,
-                out selectionOverrides);
-        }
-    }
-
-    internal static void ClearSessionCharacterCompositions()
-    {
-        lock (Sync)
-        {
-            if (Catalog == null)
-            {
-                return;
-            }
-
-            foreach (var groupId in Catalog.ClearSessionCharacterCompositions())
-            {
-                ClearRuntimeResourceCache(groupId);
-            }
         }
     }
 
@@ -401,32 +478,6 @@ internal static partial class SkinService
                     StringComparison.OrdinalIgnoreCase))
                 .Select(CloneCharacterSkinComposition)
                 .ToArray();
-        }
-    }
-
-    public static IReadOnlyList<string> GetCharacterSelectionSourceIds(
-        string groupId,
-        string optionId)
-    {
-        lock (Sync)
-        {
-            return Catalog?.GetMultiplayerSourceIds(groupId, optionId) ?? [];
-        }
-    }
-
-    public static IReadOnlyList<string> GetAvailableCharacterSelectionSourceIds(
-        string groupId,
-        IReadOnlyList<string> sourceOptionIds)
-    {
-        lock (Sync)
-        {
-            var catalog = Catalog;
-            if (catalog == null || !catalog.IsCharacterAppearanceGroup(groupId))
-            {
-                return [];
-            }
-
-            return catalog.ResolveMultiplayerSourceIds(groupId, sourceOptionIds);
         }
     }
 
@@ -732,32 +783,6 @@ internal static partial class SkinService
         }
     }
 
-    internal static bool TryRegisterOnlineSessionProvider(
-        string optionId,
-        string optionName,
-        string pckPath,
-        string groupId,
-        IReadOnlyDictionary<string, VisualResourceBinding> resourceBindings,
-        out string error)
-    {
-        lock (Sync)
-        {
-            if (Catalog == null)
-            {
-                error = "皮肤目录尚未初始化。";
-                return false;
-            }
-
-            return Catalog.TryAddSessionVisualProvider(
-                optionId,
-                optionName,
-                pckPath,
-                groupId,
-                resourceBindings,
-                out error);
-        }
-    }
-
     internal static bool TryReadBaseGameResource(string resourcePath, out byte[] bytes)
     {
         lock (Sync)
@@ -769,47 +794,6 @@ internal static partial class SkinService
             }
 
             return Catalog.TryReadBaseGameResource(resourcePath, out bytes);
-        }
-    }
-
-    internal static void RemoveOnlineSessionProvider(string optionId)
-    {
-        lock (Sync)
-        {
-            if (Catalog == null)
-            {
-                return;
-            }
-
-            var affectedGroups = Catalog.Groups
-                .Where(group => group.Options.Any(option => option.Id.Equals(
-                    optionId,
-                    StringComparison.OrdinalIgnoreCase)))
-                .Select(group => group.Id)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (affectedGroups.Count > 0)
-            {
-                MountOverlay(affectedGroups, skipBlockedProviders: true);
-            }
-
-            Catalog.RemoveSessionVisualProvider(optionId);
-            var cacheMarker = "\n" + optionId + "\n";
-            foreach (var key in RuntimeResourceCache.Keys.Where(key =>
-                         key.Contains(cacheMarker, StringComparison.OrdinalIgnoreCase)).ToArray())
-            {
-                RuntimeResourceCache.Remove(key);
-            }
-            foreach (var key in PreparedRuntimeOverlays.Keys.Where(key =>
-                         key.Contains(cacheMarker, StringComparison.OrdinalIgnoreCase)).ToArray())
-            {
-                RuntimeResourceBundles.Remove(key);
-                if (PreparedRuntimeOverlays[key].StageResidencyKey is { } stageKey)
-                    StageRuntimeBundles.Forget(stageKey);
-                PreparedRuntimeOverlays.Remove(key);
-                // Leaving a run removes session choices, not Godot's mounted PCK directory.
-                // Even after the player disappears, delayed UI/Spine loads can reference it.
-                // Keep the immutable file until the next session's safe cache cleanup.
-            }
         }
     }
 
@@ -846,65 +830,6 @@ internal static partial class SkinService
             Config.Save(ConfigPath);
             ModLog.Info("已保存旧版“不再提示”设置；当前版本会自动调整加载顺序，不再用该设置跳过提示。");
         }
-    }
-
-    public static bool ShouldReceiveMultiplayerSkinChanges() =>
-        GetMultiplayerSkinMode() == MultiplayerSkinMode.Shared;
-
-    public static bool ShouldSendMultiplayerSkinChanges() => true;
-
-    public static MultiplayerSkinMode GetMultiplayerSkinMode()
-    {
-        lock (Sync)
-        {
-            EnsureConfigLoaded();
-            return MultiplayerSkinModePolicy.Normalize(Config.MultiplayerSkinMode);
-        }
-    }
-
-    public static void SetMultiplayerSkinMode(MultiplayerSkinMode mode)
-    {
-        bool changed;
-        lock (Sync)
-        {
-            EnsureConfigLoaded();
-            changed = MultiplayerSkinModePolicy.Normalize(Config.MultiplayerSkinMode) != mode;
-            if (changed)
-            {
-                Config.MultiplayerSkinMode = (int)mode;
-                Config.Save(ConfigPath);
-            }
-        }
-
-        if (changed)
-        {
-            ModLog.Info("联机皮肤显示方式：" + mode);
-            MultiplayerSkinSync.OnSkinModeChanged();
-        }
-    }
-
-    public static void SetSendMultiplayerSkinChanges(bool enabled)
-    {
-        // Retained for older callers/tests: "not sending" is expressed as the vanilla mode.
-        if (!enabled)
-        {
-            SetMultiplayerSkinMode(MultiplayerSkinMode.Vanilla);
-        }
-    }
-
-    public static void SetReceiveMultiplayerSkinChanges(bool enabled)
-    {
-        if (enabled)
-        {
-            if (GetMultiplayerSkinMode() == MultiplayerSkinMode.Vanilla)
-            {
-                SetMultiplayerSkinMode(MultiplayerSkinMode.Shared);
-            }
-
-            return;
-        }
-
-        SetMultiplayerSkinMode(MultiplayerSkinMode.Vanilla);
     }
 
     public static bool ShouldShowInRunAppearanceEntry()
@@ -1191,23 +1116,6 @@ internal static partial class SkinService
             {
                 Config = LoadConfig();
                 _configLoaded = true;
-                // Configs written before the three-mode UI carry two independent switches instead
-                // of a mode. Migrate once, then always persist a real mode.
-                if (Config.MultiplayerSkinMode < 0)
-                {
-                    var mode = MultiplayerSkinModePolicy.FromLegacyToggles(
-                        Config.MultiplayerSkinSyncEnabled,
-                        Config.LoadOtherPlayersCustomSkins);
-                    Config.MultiplayerSkinMode = (int)mode;
-                    try
-                    {
-                        Config.Save(ConfigPath);
-                    }
-                    catch (Exception exception)
-                    {
-                        ModLog.Warn("保存联机皮肤显示方式失败：" + exception.GetBaseException().Message);
-                    }
-                }
             }
         }
     }
@@ -1373,6 +1281,8 @@ internal static partial class SkinService
                 SanitizeCardSelections();
                 MigrateLegacyCardSkinPresets();
                 SanitizeCardSkinPresets();
+                MigrateCardAllOriginalIntentLocked();
+                WireExternalSignatureBridge();
                 BundlePresetPolicy.Synchronize(Config, Catalog.CardGroups.Select(group => group.Id),
                     Config.MonsterSkinCategoryGroups.Keys);
                 MountCardOverlay(Catalog.CardGroups
@@ -1531,7 +1441,8 @@ internal static partial class SkinService
                     GetCardPoolGroupId(card), GetCardCatalogGroupId(card), GetCardFilterGroupId(card))
                 {
                     IsCharacterPool = IsCharacterCardPool(card),
-                    IsGameCard = card.GetType().Assembly == typeof(CardModel).Assembly
+                    IsGameCard = card.GetType().Assembly == typeof(CardModel).Assembly,
+                    ModelId = card.Id.ToString()
                 });
             }
             catch (Exception exception)
@@ -2122,7 +2033,10 @@ internal static partial class SkinService
                 })
                 .OrderByDescending(entry => entry.Enabled)
                 .ToArray();
-            return ApplyCardPriority(groupId, entries);
+            return ApplyCardPriority(
+                groupId,
+                entries,
+                explicitAllOriginalOverride: optionId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase));
         }
     }
 
@@ -2421,6 +2335,7 @@ internal static partial class SkinService
 
             var preset = Config.CardSkinPresets[index];
             var hadPreviousPriority = Config.CardSkinPriorities.TryGetValue(groupId, out var previousPriority);
+            var previousAllOriginal = IsCategoryExplicitAllOriginalLocked(groupId);
             var previousSelections = CaptureCardSelectionsForGroup(groupId);
             var previousActivePreset = GetActiveCardSkinPreset(groupId);
             var previousDefaultsVersion = Config.CardPriorityDefaultsVersion;
@@ -2446,6 +2361,8 @@ internal static partial class SkinService
                 {
                     Config.CardSkinPriorities.Remove(groupId);
                 }
+
+                SetCategoryExplicitAllOriginalLocked(groupId, previousAllOriginal);
 
                 ReplaceCardSelectionsForGroup(groupId, previousSelections);
                 SetActiveCardSkinPreset(groupId, previousActivePreset);
@@ -2482,11 +2399,12 @@ internal static partial class SkinService
             }
 
             var entries = GetCardPriorityEntriesInternal(group)
-                .Select(entry => entry.OptionId.Equals(optionId, StringComparison.OrdinalIgnoreCase)
-                    ? entry with { Enabled = enabled }
-                    : entry)
+                .Select(entry => entry with { Enabled = entry.OptionId.Equals(optionId, StringComparison.OrdinalIgnoreCase) ? enabled : entry.Enabled })
                 .ToArray();
-            return ApplyCardPriority(groupId, entries);
+            return ApplyCardPriority(
+                groupId,
+                entries,
+                explicitAllOriginalOverride: !enabled && entries.All(entry => !entry.Enabled));
         }
     }
 
@@ -2514,13 +2432,17 @@ internal static partial class SkinService
             var moved = entries[index];
             entries.RemoveAt(index);
             entries.Insert(target, moved);
-            return ApplyCardPriority(groupId, entries);
+            return ApplyCardPriority(
+                groupId,
+                entries,
+                explicitAllOriginalOverride: IsCategoryExplicitAllOriginalLocked(group.Id));
         }
     }
 
     private static bool ApplyCardPriority(
         string groupId,
-        IReadOnlyList<CardSkinPriorityEntry> requestedEntries)
+        IReadOnlyList<CardSkinPriorityEntry> requestedEntries,
+        bool? explicitAllOriginalOverride = null)
     {
         var group = Catalog?.CardGroups.FirstOrDefault(candidate =>
             candidate.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase));
@@ -2539,12 +2461,13 @@ internal static partial class SkinService
         foreach (var option in group.Options.Where(option => knownEntries.All(entry =>
                      !entry.OptionId.Equals(option.Id, StringComparison.OrdinalIgnoreCase))))
         {
-            knownEntries.Add(new CardSkinPriorityEntry(option.Id, Enabled: true));
+            knownEntries.Add(new CardSkinPriorityEntry(option.Id, Enabled: !option.IsExternalSignature));
         }
 
         var previousEntries = Config.CardSkinPriorities.TryGetValue(group.Id, out var configured)
             ? configured.ToList()
             : null;
+        var previousAllOriginal = IsCategoryExplicitAllOriginalLocked(group.Id);
         var storedEntries = MergeKnownCardPriorityEntries(
             previousEntries ?? [],
             knownEntries,
@@ -2555,6 +2478,11 @@ internal static partial class SkinService
         try
         {
             Config.CardSkinPriorities[group.Id] = storedEntries;
+            var nextExplicitAllOriginal = explicitAllOriginalOverride ??
+                (knownEntries.Any(entry => entry.Enabled)
+                    ? false
+                    : previousAllOriginal);
+            SetCategoryExplicitAllOriginalLocked(group.Id, nextExplicitAllOriginal);
             Config.Selections[selectionKey] = knownEntries.FirstOrDefault(entry => entry.Enabled)?.OptionId ??
                                              SkinCatalog.BaseOptionId;
             SetActiveCardSkinPreset(group.Id, null);
@@ -2575,6 +2503,8 @@ internal static partial class SkinService
             {
                 Config.CardSkinPriorities[group.Id] = previousEntries;
             }
+
+            SetCategoryExplicitAllOriginalLocked(group.Id, previousAllOriginal);
 
             RestoreSelection(selectionKey, previousSelection, hadPreviousSelection);
             SetActiveCardSkinPreset(group.Id, previousActivePreset);
@@ -3388,7 +3318,7 @@ internal static partial class SkinService
                 }
             }
             // All original is an explicit stop, not a missing-coverage fallback.
-            if (entries.Count > 0 && entries.All(entry => !entry.Enabled))
+            if (IsCategoryExplicitAllOriginalEffectiveLocked(group.Id, entries))
                 return (SkinCatalog.BaseOptionId, group.Id);
             if (index + 1 < lookup.PriorityGroups.Count)
             {
@@ -3424,7 +3354,11 @@ internal static partial class SkinService
         {
             var lookup = GetCardLookup(card);
             var selection = GetEffectiveCardSelection(card, lookup);
-            if (!lookup.OptionsById.TryGetValue(selection, out var option)) return null;
+            if (!lookup.OptionsById.TryGetValue(selection, out var option) ||
+                option.Option.IsExternalSignature)
+            {
+                return null;
+            }
             if (option.Option.StatefulArt != null)
                 return StatefulCardArtRuntime.For(option.Option)?.Presentation(card);
             var presentation = option.Option.CardPresentations.GetValueOrDefault(lookup.CardType);
@@ -3615,9 +3549,10 @@ internal static partial class SkinService
             }
 
             var selection = GetCardSelection(groupId);
-            if (selection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+            if (selection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) ||
+                SignatureCardPresentation.IsExternalSignatureOptionId(selection))
             {
-                // "Game default" for this card group: keep whatever the game resolved.
+                // "Game default" or external signature for this card group: keep baseline path lookup untouched.
                 return false;
             }
 
@@ -3787,7 +3722,8 @@ internal static partial class SkinService
                 WrapAtlas: false);
         }
 
-        if (!lookup.OptionsById.TryGetValue(selection, out var optionLookup))
+        if (!lookup.OptionsById.TryGetValue(selection, out var optionLookup) ||
+            optionLookup.Option.IsExternalSignature)
         {
             return null;
         }
@@ -4197,6 +4133,7 @@ internal static partial class SkinService
     {
         var poolGroupId = GetCardPoolGroupId(card);
         var cardType = card.GetType().Name;
+        var cardModelId = card.Id.ToString();
         // Failure to read an intrinsic Mod-card profile is not evidence of skin ownership.
         // In particular, do not fall back to a vanilla path or suppress the framework for it.
         if (!FrameworkCardVisualGuard.TryGetBaselinePortraitPath(card, out var baselinePath))
@@ -4214,7 +4151,7 @@ internal static partial class SkinService
         else if (!filterGroupId.Equals(poolGroupId, StringComparison.OrdinalIgnoreCase) &&
             ((filterGroupId.Equals("ancients", StringComparison.OrdinalIgnoreCase) &&
               Catalog?.CardGroups.Any(group => group.Id.Equals("ancients", StringComparison.OrdinalIgnoreCase)) == true) ||
-             CardGroupAffectsCardUncached(filterGroupId, cardType, cardIdentity)))
+             CardGroupAffectsCardUncached(filterGroupId, cardType, cardModelId, cardIdentity)))
         {
             groupId = filterGroupId;
         }
@@ -4228,14 +4165,14 @@ internal static partial class SkinService
             {
                 groupId = configuredGroup.Id;
             }
-            else if (CardGroupAffectsCardUncached(poolGroupId, cardType, cardIdentity))
+            else if (CardGroupAffectsCardUncached(poolGroupId, cardType, cardModelId, cardIdentity))
             {
                 groupId = poolGroupId;
             }
             else
             {
                 var catalogGroupId = GetCardCatalogGroupId(card);
-                groupId = CardGroupAffectsCardUncached(catalogGroupId, cardType, cardIdentity)
+                groupId = CardGroupAffectsCardUncached(catalogGroupId, cardType, cardModelId, cardIdentity)
                     ? catalogGroupId
                     : poolGroupId;
             }
@@ -4244,7 +4181,7 @@ internal static partial class SkinService
         var group = Catalog?.CardGroups.FirstOrDefault(candidate =>
             candidate.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase));
         var options = group?.Options
-            .Select(option => BuildCardOptionLookup(option, cardType, cardIdentity))
+            .Select(option => BuildCardOptionLookup(option, cardType, cardModelId, cardIdentity))
             .Where(option => option != null)
             .Cast<CardOptionLookup>()
             .ToArray() ?? [];
@@ -4270,6 +4207,7 @@ internal static partial class SkinService
     private static bool CardGroupAffectsCardUncached(
         string groupId,
         string cardType,
+        string cardModelId,
         SkinCatalog.CardMatchIdentity? cardIdentity)
     {
         var group = Catalog?.CardGroups.FirstOrDefault(group =>
@@ -4279,7 +4217,7 @@ internal static partial class SkinService
             return false;
         }
 
-        return group.Options.Any(option => CardOptionAffectsCardUncached(option, cardType, cardIdentity));
+        return group.Options.Any(option => CardOptionAffectsCardUncached(option, cardType, cardModelId, cardIdentity));
     }
 
     private static CardSkinGroup? GetCardGroup(CardModel card)
@@ -4288,8 +4226,25 @@ internal static partial class SkinService
     private static CardOptionLookup? BuildCardOptionLookup(
         CardSkinOption option,
         string cardType,
+        string cardModelId,
         SkinCatalog.CardMatchIdentity? cardIdentity)
     {
+        if (option.IsExternalSignature)
+        {
+            if (!option.ExternalSignatureModelNames.TryGetValue(cardModelId, out var externalName))
+            {
+                return null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(externalName) &&
+                !externalName.Equals(option.Name, StringComparison.Ordinal))
+            {
+                option = option with { Name = externalName };
+            }
+
+            return new CardOptionLookup(option, []);
+        }
+
         var name = option.GetNameForCard(cardType);
         if (!name.Equals(option.Name, StringComparison.Ordinal))
         {
@@ -4314,12 +4269,15 @@ internal static partial class SkinService
     private static bool CardOptionAffectsCardUncached(
         CardSkinOption option,
         string cardType,
+        string cardModelId,
         SkinCatalog.CardMatchIdentity? cardIdentity) =>
-        option.NormalPortraits.ContainsKey(cardType) ||
-        option.AncientPortraits.ContainsKey(cardType) ||
-        option.CardPresentations.ContainsKey(cardType) ||
-        (cardIdentity is { } identity &&
-         option.Assets.Keys.Any(assetPath => CardArtMatches(assetPath, identity)));
+        option.IsExternalSignature
+            ? option.ExternalSignatureModelNames.ContainsKey(cardModelId)
+            : option.NormalPortraits.ContainsKey(cardType) ||
+              option.AncientPortraits.ContainsKey(cardType) ||
+              option.CardPresentations.ContainsKey(cardType) ||
+              (cardIdentity is { } identity &&
+               option.Assets.Keys.Any(assetPath => CardArtMatches(assetPath, identity)));
 
     private static CardCoverageState GetCardCoverage(CardSkinGroup group)
     {
@@ -4998,15 +4956,34 @@ internal static partial class SkinService
                     LogNativeCharacterResources(groupId);
                     return null;
                 }
-                var restoreGroups = RuntimeResourceRestorePolicy.GetGroups(groupId, prepared.RestoreGroups,
-                    selection, Config.GetSelection(groupId));
+                var parentSelections = GetActiveParentResourceSelections(out var hasParentScope);
+                var parentGroupSelection = parentSelections.GetValueOrDefault(groupId, SkinCatalog.BaseOptionId);
+                var restoreGroups = RuntimeResourceRestorePolicy.GetGroups(
+                    groupId, prepared.RestoreGroups, selection, parentGroupSelection);
+                var touchedCanonicalPaths = new HashSet<string>(
+                    prepared.CanonicalDependencyPaths,
+                    StringComparer.OrdinalIgnoreCase);
+                if (restoreGroups.Contains(groupId))
+                {
+                    foreach (var canonicalPath in prepared.ResourcePaths.Keys)
+                    {
+                        touchedCanonicalPaths.Add(canonicalPath);
+                    }
+                }
+
                 try
                 {
-                    // The local selection was already mounted with its correction overlay. Only
-                    // a different remote selection needs a temporary full-pack promotion here.
-                    if (CharacterCombatSceneInstantiationPolicy.ShouldRestoreCanonicalOwnership(
-                            selection, Config.GetSelection(groupId)))
-                        MountContextualFullRuntimeProviderPacks(catalog, selection);
+                    // Never promote a full character pack when opening a companion-only scope
+                    // (e.g. an independent Orchis Osty): companion skins stay within their own
+                    // alias closure and must not promote character-level canonical resources.
+                    if (!catalog.IsCompanionGroup(groupId) &&
+                        CharacterCombatSceneInstantiationPolicy.ShouldRestoreCanonicalOwnership(
+                            selection, parentGroupSelection))
+                    {
+                        var promotedPaths = MountContextualFullRuntimeProviderPacks(
+                            catalog, selection, parentSelections);
+                        touchedCanonicalPaths.UnionWith(promotedPaths);
+                    }
                     if (prepared.OverlayPath != null &&
                         !SkinChangerPaths.LoadResourcePack(GlobalWriteSite.A02, prepared.OverlayPath,
                             replaceFiles: true, throwOnBlock: true))
@@ -5014,6 +4991,7 @@ internal static partial class SkinService
                         throw new InvalidOperationException("Godot 拒绝加载已准备的独立皮肤场景资源包。");
                     }
 
+                    InvalidateMountedOverlayOwners(touchedCanonicalPaths);
                     _ = LoadSpinePages(prepared);
 
                     if (prepared.CanonicalDependencyPaths.Count > 0)
@@ -5031,18 +5009,32 @@ internal static partial class SkinService
                     // scripts may not have been registered by the normal global mount yet.  Register
                     // them after the private files are visible, before any _Ready callback can resolve
                     // script-backed nodes.
-                    if (catalog.IsRuntimeProviderOption(groupId, selection) &&
+                    if (!catalog.IsCompanionGroup(groupId) &&
+                        catalog.IsRuntimeProviderOption(groupId, selection) &&
                         catalog.ProviderUsesManagedGodotScripts(selection))
                     {
                         ManagedSkinModLoader.EnsureProviderGodotScripts(
                             catalog.ResolveVisualProviderId(selection));
                     }
 
-                    return new MountedRuntimeResourceScope(restoreGroups, ManualCharacterVariantBridge.BeginScope(groupId));
+                    var currentScopeSelections = GetVisualSelections();
+                    _activeResourceScopeSelections ??= new Stack<IReadOnlyDictionary<string, string>>();
+                    _activeResourceScopeSelections.Push(currentScopeSelections);
+                    return new MountedRuntimeResourceScope(
+                        restoreGroups,
+                        ManualCharacterVariantBridge.BeginScope(groupId),
+                        parentSelections,
+                        touchedCanonicalPaths.Count > 0 ? touchedCanonicalPaths.ToArray() : null,
+                        hasParentScope,
+                        popActiveScope: true);
                 }
                 catch (Exception error)
                 {
-                    RestoreRuntimeResourceScopeOverlay(restoreGroups);
+                    RestoreTemporaryResourceOverlay(
+                        restoreGroups,
+                        parentSelections,
+                        touchedCanonicalPaths,
+                        clearTrackedCanonicalDependencies: !hasParentScope);
                     if (allowNativeResources &&
                         CanUseNativeCharacterResources(error, catalog, groupId, selection, resourcePaths))
                     {
@@ -5151,6 +5143,56 @@ internal static partial class SkinService
                 selection,
                 [resourcePath],
                 includeProviderDependencies)[resourcePath];
+        }
+    }
+
+    internal static Func<string, string, Resource?>? TryLoadBaseCharacterIconResourceForTests;
+
+    internal static T? TryGetOrLoadBaseCharacterIconResource<T>(
+        string groupId,
+        string resourcePath) where T : Resource
+    {
+        if (string.IsNullOrWhiteSpace(groupId) || string.IsNullOrWhiteSpace(resourcePath))
+        {
+            return null;
+        }
+
+        if (TryLoadBaseCharacterIconResourceForTests is { } testLoader)
+        {
+            return testLoader(groupId, resourcePath) as T;
+        }
+
+        lock (Sync)
+        {
+            var catalog = Catalog;
+            if (catalog == null ||
+                !catalog.Groups.Any(group => group.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+
+            try
+            {
+                var cacheKey = RuntimeResourceKey(groupId, SkinCatalog.BaseOptionId, resourcePath);
+                if (RuntimeResourceCache.TryGetValue(cacheKey, out var cached) &&
+                    GodotObject.IsInstanceValid(cached) &&
+                    cached is T typedCached)
+                {
+                    return typedCached;
+                }
+
+                RuntimeResourceCache.Remove(cacheKey);
+                var loaded = LoadRuntimeResourcesForSelection(
+                    groupId,
+                    SkinCatalog.BaseOptionId,
+                    [resourcePath],
+                    includeProviderDependencies: false);
+                return loaded.TryGetValue(resourcePath, out var resource) ? resource as T : null;
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 
@@ -5588,10 +5630,18 @@ internal static partial class SkinService
         {
             restoreStarted = Stopwatch.GetTimestamp();
             decodeElapsed = Stopwatch.GetElapsedTime(decodeStarted, restoreStarted);
-            var restoreGroups = prepared.RestoreGroups
-                .Append(groupId)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            MountOverlay(restoreGroups, skipBlockedProviders: true);
+            if (prepared.RestoreGroups.Count > 0 || prepared.CanonicalDependencyPaths.Count > 0)
+            {
+                var restoreGroups = prepared.RestoreGroups
+                    .Append(groupId)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var parentRelicSelections = GetActiveParentResourceSelections(out var hasParentRelicScope);
+                RestoreTemporaryResourceOverlay(
+                    restoreGroups,
+                    parentRelicSelections,
+                    prepared.CanonicalDependencyPaths,
+                    clearTrackedCanonicalDependencies: !hasParentRelicScope);
+            }
         }
 
         var publishStarted = Stopwatch.GetTimestamp();
@@ -6001,6 +6051,38 @@ internal static partial class SkinService
         }
     }
 
+    internal static bool HasBaseGameResource(string? resourcePath)
+    {
+        if (string.IsNullOrWhiteSpace(resourcePath))
+        {
+            return false;
+        }
+
+        lock (Sync)
+        {
+            return Catalog?.IsBaseGameResource(resourcePath) == true;
+        }
+    }
+
+    internal static bool IsProvenBaseGameScene(string scenePath, PackedScene? scene)
+    {
+        if (scene == null || string.IsNullOrWhiteSpace(scenePath))
+        {
+            return false;
+        }
+
+        if (GlobalResourceWrites.IsVerifiedOriginal(scene, scenePath))
+        {
+            return true;
+        }
+
+        lock (Sync)
+        {
+            return CanonicalBaseLeaseScenes.TryGetValue(scenePath, out var cached) &&
+                   ReferenceEquals(cached, scene);
+        }
+    }
+
     public static bool ShouldDeferCharacterIconResourceToExternalRuntime(
         string groupId,
         string resourcePath)
@@ -6174,29 +6256,6 @@ internal static partial class SkinService
             return options.TryGetValue(GroupTransformMemoryKey, out var remembered)
                 ? NormalizeCharacterCombatTransform(remembered)
                 : new CharacterCombatTransform();
-        }
-    }
-
-    internal static IReadOnlyDictionary<string, CharacterCombatTransform>
-        GetSessionCharacterCombatTransforms(string groupId, string optionId)
-    {
-        lock (Sync)
-        {
-            var result = new Dictionary<string, CharacterCombatTransform>(
-                StringComparer.OrdinalIgnoreCase)
-            {
-                [groupId] = GetCharacterCombatTransform(groupId, optionId)
-            };
-            var companionPrefix = groupId + "::companion::";
-            foreach (var pair in Config.CharacterCombatTransforms.Where(pair =>
-                         pair.Key.StartsWith(companionPrefix, StringComparison.OrdinalIgnoreCase)))
-            {
-                if (pair.Value.TryGetValue(optionId, out var value))
-                {
-                    result[pair.Key] = NormalizeCharacterCombatTransform(value);
-                }
-            }
-            return result;
         }
     }
 
@@ -6705,6 +6764,7 @@ internal static partial class SkinService
 
         if (prepared.CanonicalDependencyPaths.Count > 0)
         {
+            InvalidateMountedOverlayOwners(prepared.CanonicalDependencyPaths);
             if (!RuntimeCanonicalDependencyPaths.TryGetValue(groupId, out var trackedPaths))
             {
                 trackedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -6713,6 +6773,9 @@ internal static partial class SkinService
 
             trackedPaths.UnionWith(prepared.CanonicalDependencyPaths);
         }
+
+        var parentSelectionsForRestore = GetActiveParentResourceSelections(out _);
+        var restoreTargetSelections = parentSelectionsForRestore;
 
         var resourceStarted = stageSource == null ? 0 : Stopwatch.GetTimestamp();
         var loadBindings = new List<CanonicalRuntimeResourceOwnershipEntry>();
@@ -6800,10 +6863,18 @@ internal static partial class SkinService
                 }
                 if (error is AppearanceResourceUnavailableException) RequestRuntimePressureCleanup();
                 // Loading failed before the callback's finally existed; still restore any
-                // foreign canonical groups temporarily bridged by this immutable pack.
+                // foreign canonical groups temporarily bridged by this immutable pack without
+                // running global provider deactivation or framework resynchronization.
                 try
                 {
-                    if (prepared.RestoreGroups.Count > 0) MountOverlay(prepared.RestoreGroups, skipBlockedProviders: true);
+                    if (prepared.RestoreGroups.Count > 0)
+                    {
+                        RestoreTemporaryResourceOverlay(
+                            prepared.RestoreGroups,
+                            restoreTargetSelections,
+                            prepared.CanonicalDependencyPaths,
+                            clearTrackedCanonicalDependencies: false);
+                    }
                 }
                 catch (Exception restoreError)
                 {
@@ -6848,7 +6919,8 @@ internal static partial class SkinService
                 callbackElapsed = Stopwatch.GetElapsedTime(callbackStarted).TotalMilliseconds;
             }
             if (!CharacterCombatSceneInstantiationPolicy.ShouldRestoreCanonicalOwnership(
-                    MultiplayerSkinSync.GetScopedSelection(groupId), Config.GetSelection(groupId)))
+                    MultiplayerSkinSync.GetScopedSelection(groupId),
+                    parentSelectionsForRestore.GetValueOrDefault(groupId, Config.GetSelection(groupId))))
                 loadBindings.RemoveAll(entry => catalog.GetRuntimeDependencyRestoreGroups(
                     groupId, [entry.CanonicalPath]).Count == 0);
         }
@@ -6864,9 +6936,13 @@ internal static partial class SkinService
             {
                 // Binary resources cannot rewrite all of their internal paths. Restore only
                 // the other catalog groups that the temporary dependency pack actually
-                // touched; rebuilding every skin group here caused a full localization reload
-                // on the first character click.
-                MountOverlay(prepared.RestoreGroups, skipBlockedProviders: true);
+                // touched, staying strictly on the resource-only recovery path so global
+                // runtime providers and framework state are never touched mid-scope.
+                RestoreTemporaryResourceOverlay(
+                    prepared.RestoreGroups,
+                    restoreTargetSelections,
+                    prepared.CanonicalDependencyPaths,
+                    clearTrackedCanonicalDependencies: false);
             }
         }
 
@@ -7434,7 +7510,7 @@ internal static partial class SkinService
         }
 
         RefreshScopedMonsterSelectionSnapshot(catalog);
-        var effectiveSelections = GetVisualSelections();
+        var effectiveSelections = GetGlobalVisualSelections();
         Mark("选择快照");
         if (AppearanceDiagnostics.Enabled)
         {
@@ -7474,7 +7550,7 @@ internal static partial class SkinService
         {
             if (skippedCount == SkippedRuntimeProviders.Count) return;
             skippedCount = SkippedRuntimeProviders.Count;
-            effectiveSelections = GetVisualSelections();
+            effectiveSelections = GetGlobalVisualSelections();
             RefreshScopedMonsterSelectionSnapshot(catalog);
             FrameworkCompatibilityLayer.SynchronizeSelections(catalog, effectiveSelections);
             activeRuntimeProviders = GetActiveRuntimeProviders(catalog);
@@ -7841,11 +7917,106 @@ internal static partial class SkinService
         ScopedMonsterSelections.Replace(selectedMonsterIdsByProvider);
     }
 
-    private static void RestoreRuntimeResourceScopeOverlay(IReadOnlySet<string> restoreGroups)
+    private static void InvalidateMountedOverlayOwners(IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                MountedOverlayOwners.Remove(path);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Resource-only recovery for temporary per-player/per-load scopes. Restores only the affected
+    /// canonical resource overlay paths back to <paramref name="targetSelections"/> (the parent
+    /// scope when nested, or committed global selections at the outermost boundary) without ever
+    /// deactivating runtime providers, re-synchronizing global framework state, reloading
+    /// localization, or writing config.
+    /// </summary>
+    internal static void RestoreTemporaryResourceOverlay(
+        IReadOnlySet<string> restoreGroups,
+        IReadOnlyDictionary<string, string>? targetSelections = null,
+        IReadOnlyCollection<string>? touchedCanonicalPaths = null,
+        bool clearTrackedCanonicalDependencies = true)
     {
         try
         {
-            if (restoreGroups.Count > 0) MountOverlay(restoreGroups, skipBlockedProviders: true);
+            var hasTouchedPaths = touchedCanonicalPaths is { Count: > 0 };
+            if (restoreGroups.Count == 0 && !hasTouchedPaths)
+            {
+                return;
+            }
+
+            lock (Sync)
+            {
+                var catalog = Catalog;
+                if (catalog == null)
+                {
+                    return;
+                }
+
+                var restoreTarget = targetSelections ?? GetGlobalVisualSelections();
+                var staleCanonicalPaths = restoreGroups
+                    .Where(RuntimeCanonicalDependencyPaths.ContainsKey)
+                    .SelectMany(group => RuntimeCanonicalDependencyPaths[group])
+                    .Concat(touchedCanonicalPaths ?? [])
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                var overlayGroups = restoreGroups
+                    .Union(catalog.GetRuntimeDependencyRestoreGroups(string.Empty, staleCanonicalPaths))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var files = catalog.BuildBaselineDependencyOverlay(staleCanonicalPaths);
+                if (hasTouchedPaths)
+                {
+                    foreach (var pair in catalog.BuildGameBaselineOverlay(touchedCanonicalPaths!))
+                    {
+                        files[pair.Key] = pair.Value;
+                    }
+                }
+
+                if (overlayGroups.Count > 0)
+                {
+                    foreach (var pair in catalog.BuildOverlay(restoreTarget, overlayGroups))
+                    {
+                        files[pair.Key] = pair.Value;
+                    }
+                }
+
+                if (files.Count == 0)
+                {
+                    return;
+                }
+
+                var forcePaths = staleCanonicalPaths.Length > 0
+                    ? new HashSet<string>(staleCanonicalPaths, StringComparer.OrdinalIgnoreCase)
+                    : null;
+                var mounted = MountOverlayDeltaCore(
+                    files,
+                    "scope_restore",
+                    "Godot 拒绝恢复临时作用域外观资源包。",
+                    forcePaths);
+                RefreshCachedCreatureVisualScenes(files.Keys);
+
+                if (clearTrackedCanonicalDependencies)
+                {
+                    foreach (var group in restoreGroups)
+                    {
+                        RuntimeCanonicalDependencyPaths.Remove(group);
+                    }
+                }
+
+                if (AppearanceDiagnostics.Enabled)
+                {
+                    AppearanceDiagnostics.Log(
+                        "临时资源恢复",
+                        $"pid={System.Environment.ProcessId} 分组={string.Join(",", overlayGroups)} " +
+                        $"恢复路径={files.Count} 增量写入={mounted} 保持全局提供者不变",
+                        100);
+                }
+            }
         }
         catch (Exception error)
         {
@@ -7853,9 +8024,39 @@ internal static partial class SkinService
         }
     }
 
-    private sealed class MountedRuntimeResourceScope(IReadOnlySet<string> restoreGroups, IDisposable? manualModeScope) : IDisposable
+    private sealed class MountedRuntimeResourceScope : IDisposable
     {
+        private readonly IReadOnlySet<string> _restoreGroups;
+        private readonly IDisposable? _manualModeScope;
+        private readonly IReadOnlyDictionary<string, string>? _parentSelections;
+        private readonly IReadOnlyCollection<string>? _touchedCanonicalPaths;
+        private readonly bool _hasParentScope;
+        private readonly bool _popActiveScope;
         private bool _disposed;
+
+        internal MountedRuntimeResourceScope(
+            IReadOnlySet<string> restoreGroups,
+            IDisposable? manualModeScope)
+            : this(restoreGroups, manualModeScope, parentSelections: null, touchedCanonicalPaths: null,
+                hasParentScope: false, popActiveScope: false)
+        {
+        }
+
+        internal MountedRuntimeResourceScope(
+            IReadOnlySet<string> restoreGroups,
+            IDisposable? manualModeScope,
+            IReadOnlyDictionary<string, string>? parentSelections,
+            IReadOnlyCollection<string>? touchedCanonicalPaths,
+            bool hasParentScope,
+            bool popActiveScope)
+        {
+            _restoreGroups = restoreGroups;
+            _manualModeScope = manualModeScope;
+            _parentSelections = parentSelections;
+            _touchedCanonicalPaths = touchedCanonicalPaths;
+            _hasParentScope = hasParentScope;
+            _popActiveScope = popActiveScope;
+        }
 
         public void Dispose()
         {
@@ -7867,8 +8068,26 @@ internal static partial class SkinService
                 }
 
                 _disposed = true;
-                try { manualModeScope?.Dispose(); }
-                finally { RestoreRuntimeResourceScopeOverlay(restoreGroups); }
+                try
+                {
+                    if (_popActiveScope && _activeResourceScopeSelections is { Count: > 0 })
+                    {
+                        _activeResourceScopeSelections.Pop();
+                    }
+
+                    _manualModeScope?.Dispose();
+                }
+                finally
+                {
+                    if (_restoreGroups.Count > 0 || _touchedCanonicalPaths is { Count: > 0 })
+                    {
+                        RestoreTemporaryResourceOverlay(
+                            _restoreGroups,
+                            _parentSelections,
+                            _touchedCanonicalPaths,
+                            clearTrackedCanonicalDependencies: !_hasParentScope);
+                    }
+                }
             }
         }
     }
@@ -8040,28 +8259,29 @@ internal static partial class SkinService
         return output;
     }
 
-    private static void MountContextualFullRuntimeProviderPacks(
+    private static IReadOnlyCollection<string> MountContextualFullRuntimeProviderPacks(
         SkinCatalog catalog,
-        string selection)
+        string selection,
+        IReadOnlyDictionary<string, string> parentSelections)
     {
         if (!catalog.ProviderUsesFullRuntime(selection) ||
-            catalog.IsFullRuntimeProviderFullySelected(selection, Config.Selections))
+            catalog.IsFullRuntimeProviderFullySelected(selection, parentSelections))
         {
-            return;
+            return [];
         }
 
-        // A multiplayer selection can differ from this client's persistent character selection.
+        // A multiplayer selection can differ from the parent/global character selection.
         // Full-runtime character scenes often reference hundreds of imported frames through
         // prefix-compressed binary paths. The small alias overlay cannot discover or reproduce
         // that import map, so mount the already-installed provider PCK at full priority for the
-        // lifetime of this creature-creation scope. The generated alias is mounted immediately
-        // afterwards and remains the authoritative entry scene; MountedRuntimeResourceScope then
-        // restores this client's configured provider/baseline resources.
+        // lifetime of this creature-creation scope, and return every path it covered so resource-
+        // only recovery restores the parent selection cleanly without touching global providers.
         var prepared = catalog.GetProviderResourcePackPaths(selection)
             .Select(path => PrepareHighPriorityProviderPack(catalog, GlobalWriteSite.A07, System.IO.Path.GetFullPath(path)))
             .ToArray();
         foreach (var pack in prepared)
             GlobalResourceWrites.CheckMount(GlobalWriteSite.A07, pack, replaceFiles: true);
+        var coveredPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pack in prepared)
         {
             if (!SkinChangerPaths.LoadResourcePack(GlobalWriteSite.A07, pack,
@@ -8071,8 +8291,24 @@ internal static partial class SkinService
                     $"无法为联机玩家挂载 {selection} 的完整运行时资源包。");
             }
 
+            try
+            {
+                using var archive = PckArchive.Open(pack);
+                foreach (var ownedPath in archive.Paths)
+                {
+                    coveredPaths.Add(ownedPath);
+                    MountedOverlayOwners[ownedPath] = new OverlayOwner(pack, ownedPath);
+                }
+            }
+            catch
+            {
+                // Best-effort path capture; canonical dependency paths are still restored.
+            }
+
             ModLog.Info($"已为联机玩家临时挂载 {selection} 的完整运行时资源。");
         }
+
+        return coveredPaths;
     }
 
     private static void EnsureScopedRuntimeProviderResourcesMounted(
@@ -8362,7 +8598,7 @@ internal static partial class SkinService
 
     private static HashSet<string> GetActiveRuntimeProviders(SkinCatalog catalog)
     {
-        var localSelections = GetVisualSelections();
+        var localSelections = GetGlobalVisualSelections();
         var selectionSets = new List<IReadOnlyDictionary<string, string>> { localSelections };
         selectionSets.AddRange(MultiplayerSkinSync.GetAvailableSelectionMaps());
         var selectedProviders = catalog.GetFullySelectedFullRuntimeProviders(localSelections)
@@ -8381,12 +8617,14 @@ internal static partial class SkinService
                 catalog.GetSelectedScopedMonsterRuntimeProviders(localSelections),
                 StringComparer.OrdinalIgnoreCase)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var normalizedSelectionSets = new List<IReadOnlyDictionary<string, string>> { localSelections };
         foreach (var requested in selectionSets.Skip(1))
         {
             var selections = requested.Any(pair => catalog.IsSpineSelectionRejected(pair.Key, pair.Value))
                 ? requested.ToDictionary(pair => pair.Key,
                     pair => catalog.ResolveSpineSelection(pair.Key, pair.Value), StringComparer.OrdinalIgnoreCase)
                 : requested;
+            normalizedSelectionSets.Add(selections);
             selectedProviders.UnionWith(catalog.GetFullySelectedFullRuntimeProviders(selections));
             selectedProviders.UnionWith(catalog.GetFullySelectedFullRuntimeProvidersIgnoringCompanions(selections));
             selectedProviders.UnionWith(catalog.GetSelectedInteractiveRuntimeProviders(selections));
@@ -8399,15 +8637,16 @@ internal static partial class SkinService
         }
         selectedProviders.ExceptWith(SkippedRuntimeProviders.Keys);
 
-        // A pack chosen only through a summon group must not run its DLL. Skin packs are authored for
-        // the character: Orchis Necrobinder Skin Mod's `Creature.CreateVisuals` postfix rewrites the
-        // *Necrobinder player's* skeleton whenever it sees one, and its character-select / merchant /
-        // rest-site patches do the same. Keeping that DLL active because the summon uses its Osty art
-        // turned every Necrobinder skin into Orchis in every new battle, merchant and rest site.
+        // A pack chosen only through a summon group across every active player selection must not
+        // run its DLL. Skin packs are authored for the character: Orchis Necrobinder Skin Mod's
+        // `Creature.CreateVisuals` postfix rewrites the *Necrobinder player's* skeleton whenever it
+        // sees one, and its character-select / merchant / rest-site patches do the same. Checking
+        // all active selection sets keeps a pack active when another player manually wears it as a
+        // body skin while still keeping companion-only packs from hijacking the owner's body.
         var companionOnlyProviders = new List<string>();
         foreach (var providerId in selectedProviders.ToArray())
         {
-            if (!catalog.IsCompanionOnlyProviderSelection(providerId, localSelections))
+            if (!catalog.IsCompanionOnlyProviderSelection(providerId, normalizedSelectionSets))
             {
                 continue;
             }
@@ -8780,7 +9019,14 @@ internal static partial class SkinService
     private static int MountOverlayDelta(
         IReadOnlyDictionary<string, ResourceFile> files,
         string category,
-        string failureMessage)
+        string failureMessage) =>
+        MountOverlayDeltaCore(files, category, failureMessage, forcePaths: null);
+
+    private static int MountOverlayDeltaCore(
+        IReadOnlyDictionary<string, ResourceFile> files,
+        string category,
+        string failureMessage,
+        IReadOnlySet<string>? forcePaths)
     {
         if (files.Count == 0)
         {
@@ -8790,7 +9036,8 @@ internal static partial class SkinService
         var delta = new Dictionary<string, ResourceFile>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in files)
         {
-            if (MountedOverlayOwners.TryGetValue(pair.Key, out var owner) &&
+            if ((forcePaths == null || !forcePaths.Contains(pair.Key)) &&
+                MountedOverlayOwners.TryGetValue(pair.Key, out var owner) &&
                 owner.Matches(pair.Value))
             {
                 continue;
@@ -9495,10 +9742,13 @@ internal static partial class SkinService
 
         GetCardPriorityEntriesInternal(group);
 
+        var selections = CaptureCardSelectionsForGroup(group.Id);
+
         return new CardSkinPreset
         {
             Name = name,
             CategoryId = group.Id,
+            ExplicitCategoryAllOriginal = IsCategoryExplicitAllOriginalLocked(group.Id),
             CardSkinPriorities = new Dictionary<string, List<CardSkinPriorityEntry>>(
                 StringComparer.OrdinalIgnoreCase)
             {
@@ -9506,7 +9756,7 @@ internal static partial class SkinService
                     ? entries.ToList()
                     : []
             },
-            Selections = CaptureCardSelectionsForGroup(group.Id)
+            Selections = selections
         };
     }
 
@@ -10130,6 +10380,11 @@ internal static partial class SkinService
             }
 
             GlobalResourceWrites.VerifyOriginalResource(aliasScene, scenePath, aliasPath, bytes);
+            NonCombatSceneIdentity.Register(aliasPath, scenePath);
+            if (!string.IsNullOrEmpty(aliasScene.ResourcePath))
+            {
+                NonCombatSceneIdentity.Register(aliasScene.ResourcePath, scenePath);
+            }
             ModLog.Info($"[原版] 别名场景已就绪：{aliasPath} ← {scenePath}（{bytes.Length} B）");
             return aliasScene;
         }
@@ -10138,6 +10393,39 @@ internal static partial class SkinService
             error = $"{exception.GetType().Name}: {exception.GetBaseException().Message}";
             return null;
         }
+    }
+
+    private static readonly Dictionary<string, PackedScene> CanonicalBaseLeaseScenes =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Loads a clean base-game <see cref="PackedScene"/> for a temporary room-scene lease when the
+    /// shared <see cref="PreloadManager.Cache"/> entry is occupied by another player's resource-backed
+    /// skin, without disturbing the other player's mounted PCK overlay.
+    /// </summary>
+    internal static PackedScene? LoadCanonicalBaseSceneForLease(string scenePath)
+    {
+        lock (Sync)
+        {
+            if (CanonicalBaseLeaseScenes.TryGetValue(scenePath, out var cached) &&
+                GodotObject.IsInstanceValid(cached))
+            {
+                return cached;
+            }
+        }
+
+        var loaded = LoadGameSceneViaAlias(scenePath, out _);
+        if (loaded == null)
+        {
+            return null;
+        }
+
+        lock (Sync)
+        {
+            CanonicalBaseLeaseScenes[scenePath] = loaded;
+        }
+
+        return loaded;
     }
 
     internal static NCreatureVisuals? InstantiateGameCreatureVisuals(string scenePath, out string? error)
@@ -11088,9 +11376,10 @@ internal static partial class SkinService
         CardSkinGroup group,
         bool enableAllByDefault = false)
     {
-        var knownIds = group.Options
-            .Select(option => option.Id)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var knownOptionsById = group.Options.ToDictionary(
+            option => option.Id,
+            StringComparer.OrdinalIgnoreCase);
+        var knownIds = knownOptionsById.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
         List<CardSkinPriorityEntry> entries;
         var configuredEntries = Config.CardSkinPriorities.TryGetValue(group.Id, out var configured)
             ? configured
@@ -11107,7 +11396,11 @@ internal static partial class SkinService
             if (enableAllByDefault)
             {
                 configuredEntries = configuredEntries
-                    .Select(entry => entry with { Enabled = true })
+                    .Select(entry => entry with
+                    {
+                        Enabled = knownOptionsById.TryGetValue(entry.OptionId, out var opt) &&
+                                  !opt.IsExternalSignature
+                    })
                     .ToList();
             }
 
@@ -11115,11 +11408,16 @@ internal static partial class SkinService
                 .Where(entry => knownIds.Contains(entry.OptionId))
                 .DistinctBy(entry => entry.OptionId, StringComparer.OrdinalIgnoreCase)
                 .ToList();
+            var hasConfiguredNormalEntry = entries.Any(entry =>
+                knownOptionsById.TryGetValue(entry.OptionId, out var opt) && !opt.IsExternalSignature);
+            var hasAnyEnabled = configuredEntries.Any(entry => entry.Enabled);
             foreach (var option in group.Options.Where(option => entries.All(entry =>
                          !entry.OptionId.Equals(option.Id, StringComparison.OrdinalIgnoreCase))))
             {
-                entries.Add(new CardSkinPriorityEntry(option.Id,
-                    Enabled: configuredEntries.Any(entry => entry.Enabled)));
+                var defaultEnabled = !option.IsExternalSignature &&
+                                     (hasAnyEnabled ||
+                                      (!IsCategoryExplicitAllOriginalLocked(group.Id) && !hasConfiguredNormalEntry));
+                entries.Add(new CardSkinPriorityEntry(option.Id, Enabled: defaultEnabled));
             }
         }
         else
@@ -11128,13 +11426,16 @@ internal static partial class SkinService
             var hasLegacySelection = Config.Selections.TryGetValue(selectionKey, out var legacySelection);
             var selectedId = hasLegacySelection
                 ? Catalog!.ResolveStoredCardSelectionId(group.Id, legacySelection!)
-                : group.Options.FirstOrDefault()?.Id ?? SkinCatalog.BaseOptionId;
+                : group.Options.FirstOrDefault(option => !option.IsExternalSignature)?.Id ??
+                  group.Options.FirstOrDefault()?.Id ??
+                  SkinCatalog.BaseOptionId;
             entries = group.Options
                 .OrderByDescending(option => option.Id.Equals(selectedId, StringComparison.OrdinalIgnoreCase))
                 .Select(option => new CardSkinPriorityEntry(
                     option.Id,
-                    Enabled: enableAllByDefault || !hasLegacySelection ||
-                             !selectedId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase)))
+                    Enabled: !option.IsExternalSignature &&
+                             (enableAllByDefault || !hasLegacySelection ||
+                              !selectedId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))))
                 .ToList();
             // Legacy config has only Selections["cards:<group>"] without CardSkinPriorities, and
             // that legacy selection is currently absent (e.g. disabled) while another pack remains

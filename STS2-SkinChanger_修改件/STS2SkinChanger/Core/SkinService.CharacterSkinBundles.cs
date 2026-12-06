@@ -623,14 +623,21 @@ internal static partial class SkinService
         {
             Config.CardSkinPriorities[group.Id] = GetCardPriorityEntriesInternal(group)
                 .Select(entry => entry with { Enabled = false }).ToList();
+            SetCategoryExplicitAllOriginalLocked(group.Id, true);
         }
         else if (preset.CardSkinPriorities.TryGetValue(group.Id, out var requestedPriority))
         {
             Config.CardSkinPriorities[group.Id] = requestedPriority.ToList();
+            var explicitIntent = preset.ExplicitCategoryAllOriginal ??
+                (requestedPriority.Count > 0 &&
+                 requestedPriority.All(entry => !entry.Enabled) &&
+                 requestedPriority.Any(entry => !SignatureCardPresentation.IsExternalSignatureOptionId(entry.OptionId)));
+            SetCategoryExplicitAllOriginalLocked(group.Id, explicitIntent);
         }
         else
         {
             Config.CardSkinPriorities.Remove(group.Id);
+            SetCategoryExplicitAllOriginalLocked(group.Id, preset.ExplicitCategoryAllOriginal ?? false);
         }
         ReplaceCardSelectionsForGroup(group.Id, BundlePresetPolicy.CardSelections(preset, group.Id));
         Config.CardPriorityDefaultsVersion = 1;

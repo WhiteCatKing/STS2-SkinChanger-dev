@@ -9,6 +9,7 @@ internal sealed record CardSkinPriorityEntry(
 internal sealed class CardSkinPreset
 {
     public bool AllOriginal { get; set; }
+    public bool? ExplicitCategoryAllOriginal { get; set; }
     public string Name { get; set; } = string.Empty;
 
     // Empty for presets written by versions before presets were scoped to a card category.
@@ -23,7 +24,10 @@ internal sealed class CardSkinPreset
 
     internal CardSkinPreset Clone() => new()
     {
-        Name = Name, CategoryId = CategoryId, AllOriginal = AllOriginal,
+        Name = Name,
+        CategoryId = CategoryId,
+        AllOriginal = AllOriginal,
+        ExplicitCategoryAllOriginal = ExplicitCategoryAllOriginal,
         CardSkinPriorities = CardSkinPriorities.ToDictionary(p => p.Key, p => p.Value.ToList(), StringComparer.OrdinalIgnoreCase),
         Selections = new(Selections, StringComparer.OrdinalIgnoreCase)
     };
@@ -118,6 +122,10 @@ internal sealed class SkinConfig
         new(StringComparer.OrdinalIgnoreCase);
 
     public int CardPriorityDefaultsVersion { get; set; }
+
+    public List<string> CardExplicitAllOriginalGroups { get; set; } = [];
+
+    public int CardAllOriginalIntentVersion { get; set; }
 
     public List<CardSkinPreset> CardSkinPresets { get; set; } = [];
     public int CardPresetMigrationRepairVersion { get; set; }
@@ -239,6 +247,7 @@ internal sealed class SkinConfig
         copy.ActiveCharacterSkinBundles = new(ActiveCharacterSkinBundles, StringComparer.OrdinalIgnoreCase);
         copy.CardSkinPriorities = CardSkinPriorities.ToDictionary(
             pair => pair.Key, pair => pair.Value.ToList(), StringComparer.OrdinalIgnoreCase);
+        copy.CardExplicitAllOriginalGroups = CardExplicitAllOriginalGroups.ToList();
         copy.ActiveCardSkinPresets = new(ActiveCardSkinPresets, StringComparer.OrdinalIgnoreCase);
         copy.CardSkinPresets = CardSkinPresets.Select(preset => preset.Clone()).ToList();
         copy.ArchivedLegacyCardSkinPresets = ArchivedLegacyCardSkinPresets.Select(preset => preset.Clone()).ToList();
@@ -388,6 +397,11 @@ internal sealed class SkinConfig
                 .Where(entry => entry != null && !string.IsNullOrWhiteSpace(entry.OptionId))
                 .ToList(),
             StringComparer.OrdinalIgnoreCase);
+        config.CardExplicitAllOriginalGroups = (config.CardExplicitAllOriginalGroups ?? [])
+            .Where(groupId => !string.IsNullOrWhiteSpace(groupId))
+            .Select(groupId => groupId.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         config.CardSkinPresets ??= [];
         config.ArchivedLegacyCardSkinPresets ??= [];
         config.CardSkinPresets = config.CardSkinPresets

@@ -82,26 +82,31 @@ internal static class BlueWitchCompanionCompat
     internal static bool OwnerPackDrawsCompanion(Creature companion, Assembly assembly)
     {
         if (companion.PetOwner is not { } owner) return true;
-        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScope(owner.NetId);
-        if (SkinService.IsCharacterBehaviorSelected(assembly, owner.Character, owner) != true) return false;
-        if (MultiplayerSkinSync.GetManualPetSkin(companion) is { } individual)
-            return OstySkinChoices.IsFollowOwner(individual);
-        var groupId = ContextualSkinControls.FindGroup(companion.ModelId.Entry, companion.Monster?.GetType().Name)?.Id;
-        return CompanionFollowsOwner(
-            LocalContext.IsMe(owner),
-            groupId == null ? null : MultiplayerSkinSync.GetScopedSelection(groupId),
-            SkinService.Config.CompanionSelectionDecoupled);
+        var petGroupId = ContextualSkinControls.FindGroup(
+            companion.ModelId.Entry,
+            companion.Monster?.GetType().Name)?.Id ?? "osty";
+        var resolved = MultiplayerSkinSync.ResolveCompanionSelection(owner, petGroupId, companion);
+        if (!resolved.FollowsOwnerBody) return false;
+        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(owner.NetId, owner.Character);
+        return SkinService.IsCharacterBehaviorSelected(assembly, owner.Character, owner) == true;
     }
 
     /// <summary>
-    /// A teammate's explicit companion value decides for that teammate; the old map writes
-    /// <c>__base__</c> for both follow-without-match and the game default, so it keeps the owner
-    /// semantics. Without a scoped value the local player follows unless they picked a companion.
+    /// Distinguishes explicit "follow character skin" from explicit "game default" (<c>__base__</c>):
+    /// a per-creature choice follows only when set to <see cref="OstySkinChoices.FollowOwnerOptionId"/>;
+    /// otherwise both local and teammate companions follow only when local companion config is not
+    /// decoupled (nor bound to an impostor or provider companion variant).
     /// </summary>
-    internal static bool CompanionFollowsOwner(bool localOwner, string? scopedSelection, bool decoupled) =>
-        scopedSelection != null
-            ? scopedSelection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase)
-            : !localOwner || !decoupled;
+    internal static bool CompanionFollowsOwner(
+        string? manualPetSkin,
+        bool decoupled,
+        string? localImpostorSkinId = null,
+        string? localProviderVariantId = null) =>
+        !string.IsNullOrEmpty(manualPetSkin)
+            ? OstySkinChoices.IsFollowOwner(manualPetSkin)
+            : !decoupled &&
+              string.IsNullOrEmpty(localImpostorSkinId) &&
+              string.IsNullOrEmpty(localProviderVariantId);
 
     /// <summary>
     /// Called while the old Visuals is still the creature's model, before a rebuilt one is

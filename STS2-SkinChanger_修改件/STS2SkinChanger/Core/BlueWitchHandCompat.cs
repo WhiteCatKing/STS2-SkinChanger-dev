@@ -125,10 +125,10 @@ internal static class BlueWitchHandCompat
     {
         // Initial combat creation and in-place hot swaps both arrive here. Only the Osty whose
         // owner currently picked this hand gets it; a native fallback body stays untouched.
-        if (creature.Monster is not Osty || creature.PetOwner is not { } owner ||
+        if (creature.Monster is not Osty || creature.PetOwner == null ||
             !GodotObject.IsInstanceValid(visuals) ||
             CombatAppearanceBoundary.SkipAppearance || CombatAppearanceBoundary.IsFallback(visuals) ||
-            SelectedHand(owner) is not { } option) return;
+            SelectedHand(creature) is not { } option) return;
 
         if (visuals.GetNodeOrNull<AnimatedSprite2D>(SpriteName) is not { } sprite)
         {
@@ -149,19 +149,44 @@ internal static class BlueWitchHandCompat
             (uint)GodotObject.ConnectFlags.OneShot);
     }
 
-    // A teammate's explicit Osty value decides for that teammate. Without one, only the local
-    // player's own manual choice may supply the hand (follow mode never derives it).
-    private static SkinOption? SelectedHand(Player owner)
+    // Consumes the unified per-owner companion resolution (teammate companions never read local
+    // decoupled switches; follow mode never derives the standalone hand).
+    private static SkinOption? SelectedHand(Creature creature)
     {
-        var selection = HandSelectionSource(MultiplayerSkinSync.GetScopedSelection("osty"),
-            LocalContext.IsMe(owner), SkinService.Config.CompanionSelectionDecoupled, SkinService.Config.GetSelection("osty"));
+        if (creature.PetOwner is not { } owner) return null;
+        var resolved = MultiplayerSkinSync.ResolveCompanionSelection(owner, "osty", creature);
+        var selection = HandSelectionSource(resolved);
         if (selection == null) return null;
         var option = SkinService.GetCompanionSelectedOption("osty", selection);
         return option != null && IsHand(option) ? option : null;
     }
 
-    internal static string? HandSelectionSource(string? scoped, bool localOwner, bool decoupled, string localSelection) =>
-        scoped ?? (localOwner && decoupled ? localSelection : null);
+    internal static string? HandSelectionSource(ResolvedCompanionSelection resolved) =>
+        resolved.Mode == CompanionSelectionMode.IndependentOption
+            ? resolved.ResourceOptionId
+            : null;
+
+    internal static string? HandSelectionSource(
+        string? manualPetSkin,
+        bool decoupled,
+        string? localSelection,
+        string? localImpostorSkinId = null,
+        string? localProviderVariantId = null)
+    {
+        if (!string.IsNullOrEmpty(manualPetSkin))
+        {
+            return OstySkinChoices.IsFollowOwner(manualPetSkin) ||
+                   PoroVariantBridge.IsPoroOption(manualPetSkin)
+                ? null
+                : manualPetSkin;
+        }
+
+        return decoupled &&
+               string.IsNullOrEmpty(localImpostorSkinId) &&
+               string.IsNullOrEmpty(localProviderVariantId)
+            ? localSelection
+            : null;
+    }
 
     private static void HideOriginal(NCreatureVisuals visuals, AnimatedSprite2D sprite)
     {

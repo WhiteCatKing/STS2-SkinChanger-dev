@@ -1,225 +1,308 @@
-using MegaCrit.Sts2.Core.Models.Monsters;
 using System.Reflection;
-using System.Text.Json;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Creatures;
-using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
-using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
-using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
-using MegaCrit.Sts2.Core.Multiplayer.Serialization;
-using MegaCrit.Sts2.Core.Multiplayer.Transport;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
+using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Saves.Managers;
 using STS2SkinChanger.Catalog;
 using STS2SkinChanger.Ui;
 
 namespace STS2SkinChanger.Core;
 
-internal enum SkinSyncMessageKind : byte
+internal enum CompanionSelectionMode
 {
-    CharacterSelection = 1
+    FollowOwner,
+    GameDefault,
+    IndependentOption,
+    ProviderVariant,
+    IndependentMod
 }
 
-/// <summary>
-/// One stable envelope is deliberately used for every Skin Changer protocol message. The game's
-/// mod message IDs are normally assigned by sorting all discovered message type names, which is
-/// not stable when two peers have different cosmetic mods. Harmony reserves one high byte for
-/// this envelope so unrelated mod message types cannot shift it.
-/// </summary>
-internal struct SkinChangerNetMessage : INetMessage
+internal readonly record struct ResolvedCompanionSelection(
+    Player Owner,
+    bool IsLocalOwner,
+    string CompanionGroupId,
+    string? OwnerGroupId,
+    string OwnerEffectiveSelection,
+    string? OwnerEffectiveProviderId,
+    CompanionSelectionMode Mode,
+    string UiOptionId,
+    string ResourceOptionId,
+    string? EffectiveProviderId,
+    string? EffectiveBehaviorProviderId,
+    string? ProviderVariantSkinId,
+    string? IndependentModSkinId)
 {
-    public byte ProtocolVersion;
-    public SkinSyncMessageKind Kind;
-    public ulong PlayerNetId;
-    public string CharacterId;
-    public string GroupId;
-    public string OptionId;
-    public string SourceOptionManifest;
-    public string ProviderId;
-    public ulong WorkshopItemId;
-    public string SafeResourceFingerprint;
-    public string SafeResourceManifest;
-    public string SafeResourceBindings;
-    public string TransformManifest;
-    public string OnlineFailure;
-
-    public bool ShouldBroadcast => false;
-    public NetTransferMode Mode => NetTransferMode.Reliable;
-    public LogLevel LogLevel => LogLevel.VeryDebug;
-    public bool ShouldBuffer => true;
-
-    public void Serialize(PacketWriter writer)
-    {
-        writer.WriteByte(ProtocolVersion);
-        writer.WriteByte((byte)Kind);
-        writer.WriteULong(PlayerNetId);
-        writer.WriteString(CharacterId ?? string.Empty);
-        writer.WriteString(GroupId ?? string.Empty);
-        writer.WriteString(OptionId ?? string.Empty);
-        writer.WriteString(SourceOptionManifest ?? "[]");
-        writer.WriteString(TransformManifest ?? string.Empty);
-    }
-
-    public void Deserialize(PacketReader reader)
-    {
-        ProtocolVersion = reader.ReadByte();
-        Kind = (SkinSyncMessageKind)reader.ReadByte();
-        PlayerNetId = reader.ReadULong();
-        CharacterId = reader.ReadString();
-        GroupId = reader.ReadString();
-        OptionId = reader.ReadString();
-        SourceOptionManifest = reader.ReadString();
-        TransformManifest = reader.ReadString();
-        ProviderId = string.Empty;
-        WorkshopItemId = 0;
-        SafeResourceFingerprint = string.Empty;
-        SafeResourceManifest = string.Empty;
-        SafeResourceBindings = string.Empty;
-        OnlineFailure = string.Empty;
-    }
+    internal bool FollowsOwnerBody => Mode == CompanionSelectionMode.FollowOwner;
+    internal bool IsIndependentCompanion => Mode != CompanionSelectionMode.FollowOwner;
 }
 
-internal sealed record SessionCharacterSelection(
-    string CharacterId,
-    string GroupId,
-    string OptionId,
-    IReadOnlyDictionary<string, string> SelectionOverrides,
-    IReadOnlyDictionary<string, CharacterCombatTransform> Transforms,
-    bool OwnerAppearanceLoaded);
+internal readonly record struct CreatureVisualOwnership(
+    Player? OwnerPlayer,
+    string? TargetGroupId,
+    string EffectiveSelection,
+    string? EffectiveProviderId,
+    string? EffectiveBehaviorProviderId,
+    bool IsCompanion,
+    bool FollowsOwnerBody,
+    bool IsIndependentCompanion);
+
+[Flags]
+internal enum PendingPlayerRefreshParts
+{
+    None = 0,
+    Visual = 1,
+    Hand = 2,
+    All = Visual | Hand
+}
 
 internal static class MultiplayerSkinSync
 {
-    // Protocol 9 transmits the ordered raw sources behind a saved composition. Receivers only
-    // resolve sources already installed locally; no Workshop download or remote cache is used.
-    internal const byte ProtocolVersion = 9;
-    internal const int ReservedMessageId = 254;
-    private const int MaximumSourceOptionCount = 64;
-    private const int MaximumSourceOptionManifestLength = 32768;
-
-    private static readonly byte[] CapabilityMagic =
-        [0x47, 0x53, 0x43, 0x41, 0x50, 0x30, 0x39, 0x21]; // GSCAP09!
-    private static readonly HashSet<ulong> CapablePeers = [];
-    private static readonly Dictionary<ulong, SkinChangerNetMessage> AdvertisedSelections = [];
-    private static readonly Dictionary<ulong, SessionCharacterSelection> AvailableSelections = [];
-    private static readonly Dictionary<(ulong PlayerId, string GroupId), string>
-        LocalFallbackSelections = [];
-    // Local choices made for another player from the in-run Appearance screen. Unlike the old
-    // fallback these survive a save-and-load (which detaches and re-attaches the transport) and
-    // stay authoritative over that player's later advertisements, otherwise every reload would
-    // silently put the owner's own skin back.
+    // Run-scoped local display state for teammates:
+    //   1) BaselineSelections + TeammateBodySnapshots: frozen once from committed local Config at
+    //      run start (after local random-skin resolution, ignoring previews and thread scopes).
+    //   2) ManualSelections: in-run manual body overrides per (PlayerId, CharacterId).
+    //   3) ManualCompanionSelections: in-run manual companion overrides per (PlayerId, CompanionGroupId);
+    //      absent means FollowOwner (derived from that teammate's effective body, never local Osty switches).
+    // On save/quit, all three tables are persisted to a per-seat sidecar and suspended in memory under
+    // the run identity; resuming that same run restores them before first-room preload. Entering a new
+    // StartRunLobby, ending/abandoning, or starting a new run clears them and deletes this seat's record.
+    private static readonly Dictionary<string, string> BaselineSelections = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string> SuspendedBaselineSelections = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<ulong, CharacterModel> SessionPlayerCharacters = [];
+    private static readonly Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)>
+        TeammateBodySnapshots = [];
+    private static readonly Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)>
+        SuspendedTeammateBodySnapshots = [];
     private static readonly Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)>
         ManualSelections = [];
+    private static readonly Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)>
+        SuspendedManualSelections = [];
+    private static readonly Dictionary<(ulong PlayerId, string CompanionGroupId), string>
+        ManualCompanionSelections = new(CompanionKeyComparer.Instance);
+    private static readonly Dictionary<(ulong PlayerId, string CompanionGroupId), string>
+        SuspendedManualCompanionSelections = new(CompanionKeyComparer.Instance);
     private static readonly Dictionary<(ulong PlayerId, string TransformKey), CharacterCombatTransform>
         LocalFallbackTransforms = [];
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Creature, CharacterCombatTransform> PetTransforms = new();
+    private static readonly ConditionalWeakTable<Creature, CharacterCombatTransform> PetTransforms = new();
     private static readonly HashSet<ulong> PendingRefreshes = [];
-    private static readonly HashSet<ulong> PendingTransformRefreshes = [];
+    private static readonly Dictionary<ulong, PendingPlayerRefreshParts> PendingRefreshParts = [];
     private static readonly HashSet<ulong> PendingIconRefreshes = [];
-    private static readonly Dictionary<ulong, string> LastReceivedTransformSignatures = [];
-    private static readonly Dictionary<ulong, string> LastAppliedTransformSignatures = [];
-    // Signatures of the selection maps that were successfully rebuilt for a remote player. The
-    // 8-second self-heal timer used to re-queue every remote player unconditionally, and each of
-    // those refreshes mounted a full 55-65 ms overlay rebuild (the promoted pack alone took
-    // 42-49 ms). Remembering what is already on screen lets the timer stay a true self-heal.
-    private static readonly Dictionary<ulong, string> LastAppliedSelectionSignatures = [];
-    private static readonly HashSet<string> MissingInstalledSkinWarnings =
-        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<ulong, long> SelectionVersions = [];
     private static readonly object Sync = new();
+    private static readonly FieldInfo? RunStartTimeField = AccessTools.Field(typeof(RunManager), "_startTime");
+    private static readonly PropertyInfo? RunHasEndedProperty = AccessTools.Property(typeof(RunManager), "HasRunEnded");
+    private static readonly FieldInfo? SaveManagerRunSaveManagerField = AccessTools.Field(typeof(SaveManager), "_runSaveManager");
+    private static readonly MethodInfo? LoadMultiplayerRunSaveMethod = AccessTools.Method(typeof(RunSaveManager), "LoadMultiplayerRunSave");
+
+    internal static Func<SaveManager?, SerializableRun?>? SavedMultiplayerRunReaderForTests;
+    internal static Func<PlatformType, ulong?>? LocalPlayerIdResolverForTests;
+    internal static Func<INetGameService?>? LoadRunNetServiceResolverForTests;
 
     [ThreadStatic]
-    private static Stack<IReadOnlyDictionary<string, string>>? _selectionScopes;
+    private static Stack<IReadOnlyDictionary<string, string>?>? _selectionScopes;
 
     private static INetGameService? _netService;
     private static StartRunLobby? _lobby;
-    private static MessageHandlerDelegate<SkinChangerNetMessage>? _messageHandler;
-    private static double _snapshotElapsed;
-    private static int _snapshotStage;
     private static bool _runtimeProvidersDirty;
     private static double _appearanceRetryCooldown;
-    private static double _reconcileElapsed;
-    private const double ReconcileInterval = 8d;
-    private static bool _localTransformAdvertisementDirty;
-    private static double _localTransformBroadcastCooldown;
-    private static string? _lastSentTransformSignature;
     private static bool _inRun;
     private static bool _hasLobbySession;
-    private static StartRunLobby? _suspendedLobby;
-    private static bool _resumeRunWhenEnabled;
+    private static bool _hasActiveRunAppearanceState;
+    private static string? _activeRunIdentity;
+    private static ulong? _activeLocalPlayerId;
+    private static string? _activeRecordPath;
+    private static string? _suspendedRunIdentity;
+    private static ulong? _suspendedLocalPlayerId;
+    private static bool _activeRunEnded;
+    private static PendingSavedRunContext? _pendingSavedRun;
     // The combat scene exits before the next StartRunLobby is attached, and both scenes reuse
-    // the same Steam net service.  Keep this hand-off marker separate from _inRun so the lobby
-    // attach can still invalidate the previous round's temporary providers and advertisements.
+    // the same Steam net service. Keep this hand-off marker separate from _inRun so the lobby
+    // attach can still clear the previous round's manual overrides.
     private static bool _needsLobbyRoundReset;
+    private static long _selectionVersionSequence;
+    private static long _runAppearanceEpoch;
+    private static string? _lastReadinessEnsuredKey;
+    private static PendingFirstModelDiagnostic? _pendingFirstModelDiagnostic;
 
-    // The three display modes are a character-select choice. A run freezes both the mode and this
-    // client's own selection map when it starts, so everything the run shows for a teammate stays
-    // fixed afterwards: a lobby mode change, a teammate's in-run skin change or this client's own
-    // skin change can no longer re-bind it. Only a manual pick in the in-run Appearance screen (or
-    // the start of the next run) changes it again.
-    private static MultiplayerSkinMode _runModeSnapshot = MultiplayerSkinModePolicy.Default;
-    private static Dictionary<string, string>? _runSelectionSnapshot;
+    private sealed record PendingFirstModelDiagnostic(
+        string? RunIdentity,
+        ulong? LocalNetId,
+        string LoadPath);
 
-    private static MultiplayerSkinMode EffectiveRemoteMode() =>
-        _inRun && _runSelectionSnapshot != null
-            ? _runModeSnapshot
-            : SkinService.GetMultiplayerSkinMode();
-
-    /// <summary>
-    /// Selections a teammate's character is drawn with when that client has no per-player map for
-    /// them: "mine" uses this client's own picks as captured when the run started, the other modes
-    /// fall back to the game's default appearance.
-    /// </summary>
-    private static IReadOnlyDictionary<string, string> RemoteFallbackSelections() =>
-        _inRun && _runSelectionSnapshot != null
-            ? _runSelectionSnapshot
-            : SkinService.Config.Selections;
-
-    private static string RemoteFallbackOption(MultiplayerSkinMode mode, string groupId)
-    {
-        if (mode != MultiplayerSkinMode.Mine)
-        {
-            return SkinCatalog.BaseOptionId;
-        }
-
-        return RemoteFallbackSelections().GetValueOrDefault(groupId) ??
-               SkinCatalog.BaseOptionId;
-    }
-
-    private static bool _runIndependentOsty;
-
-    // Keyed by the live creature rather than player or species. A second summon of the
-    // same species must neither inherit nor overwrite the first one's manual appearance.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Creature, PetSkinChoice>
+    // Retained for local players who have multiple live summons of the same species in combat.
+    // Teammate companions use ManualCompanionSelections keyed by (owner NetId, companionGroupId).
+    private static readonly ConditionalWeakTable<Creature, PetSkinChoice>
         PetSkinChoices = new();
 
     private sealed record PetSkinChoice(string GroupId, string OptionId);
 
-    internal static string? GetManualPetSkin(Creature creature) =>
-        PetSkinChoices.TryGetValue(creature, out var choice) ? choice.OptionId : null;
+    private sealed record PendingSavedRunContext(
+        string? RunIdentity,
+        INetGameService Service,
+        IReadOnlyList<(ulong PlayerId, CharacterModel Character)> Players);
 
-    internal static bool CanEditPetIndividually(Creature creature) =>
-        _inRun && ShouldApplyRemoteAppearance() && creature.PetOwner != null;
+    private sealed class CompanionKeyComparer : IEqualityComparer<(ulong PlayerId, string CompanionGroupId)>
+    {
+        internal static readonly CompanionKeyComparer Instance = new();
+
+        public bool Equals((ulong PlayerId, string CompanionGroupId) x, (ulong PlayerId, string CompanionGroupId) y) =>
+            x.PlayerId == y.PlayerId &&
+            StringComparer.OrdinalIgnoreCase.Equals(x.CompanionGroupId, y.CompanionGroupId);
+
+        public int GetHashCode((ulong PlayerId, string CompanionGroupId) obj) =>
+            HashCode.Combine(obj.PlayerId, StringComparer.OrdinalIgnoreCase.GetHashCode(obj.CompanionGroupId ?? string.Empty));
+    }
+
+    internal static ulong? LocalPlayerNetId => ShouldApplyRemoteAppearance() ? _netService?.NetId : null;
+
+    internal static long CurrentRunAppearanceEpoch
+    {
+        get
+        {
+            lock (Sync)
+            {
+                return _runAppearanceEpoch;
+            }
+        }
+    }
+
+    internal static bool IsTeammateNetId(ulong playerNetId) =>
+        ShouldApplyRemoteAppearance() &&
+        _netService is { } service &&
+        service.Type.IsMultiplayer() &&
+        playerNetId != service.NetId;
+
+    internal static long GetPlayerPortraitVersion(ulong playerNetId)
+    {
+        lock (Sync)
+        {
+            return SelectionVersions.GetValueOrDefault(playerNetId);
+        }
+    }
+
+    internal static string FormatRunIdentitySummaryForDiagnostics(string? runIdentity) =>
+        FormatRunIdentitySummary(runIdentity);
+
+    internal static bool IsTeammatePlayer(Player? player) =>
+        ShouldApplyRemoteAppearance() &&
+        player != null &&
+        !FrameworkModelPreview.IsPreviewPlayer(player) &&
+        _netService is { } service &&
+        player.NetId != service.NetId;
+
+    internal static string? GetManualPetSkin(Creature creature)
+    {
+        if (creature.PetOwner is { } owner && IsTeammatePlayer(owner))
+        {
+            var groupId = ResolveCompanionGroupId(creature);
+            if (groupId == null)
+            {
+                return null;
+            }
+
+            lock (Sync)
+            {
+                return ManualCompanionSelections.TryGetValue((owner.NetId, groupId), out var optionId)
+                    ? optionId
+                    : null;
+            }
+        }
+
+        return PetSkinChoices.TryGetValue(creature, out var choice) ? choice.OptionId : null;
+    }
+
+    internal static string? GetTeammateCompanionSelection(ulong playerNetId, string companionGroupId)
+    {
+        if (string.IsNullOrWhiteSpace(companionGroupId))
+        {
+            return null;
+        }
+
+        lock (Sync)
+        {
+            return ManualCompanionSelections.TryGetValue((playerNetId, companionGroupId), out var optionId)
+                ? optionId
+                : null;
+        }
+    }
+
+    internal static bool CanEditPetIndividually(Creature creature)
+    {
+        if (!_inRun || !ShouldApplyRemoteAppearance() || creature.PetOwner is not { } owner)
+        {
+            return false;
+        }
+
+        if (_netService is { } service && owner.NetId != service.NetId)
+        {
+            return true;
+        }
+
+        return HasMultipleSamePets(creature, owner);
+    }
+
+    private static bool HasMultipleSamePets(Creature creature, Player owner)
+    {
+        try
+        {
+            if (NCombatRoom.Instance is not { } room)
+            {
+                return false;
+            }
+
+            var count = 0;
+            foreach (var node in room.CreatureNodes)
+            {
+                if (node?.Entity?.PetOwner == owner &&
+                    node.Entity.ModelId == creature.ModelId &&
+                    ++count > 1)
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Headless / offline test environments without an active Godot combat room.
+        }
+
+        return false;
+    }
 
     internal static bool TrySetPetSkin(NCreature target, SkinGroup group, string optionId, out string? error)
     {
         var creature = target.Entity;
         error = null;
-        if (!CanEditPetIndividually(creature) ||
-            !(optionId == SkinCatalog.BaseOptionId ||
-              creature.Monster is Osty && (OstySkinChoices.IsFollowOwner(optionId) || PoroVariantBridge.TryParseOption(optionId, out _)) ||
-              group.Options.Any(option => option.Id.Equals(optionId, StringComparison.OrdinalIgnoreCase))))
+        if (creature?.PetOwner is not { } owner ||
+            !CanEditPetIndividually(creature) ||
+            !IsValidCompanionChoiceForGroup(creature.Monster is Osty, group, optionId))
         {
             error = "该外观没有可单独应用到这只随从的资源。";
             return false;
         }
 
+        if (IsTeammatePlayer(owner))
+        {
+            return TrySetTeammateCompanionSkin(target, owner, group.Id, optionId, out error);
+        }
+
+        // Local player with multiple live summons of the same species: keep per-creature override.
         PetSkinChoices.TryGetValue(creature, out var previous);
         PetSkinChoices.AddOrUpdate(creature, new(group.Id, optionId));
         if (CharacterAppearanceRuntime.RefreshIndividualPet(target, out error)) return true;
@@ -229,44 +312,567 @@ internal static class MultiplayerSkinSync
         return false;
     }
 
-    internal static bool HasIndependentRemoteOsty(Creature creature)
+    private static bool IsValidCompanionChoiceForGroup(bool isOsty, SkinGroup group, string optionId) =>
+        !string.IsNullOrWhiteSpace(optionId) &&
+        (optionId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) ||
+         (isOsty && (OstySkinChoices.IsFollowOwner(optionId) || PoroVariantBridge.TryParseOption(optionId, out _))) ||
+         group.Options.Any(option => option.Id.Equals(optionId, StringComparison.OrdinalIgnoreCase)));
+
+    private static bool TrySetTeammateCompanionSkin(
+        NCreature target,
+        Player owner,
+        string companionGroupId,
+        string optionId,
+        out string? error)
     {
-        if (GetManualPetSkin(creature) is { } manualSkin)
-            return !OstySkinChoices.IsFollowOwner(manualSkin);
-        if (GetScopedSelection("osty") is not { } selection) return false;
-        if (creature.PetOwner is { } owner &&
-            TryGetManualSelectionMap(owner.NetId, owner.Character.Id.Entry, out var manual) &&
-            manual.ContainsKey("osty")) return true;
-        if (creature.PetOwner is { } sharedOwner &&
-            ShouldRemoteOstyFollowMatchedOwner(sharedOwner))
-            return false;
-        if (!selection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase)) return true;
-
-        // Mine freezes the companion's follow/independent choice along with its skin ID.
-        return EffectiveRemoteMode() != MultiplayerSkinMode.Mine ||
-               (_inRun ? _runIndependentOsty : SkinService.Config.CompanionSelectionDecoupled);
-    }
-
-    private static bool ShouldRemoteOstyFollowMatchedOwner(Player owner)
-    {
-        if (EffectiveRemoteMode() != MultiplayerSkinMode.Shared ||
-            owner.NetId == _netService?.NetId ||
-            HasManualSelection(owner.NetId, owner.Character.Id.Entry))
-        {
-            return false;
-        }
-
+        var key = (owner.NetId, companionGroupId);
+        bool hadPrevious;
+        string? previousOption;
+        long version;
         lock (Sync)
         {
-            return AvailableSelections.TryGetValue(owner.NetId, out var selection) &&
-                   selection.OwnerAppearanceLoaded &&
-                   !selection.OptionId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) &&
-                   selection.CharacterId.Equals(owner.Character.Id.Entry, StringComparison.OrdinalIgnoreCase) &&
-                   ContextualSkinControls.MatchesGroupIdentity(
-                       selection.GroupId,
-                       owner.Character.Id.Entry,
-                       owner.Character.GetType().Name);
+            hadPrevious = ManualCompanionSelections.TryGetValue(key, out previousOption);
+            if (OstySkinChoices.IsFollowOwner(optionId))
+            {
+                ManualCompanionSelections.Remove(key);
+            }
+            else
+            {
+                ManualCompanionSelections[key] = optionId;
+            }
+
+            version = BumpSelectionVersionLocked(owner.NetId);
         }
+
+        if (!CharacterAppearanceRuntime.RefreshIndividualPet(target, out error))
+        {
+            lock (Sync)
+            {
+                if (hadPrevious && previousOption != null)
+                {
+                    ManualCompanionSelections[key] = previousOption;
+                }
+                else
+                {
+                    ManualCompanionSelections.Remove(key);
+                }
+
+                BumpSelectionVersionLocked(owner.NetId);
+            }
+
+            return false;
+        }
+
+        // Refresh any other visible summons of the same owner and companion group in the current room;
+        // siblings that cannot rebuild right now (e.g. active death animation) join this owner's retry boundary.
+        var failedSiblings = new List<NCreature>();
+        try
+        {
+            if (NCombatRoom.Instance is { } room)
+            {
+                foreach (var sibling in room.CreatureNodes.ToArray())
+                {
+                    if (sibling == null || ReferenceEquals(sibling, target) ||
+                        sibling.Entity?.PetOwner?.NetId != owner.NetId)
+                    {
+                        continue;
+                    }
+
+                    var siblingGroupId = ResolveCompanionGroupId(sibling.Entity);
+                    if (siblingGroupId == null ||
+                        !siblingGroupId.Equals(companionGroupId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (CharacterAppearanceRuntime.HasActiveDeathAnimation(sibling) ||
+                        !CharacterAppearanceRuntime.RefreshIndividualPet(sibling, out _))
+                    {
+                        failedSiblings.Add(sibling);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Headless / offline test environments without an active Godot combat room.
+        }
+
+        if (failedSiblings.Count > 0)
+        {
+            CharacterAppearanceRuntime.SetPendingCombatRetryCreatures(owner.NetId, failedSiblings);
+            EnqueuePendingRefreshIfCurrentVersion(owner.NetId, version, PendingPlayerRefreshParts.Visual);
+        }
+        else
+        {
+            ClearPendingRefreshIfCurrentVersion(owner.NetId, version);
+        }
+
+        var displayChoice = OstySkinChoices.IsFollowOwner(optionId) ? OstySkinChoices.FollowOwnerOptionId : optionId;
+        ModLog.Info($"本机为联机玩家 {owner.NetId} 设置随从 {companionGroupId} 外观：{displayChoice}（本局持续生效）。");
+        return true;
+    }
+
+    private static string? ResolveCompanionGroupId(Creature? creature)
+    {
+        if (creature?.Monster is not { } monster)
+        {
+            return null;
+        }
+
+        return ContextualSkinControls.FindGroup(monster.Id.Entry, monster.GetType().Name)?.Id ??
+               (monster is Osty ? "osty" : null);
+    }
+
+    /// <summary>
+    /// Single authoritative companion selection resolver shared by combat visual ownership,
+    /// selection/resource scopes, dropdown UI, battle factories, and rest-site / compat layers.
+    /// Teammate companions read ONLY (owner NetId, companionGroupId) in ManualCompanionSelections and
+    /// otherwise follow that teammate's effective body — local companion switches (decoupled,
+    /// impostor, provider variant, random) apply ONLY to the local player.
+    /// </summary>
+    internal static ResolvedCompanionSelection ResolveCompanionSelection(
+        Player owner,
+        string companionGroupId,
+        Creature? creature = null)
+    {
+        var isLocalOwner = !IsTeammatePlayer(owner);
+        var ownerCharacter = owner.Character;
+        var ownerGroup = ContextualSkinControls.FindGroup(
+            ownerCharacter.Id.Entry,
+            ownerCharacter.GetType().Name);
+        var ownerGroupId = ownerGroup?.Id;
+        var ownerSelection = ownerGroupId == null
+            ? SkinCatalog.BaseOptionId
+            : ResolveEffectivePlayerSelection(owner, ownerGroupId);
+        var ownerProviderId = ownerGroupId == null
+            ? null
+            : ResolveRuntimeProvider(ownerGroupId, ownerSelection);
+
+        ResolvedCompanionSelection BuildFollow()
+        {
+            var catalog = SkinService.Catalog;
+            var derivedOption = catalog != null && ownerGroupId != null && !string.IsNullOrWhiteSpace(companionGroupId)
+                ? catalog.ResolveCompanionOptionForOwner(ownerGroupId, ownerSelection, companionGroupId)
+                : SkinCatalog.BaseOptionId;
+            var derivedProvider = (string.IsNullOrWhiteSpace(companionGroupId)
+                                      ? null
+                                      : ResolveRuntimeProvider(companionGroupId, derivedOption)) ??
+                                  ownerProviderId;
+            var derivedBehavior = derivedProvider == null
+                ? null
+                : ManagedSkinModLoader.ResolveBehaviorProviderId(derivedProvider);
+            return new ResolvedCompanionSelection(
+                Owner: owner,
+                IsLocalOwner: isLocalOwner,
+                CompanionGroupId: companionGroupId,
+                OwnerGroupId: ownerGroupId,
+                OwnerEffectiveSelection: ownerSelection,
+                OwnerEffectiveProviderId: ownerProviderId,
+                Mode: CompanionSelectionMode.FollowOwner,
+                UiOptionId: OstySkinChoices.FollowOwnerOptionId,
+                ResourceOptionId: derivedOption,
+                EffectiveProviderId: derivedProvider,
+                EffectiveBehaviorProviderId: derivedBehavior,
+                ProviderVariantSkinId: null,
+                IndependentModSkinId: null);
+        }
+
+        ResolvedCompanionSelection BuildExplicit(string explicitOptionId)
+        {
+            if (OstySkinChoices.IsFollowOwner(explicitOptionId))
+            {
+                return BuildFollow();
+            }
+
+            if (explicitOptionId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+            {
+                return new ResolvedCompanionSelection(
+                    Owner: owner,
+                    IsLocalOwner: isLocalOwner,
+                    CompanionGroupId: companionGroupId,
+                    OwnerGroupId: ownerGroupId,
+                    OwnerEffectiveSelection: ownerSelection,
+                    OwnerEffectiveProviderId: ownerProviderId,
+                    Mode: CompanionSelectionMode.GameDefault,
+                    UiOptionId: SkinCatalog.BaseOptionId,
+                    ResourceOptionId: SkinCatalog.BaseOptionId,
+                    EffectiveProviderId: null,
+                    EffectiveBehaviorProviderId: null,
+                    ProviderVariantSkinId: null,
+                    IndependentModSkinId: null);
+            }
+
+            if (PoroVariantBridge.IsPoroOption(explicitOptionId))
+            {
+                var skinId = PoroVariantBridge.TryParseOption(explicitOptionId, out var poroOption)
+                    ? poroOption.SkinId
+                    : null;
+                return new ResolvedCompanionSelection(
+                    Owner: owner,
+                    IsLocalOwner: isLocalOwner,
+                    CompanionGroupId: companionGroupId,
+                    OwnerGroupId: ownerGroupId,
+                    OwnerEffectiveSelection: ownerSelection,
+                    OwnerEffectiveProviderId: ownerProviderId,
+                    Mode: CompanionSelectionMode.ProviderVariant,
+                    UiOptionId: explicitOptionId,
+                    ResourceOptionId: SkinCatalog.BaseOptionId,
+                    EffectiveProviderId: null,
+                    EffectiveBehaviorProviderId: null,
+                    ProviderVariantSkinId: skinId,
+                    IndependentModSkinId: null);
+            }
+
+            var provider = string.IsNullOrWhiteSpace(companionGroupId)
+                ? null
+                : ResolveRuntimeProvider(companionGroupId, explicitOptionId);
+            var behavior = provider == null
+                ? null
+                : ManagedSkinModLoader.ResolveBehaviorProviderId(provider);
+            return new ResolvedCompanionSelection(
+                Owner: owner,
+                IsLocalOwner: isLocalOwner,
+                CompanionGroupId: companionGroupId,
+                OwnerGroupId: ownerGroupId,
+                OwnerEffectiveSelection: ownerSelection,
+                OwnerEffectiveProviderId: ownerProviderId,
+                Mode: CompanionSelectionMode.IndependentOption,
+                UiOptionId: explicitOptionId,
+                ResourceOptionId: explicitOptionId,
+                EffectiveProviderId: provider,
+                EffectiveBehaviorProviderId: behavior,
+                ProviderVariantSkinId: null,
+                IndependentModSkinId: null);
+        }
+
+        if (!isLocalOwner)
+        {
+            string? teammateOption = null;
+            if (!string.IsNullOrWhiteSpace(companionGroupId))
+            {
+                lock (Sync)
+                {
+                    ManualCompanionSelections.TryGetValue((owner.NetId, companionGroupId), out teammateOption);
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(teammateOption))
+            {
+                return BuildFollow();
+            }
+
+            if (!IsCompanionOptionAvailableInCatalog(companionGroupId, teammateOption))
+            {
+                return BuildFollow();
+            }
+
+            return BuildExplicit(teammateOption);
+        }
+
+        // Local player path: per-creature override (when multiple same summons exist) -> local companion config -> follow owner.
+        if (creature != null && PetSkinChoices.TryGetValue(creature, out var localPerCreature))
+        {
+            return BuildExplicit(localPerCreature.OptionId);
+        }
+
+        var isCompanionSelectable = !string.IsNullOrWhiteSpace(companionGroupId) &&
+            (creature?.Monster is Osty ||
+             companionGroupId.Equals("osty", StringComparison.OrdinalIgnoreCase) ||
+             SkinService.CanSelectCompanionSkin(companionGroupId));
+        var hasImpostor = !string.IsNullOrEmpty(SkinService.Config.CompanionImpostorSkinId);
+        var hasProviderVariant = !string.IsNullOrEmpty(SkinService.Config.CompanionProviderVariantId);
+        var isDecoupled = isCompanionSelectable &&
+            (SkinService.Config.CompanionSelectionDecoupled || hasImpostor || hasProviderVariant);
+        if (isDecoupled)
+        {
+            if (hasImpostor)
+            {
+                var impostorSkin = SkinService.Config.CompanionImpostorSkinId!;
+                return new ResolvedCompanionSelection(
+                    Owner: owner,
+                    IsLocalOwner: true,
+                    CompanionGroupId: companionGroupId,
+                    OwnerGroupId: ownerGroupId,
+                    OwnerEffectiveSelection: ownerSelection,
+                    OwnerEffectiveProviderId: ownerProviderId,
+                    Mode: CompanionSelectionMode.IndependentMod,
+                    UiOptionId: OstyImpostorBridge.CreateOptionId(impostorSkin),
+                    ResourceOptionId: SkinCatalog.BaseOptionId,
+                    EffectiveProviderId: null,
+                    EffectiveBehaviorProviderId: null,
+                    ProviderVariantSkinId: null,
+                    IndependentModSkinId: impostorSkin);
+            }
+
+            if (hasProviderVariant)
+            {
+                var variantSkin = SkinService.Config.CompanionProviderVariantId!;
+                var uiOption = PoroVariantBridge.CurrentOptionId;
+                if (string.IsNullOrEmpty(uiOption))
+                {
+                    uiOption = PoroVariantBridge.OptionPrefix + variantSkin;
+                }
+
+                return new ResolvedCompanionSelection(
+                    Owner: owner,
+                    IsLocalOwner: true,
+                    CompanionGroupId: companionGroupId,
+                    OwnerGroupId: ownerGroupId,
+                    OwnerEffectiveSelection: ownerSelection,
+                    OwnerEffectiveProviderId: ownerProviderId,
+                    Mode: CompanionSelectionMode.ProviderVariant,
+                    UiOptionId: uiOption,
+                    ResourceOptionId: SkinCatalog.BaseOptionId,
+                    EffectiveProviderId: null,
+                    EffectiveBehaviorProviderId: null,
+                    ProviderVariantSkinId: variantSkin,
+                    IndependentModSkinId: null);
+            }
+
+            return BuildExplicit(SkinService.GetGlobalDisplayedSelection(companionGroupId));
+        }
+
+        if (!isCompanionSelectable && !string.IsNullOrWhiteSpace(companionGroupId))
+        {
+            var nonSelectable = SkinService.GetGlobalDisplayedSelection(companionGroupId);
+            if (!string.IsNullOrWhiteSpace(nonSelectable) &&
+                !nonSelectable.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildExplicit(nonSelectable);
+            }
+        }
+
+        return BuildFollow();
+    }
+
+    /// <summary>
+    /// True when this Osty is driven by an independent choice (teammate per-owner companion table,
+    /// local per-creature override, or local decoupled companion config including explicit game
+    /// default) instead of following its owner's effective body skin.
+    /// </summary>
+    internal static bool HasIndependentOsty(Creature creature) =>
+        creature.Monster is Osty && creature.PetOwner != null &&
+        ResolveCreatureVisualOwnership(creature).IsIndependentCompanion;
+
+    /// <summary>
+    /// Single authoritative combat visual ownership resolver for player bodies, companions (Osty),
+    /// and enemies. Used uniformly by isolated factory prefixes, outer combat-visual callback gates,
+    /// provenance checks, NCreature._Ready replay, and companion compat layers.
+    /// </summary>
+    internal static CreatureVisualOwnership ResolveCreatureVisualOwnership(Creature? creature)
+    {
+        if (creature == null)
+        {
+            return new CreatureVisualOwnership(
+                OwnerPlayer: null,
+                TargetGroupId: null,
+                EffectiveSelection: SkinCatalog.BaseOptionId,
+                EffectiveProviderId: null,
+                EffectiveBehaviorProviderId: null,
+                IsCompanion: false,
+                FollowsOwnerBody: false,
+                IsIndependentCompanion: false);
+        }
+
+        if (creature.Player is { } player)
+        {
+            var character = player.Character;
+            var group = ContextualSkinControls.FindGroup(character.Id.Entry, character.GetType().Name);
+            if (group == null)
+            {
+                return new CreatureVisualOwnership(
+                    player, null, SkinCatalog.BaseOptionId, null, null,
+                    IsCompanion: false, FollowsOwnerBody: false, IsIndependentCompanion: false);
+            }
+
+            var selection = ResolveEffectivePlayerSelection(player, group.Id);
+            var providerId = ResolveRuntimeProvider(group.Id, selection);
+            var behaviorId = providerId == null ? null : ManagedSkinModLoader.ResolveBehaviorProviderId(providerId);
+            return new CreatureVisualOwnership(
+                player, group.Id, selection, providerId, behaviorId,
+                IsCompanion: false, FollowsOwnerBody: false, IsIndependentCompanion: false);
+        }
+
+        if (creature.PetOwner is { } petOwner)
+        {
+            var petGroupId = ResolveCompanionGroupId(creature) ?? string.Empty;
+            var resolved = ResolveCompanionSelection(petOwner, petGroupId, creature);
+            return new CreatureVisualOwnership(
+                OwnerPlayer: petOwner,
+                TargetGroupId: string.IsNullOrWhiteSpace(petGroupId) ? null : petGroupId,
+                EffectiveSelection: resolved.ResourceOptionId,
+                EffectiveProviderId: resolved.EffectiveProviderId,
+                EffectiveBehaviorProviderId: resolved.EffectiveBehaviorProviderId,
+                IsCompanion: true,
+                FollowsOwnerBody: resolved.FollowsOwnerBody,
+                IsIndependentCompanion: resolved.IsIndependentCompanion);
+        }
+
+        if (creature.Monster is { } enemy)
+        {
+            var group = ContextualSkinControls.FindGroup(enemy.Id.Entry, enemy.GetType().Name);
+            if (group != null)
+            {
+                var selection = SkinService.GetGlobalDisplayedSelection(group.Id);
+                var providerId = ResolveRuntimeProvider(group.Id, selection);
+                var behaviorId = providerId == null ? null : ManagedSkinModLoader.ResolveBehaviorProviderId(providerId);
+                return new CreatureVisualOwnership(
+                    null, group.Id, selection, providerId, behaviorId,
+                    IsCompanion: false, FollowsOwnerBody: false, IsIndependentCompanion: false);
+            }
+        }
+
+        return new CreatureVisualOwnership(
+            null, null, SkinCatalog.BaseOptionId, null, null,
+            IsCompanion: false, FollowsOwnerBody: false, IsIndependentCompanion: false);
+    }
+
+    internal static bool DoesProviderOwnCreatureVisual(string? providerId, Creature? creature)
+    {
+        if (string.IsNullOrWhiteSpace(providerId) || creature == null)
+        {
+            return false;
+        }
+
+        var ownership = ResolveCreatureVisualOwnership(creature);
+        if (string.IsNullOrWhiteSpace(ownership.EffectiveBehaviorProviderId))
+        {
+            return false;
+        }
+
+        var requestedBehaviorId = ManagedSkinModLoader.ResolveBehaviorProviderId(providerId);
+        return ownership.EffectiveBehaviorProviderId.Equals(requestedBehaviorId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool DoesProviderAssemblyOwnCreatureVisual(Assembly assembly, Creature? creature)
+    {
+        if (creature == null)
+        {
+            return false;
+        }
+
+        var ownership = ResolveCreatureVisualOwnership(creature);
+        return !string.IsNullOrWhiteSpace(ownership.EffectiveBehaviorProviderId) &&
+               ManagedSkinModLoader.IsProviderAssemblyFor(ownership.EffectiveBehaviorProviderId, assembly);
+    }
+
+    internal static bool DoesProviderAssemblyOwnPlayerCharacterAppearance(
+        Assembly assembly,
+        Player? player,
+        out string effectiveSelection)
+    {
+        effectiveSelection = SkinCatalog.BaseOptionId;
+        if (player?.Character == null)
+        {
+            return false;
+        }
+
+        var group = ContextualSkinControls.FindGroup(
+            player.Character.Id.Entry,
+            player.Character.GetType().Name);
+        if (group == null)
+        {
+            return false;
+        }
+
+        effectiveSelection = ResolveEffectivePlayerSelection(player, group.Id);
+        if (string.IsNullOrWhiteSpace(effectiveSelection) ||
+            effectiveSelection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (ResolveRuntimeProvider(group.Id, effectiveSelection) is { } providerId &&
+            ManagedSkinModLoader.IsProviderAssemblyFor(providerId, assembly))
+        {
+            return true;
+        }
+
+        var contributors = SkinService.Catalog?.GetSelectionProviderIds(group.Id, effectiveSelection);
+        if (contributors != null)
+        {
+            foreach (var contributorId in contributors)
+            {
+                if (ManagedSkinModLoader.IsProviderAssemblyFor(contributorId, assembly))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal static string FormatCreatureDiagnosticContext(
+        Creature? creature,
+        NCreatureVisuals? visuals,
+        string? actualProvider)
+    {
+        var ownership = ResolveCreatureVisualOwnership(creature);
+        var localNetId = _netService?.NetId;
+        var targetNetId = ownership.OwnerPlayer?.NetId;
+        var modelId = creature?.ModelId.Entry ?? "<null>";
+        var creatureHash = creature == null ? 0 : RuntimeHelpers.GetHashCode(creature);
+        ulong visualId = 0;
+        if (visuals != null)
+        {
+            try { if (GodotObject.IsInstanceValid(visuals)) visualId = visuals.GetInstanceId(); }
+            catch { visualId = 0; }
+        }
+
+        var room = "Other";
+        try
+        {
+            room = NCombatRoom.Instance != null ? "Combat"
+                : NRestSiteRoom.Instance != null ? "RestSite"
+                : NMerchantRoom.Instance != null ? "Merchant"
+                : "Other";
+        }
+        catch
+        {
+            room = "Other";
+        }
+
+        var companionDetail = string.Empty;
+        if (creature?.PetOwner is { } petOwner && ResolveCompanionGroupId(creature) is { } petGroupId)
+        {
+            var resolved = ResolveCompanionSelection(petOwner, petGroupId, creature);
+            companionDetail = $" companionMode={resolved.Mode} ownerSelected={resolved.OwnerEffectiveSelection} " +
+                              $"uiOption={resolved.UiOptionId}";
+        }
+
+        return $"pid={System.Environment.ProcessId} localNetId={localNetId?.ToString() ?? "-"} " +
+               $"targetNetId={targetNetId?.ToString() ?? "-"} creature={modelId}#{creatureHash} " +
+               $"visualId={visualId} room={room} selected={ownership.EffectiveSelection} " +
+               $"selectedProvider={ownership.EffectiveBehaviorProviderId ?? "<none>"} " +
+               $"actualProvider={actualProvider ?? "<none>"}{companionDetail}";
+    }
+
+    private static string ResolveEffectivePlayerSelection(Player player, string groupId)
+    {
+        if (IsTeammatePlayer(player))
+        {
+            return ResolveRemoteVisualSelection(player.NetId, player.Character.Id.Entry, groupId);
+        }
+
+        return SkinService.GetGlobalDisplayedSelection(groupId);
+    }
+
+    private static string? ResolveRuntimeProvider(string groupId, string? selection)
+    {
+        if (string.IsNullOrWhiteSpace(selection) ||
+            selection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (SkinService.Catalog != null)
+        {
+            return SkinService.ResolveRuntimeProviderForSelection(groupId, selection);
+        }
+
+        return selection.Split("::", 2)[0];
     }
 
     private static string ResolveRemoteOstyFollowOption(
@@ -285,25 +891,10 @@ internal static class MultiplayerSkinSync
         return SkinCatalog.BaseOptionId;
     }
 
-    private static void CaptureRunSnapshot()
-    {
-        _runModeSnapshot = SkinService.GetMultiplayerSkinMode();
-        _runIndependentOsty = SkinService.Config.CompanionSelectionDecoupled;
-        _runSelectionSnapshot = new Dictionary<string, string>(
-            SkinService.Config.Selections,
-            StringComparer.OrdinalIgnoreCase);
-    }
-
-    private static bool ShouldApplyRemoteAppearance()
-    {
-        // Every multiplayer client draws the other players from explicit per-player maps instead
-        // of its own persistent selection, whatever the lobby mode currently says. The mode only
-        // decides which fallback those maps (and the character-select screen) use.
-        return _netService?.Type.IsMultiplayer() == true;
-    }
-
-    private static bool ShouldParticipate() =>
+    private static bool ShouldApplyRemoteAppearance() =>
         _netService?.Type.IsMultiplayer() == true;
+
+    internal static bool IsMultiplayerSession => ShouldApplyRemoteAppearance();
 
     internal static string? GetScopedSelection(string groupId)
     {
@@ -313,7 +904,7 @@ internal static class MultiplayerSkinSync
             return null;
         }
 
-        return scopes.Peek().GetValueOrDefault(groupId);
+        return scopes.Peek()?.GetValueOrDefault(groupId);
     }
 
     internal static IReadOnlyDictionary<string, string>? GetScopedSelections()
@@ -329,119 +920,133 @@ internal static class MultiplayerSkinSync
             return [];
         }
 
+        Dictionary<string, string>? baselineCopy;
+        List<(string GroupId, string OptionId)> effectiveBodies;
+        List<(string CompanionGroupId, string OptionId)> independentCompanions;
         lock (Sync)
         {
-            return AvailableSelections.Values
-                .Select(selection => selection.SelectionOverrides)
-                .ToArray();
+            var effectiveByKey = new Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)>(
+                TeammateBodySnapshots);
+            foreach (var entry in ManualSelections)
+            {
+                effectiveByKey[entry.Key] = entry.Value;
+            }
+
+            if (effectiveByKey.Count == 0 && ManualCompanionSelections.Count == 0)
+            {
+                return [];
+            }
+
+            baselineCopy = _hasActiveRunAppearanceState || BaselineSelections.Count > 0
+                ? new Dictionary<string, string>(BaselineSelections, StringComparer.OrdinalIgnoreCase)
+                : null;
+            effectiveBodies = effectiveByKey.Values.ToList();
+            independentCompanions = ManualCompanionSelections
+                .Where(pair =>
+                    !string.IsNullOrWhiteSpace(pair.Value) &&
+                    !OstySkinChoices.IsFollowOwner(pair.Value) &&
+                    !pair.Value.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) &&
+                    !PoroVariantBridge.IsPoroOption(pair.Value))
+                .Select(pair => (pair.Key.CompanionGroupId, pair.Value))
+                .ToList();
         }
+
+        var maps = new List<IReadOnlyDictionary<string, string>>(effectiveBodies.Count + independentCompanions.Count);
+        foreach (var (groupId, optionId) in effectiveBodies)
+        {
+            if (SkinService.TryBuildSessionCharacterSelectionWithBaseline(
+                    groupId,
+                    optionId,
+                    baselineCopy,
+                    out var overrides))
+            {
+                maps.Add(overrides);
+            }
+            else if (SkinService.Catalog == null)
+            {
+                maps.Add(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [groupId] = optionId });
+            }
+        }
+
+        // Single-group maps for independent teammate companion choices keep CustomSkeletonLoaderCompat
+        // yielding while SkinCatalog.IsCompanionOnlyProviderSelection prevents companion-only packs
+        // from activating character-wide behavior patches.
+        foreach (var (companionGroupId, optionId) in independentCompanions)
+        {
+            if (IsCompanionOptionAvailableInCatalog(companionGroupId, optionId))
+            {
+                maps.Add(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [companionGroupId] = optionId
+                });
+            }
+        }
+
+        return maps;
     }
 
     /// <summary>
-    /// The single authority for "what should this client draw on another player's character".
-    /// Every lookup path (creature body, portrait, merchant, rest site, treasure hand) resolves
-    /// through here, so the three display modes can never disagree with each other.
+    /// Resolves what this client draws for another player's character:
+    /// In-run precedence is: manual teammate body override -> frozen run-entry snapshot ->
+    /// (lazy baseline snapshot for mid-run joiner) -> vanilla (__base__).
+    /// Before run start (character-select lobby), falls back to this client's current local config.
     /// </summary>
     internal static string ResolveRemoteVisualSelection(
         ulong playerNetId,
         string characterId,
         string groupId)
     {
-        // A skin this client picked for that player wins in every mode and after a save-and-load.
-        if (TryGetManualSelectionMap(playerNetId, characterId, out var manual) &&
-            manual.TryGetValue(groupId, out var manualOption))
+        if (TryGetEffectiveTeammateBodyChoice(playerNetId, characterId, groupId, out _, out var optionId, out _))
         {
-            return manualOption;
+            return optionId;
         }
 
-        var mode = EffectiveRemoteMode();
-        if (mode == MultiplayerSkinMode.Shared)
+        if (_inRun && (_hasActiveRunAppearanceState || !string.IsNullOrWhiteSpace(_activeRunIdentity)))
         {
-            lock (Sync)
-            {
-                if (AvailableSelections.TryGetValue(playerNetId, out var selection) &&
-                    selection.CharacterId.Equals(characterId, StringComparison.OrdinalIgnoreCase) &&
-                    selection.OwnerAppearanceLoaded &&
-                    selection.SelectionOverrides.TryGetValue(groupId, out var remoteOption))
-                {
-                    // The variant (palette) of a skin is a purely local choice: the pack paints from
-                    // one global value, so adopting a peer's variant made both clients snap to the
-                    // same one after a save-and-load. Only the base skin travels between clients.
-                    return StripVariant(remoteOption);
-                }
-            }
+            return SkinCatalog.BaseOptionId;
         }
 
-        // Vanilla mode, a teammate whose skin is not installed here, or "mine": the game's own
-        // appearance, or this client's run-start picks for "mine". Never this client's *current*
-        // selection, so a skin changed during the run cannot leak onto a teammate.
-        return RemoteFallbackOption(mode, groupId);
-    }
-
-    /// <summary>Drops a "<c>::variant:</c>" suffix so only the base skin is shared between clients.</summary>
-    internal static string StripVariant(string optionId)
-    {
-        var at = optionId.IndexOf("::variant:", StringComparison.OrdinalIgnoreCase);
-        return at < 0 ? optionId : optionId[..at];
+        return SkinService.Config.GetSelection(groupId);
     }
 
     internal static string GetSelectionForCreature(Creature creature, string groupId)
     {
-        if (GetManualPetSkin(creature) is { } manualPetSkin) return manualPetSkin;
-        if (CanEditPetIndividually(creature) && creature.Monster is not Osty)
-            return RemoteFallbackSelections().GetValueOrDefault(groupId) ?? SkinCatalog.BaseOptionId;
+        if (creature.PetOwner is { } petOwner)
+        {
+            if (IsTeammatePlayer(petOwner))
+            {
+                return ResolveCompanionSelection(petOwner, groupId, creature).UiOptionId;
+            }
 
-        var player = creature.Player ?? creature.PetOwner;
+            if (PetSkinChoices.TryGetValue(creature, out var localManualPet))
+            {
+                return localManualPet.OptionId;
+            }
+
+            if (creature.Monster is Osty &&
+                groupId.Equals("osty", StringComparison.OrdinalIgnoreCase))
+            {
+                return OstySkinChoices.Current(groupId);
+            }
+
+            return SkinService.Config.GetSelection(groupId);
+        }
+
+        var player = creature.Player;
         if (player == null || FrameworkModelPreview.IsPreviewPlayer(player))
         {
             return SkinService.Config.GetSelection(groupId);
         }
 
-        var service = _netService;
-        if (service == null || !service.Type.IsMultiplayer() || player.NetId == service.NetId)
+        if (!IsTeammatePlayer(player))
         {
-            return creature.Monster is Osty && CanEditPetIndividually(creature)
-                ? OstySkinChoices.Current(groupId)
-                : SkinService.Config.GetSelection(groupId);
-        }
-
-        if (creature.Monster is Osty &&
-            groupId.Equals("osty", StringComparison.OrdinalIgnoreCase) &&
-            ShouldRemoteOstyFollowMatchedOwner(player))
-        {
-            return OstySkinChoices.FollowOwnerOptionId;
+            return SkinService.Config.GetSelection(groupId);
         }
 
         return ResolveRemoteVisualSelection(player.NetId, player.Character.Id.Entry, groupId);
     }
 
-    internal static bool CanEditSkinForCreature(Creature creature)
-    {
-        if (!ShouldApplyRemoteAppearance())
-        {
-            return true;
-        }
-
-        var owner = creature.Player ?? creature.PetOwner;
-        var service = _netService;
-        if (owner == null || service == null || !service.Type.IsMultiplayer())
-        {
-            return true;
-        }
-
-        if (owner.NetId == service.NetId)
-        {
-            // The local player may switch their own skin during a multiplayer run. The normal
-            // persistent selection path rebuilds only through per-player scopes and advertises
-            // the new choice to peers immediately.
-            return true;
-        }
-
-        // A teammate's skin is a purely local display choice: this client may always pick a
-        // different skin for them, in-run or in the lobby, without touching the owner's own
-        // selection or any other client's view.
-        return true;
-    }
+    internal static bool CanEditSkinForCreature(Creature creature) => true;
 
     internal static bool CanEditLocalPlayerSkinInRun() => true;
 
@@ -472,8 +1077,6 @@ internal static class MultiplayerSkinSync
             return false;
         }
 
-        // Any teammate's skin is a local display choice in every mode, so the in-run Appearance
-        // screen always offers the local picker for them. Transform sliders stay gated separately.
         var owner = creature.Player ?? creature.PetOwner;
         var service = _netService;
         return owner != null &&
@@ -541,10 +1144,19 @@ internal static class MultiplayerSkinSync
             error = "当前联机外观由角色所属玩家控制。";
             return false;
         }
-        if (!SkinService.TryBuildSessionCharacterSelection(
+        Dictionary<string, string>? baselineCopy;
+        lock (Sync)
+        {
+            baselineCopy = _hasActiveRunAppearanceState || BaselineSelections.Count > 0
+                ? new Dictionary<string, string>(BaselineSelections, StringComparer.OrdinalIgnoreCase)
+                : null;
+        }
+
+        if (!SkinService.TryBuildSessionCharacterSelectionWithBaseline(
                 groupId,
                 optionId,
-                out var selections))
+                baselineCopy,
+                out _))
         {
             error = "找不到所选角色外观。";
             return false;
@@ -553,73 +1165,112 @@ internal static class MultiplayerSkinSync
         lock (Sync)
         {
             ManualSelections[(owner.NetId, owner.Character.Id.Entry)] = (groupId, optionId);
-            LocalFallbackSelections[(owner.NetId, groupId)] = optionId;
             foreach (var key in LocalFallbackTransforms.Keys
                          .Where(key => key.PlayerId == owner.NetId)
                          .ToArray())
             {
                 LocalFallbackTransforms.Remove(key);
             }
-            AvailableSelections[owner.NetId] = new SessionCharacterSelection(
-                owner.Character.Id.Entry,
-                groupId,
-                optionId,
-                selections,
-                new Dictionary<string, CharacterCombatTransform>(
-                    StringComparer.OrdinalIgnoreCase),
-                OwnerAppearanceLoaded: false);
+            BumpSelectionVersionLocked(owner.NetId);
             PendingRefreshes.Add(owner.NetId);
-            PendingTransformRefreshes.Remove(owner.NetId);
+            PendingRefreshParts[owner.NetId] = PendingPlayerRefreshParts.All;
             PendingIconRefreshes.Add(owner.NetId);
             _runtimeProvidersDirty = true;
             _appearanceRetryCooldown = 0;
         }
-        ModLog.Info($"本机手动为联机玩家 {owner.NetId} 设置替代外观：{groupId}/{optionId}；不是该玩家发送的选择。");
+        CharacterAppearanceRuntime.ClearPendingCombatRetryCreatures(owner.NetId);
+        ModLog.Info($"本机手动为联机玩家 {owner.NetId} 设置替代外观：{groupId}/{optionId}。");
         return true;
     }
 
-    internal static IDisposable? BeginCreatureSelectionScope(Creature creature)
+    private static IDisposable PushScope(IReadOnlyDictionary<string, string>? selections)
     {
-        var player = creature.Player ?? creature.PetOwner;
-        if (player == null || FrameworkModelPreview.IsPreviewPlayer(player))
-        {
-            return null;
-        }
-
-        var hasPlayerScope = TryGetPlayerSelectionMap(player.NetId, player.Character, out var selections);
-        if (PetSkinChoices.TryGetValue(creature, out var choice))
-        {
-            var scoped = new Dictionary<string, string>(
-                hasPlayerScope ? selections : SkinService.Config.Selections, StringComparer.OrdinalIgnoreCase);
-            scoped[choice.GroupId] = OstySkinChoices.IsFollowOwner(choice.OptionId)
-                ? ResolveRemoteOstyFollowOption(scoped, choice.GroupId)
-                : PoroVariantBridge.IsPoroOption(choice.OptionId)
-                    ? SkinCatalog.BaseOptionId
-                    : choice.OptionId;
-            selections = scoped;
-        }
-        else if (CanEditPetIndividually(creature) && player.NetId != _netService?.NetId &&
-                 creature.Monster is { } pet &&
-                 ContextualSkinControls.FindGroup(pet.Id.Entry, pet.GetType().Name) is { } group)
-        {
-            var scoped = new Dictionary<string, string>(
-                hasPlayerScope ? selections : SkinService.Config.Selections, StringComparer.OrdinalIgnoreCase);
-            if (pet is not Osty)
-                scoped[group.Id] = RemoteFallbackSelections().GetValueOrDefault(group.Id) ?? SkinCatalog.BaseOptionId;
-            else if (ShouldRemoteOstyFollowMatchedOwner(player))
-                scoped[group.Id] = ResolveRemoteOstyFollowOption(scoped, group.Id);
-            else if (!hasPlayerScope || !scoped.ContainsKey(group.Id))
-                scoped[group.Id] = RemoteFallbackOption(EffectiveRemoteMode(), group.Id);
-            selections = scoped;
-        }
-        else if (!hasPlayerScope)
-        {
-            return null;
-        }
-
-        _selectionScopes ??= new Stack<IReadOnlyDictionary<string, string>>();
+        _selectionScopes ??= new Stack<IReadOnlyDictionary<string, string>?>();
         _selectionScopes.Push(selections);
         return new SelectionScope();
+    }
+
+    internal static IDisposable? BeginCompanionGroupSelectionOverride(string companionGroupId, string resourceOptionId)
+    {
+        if (string.IsNullOrWhiteSpace(companionGroupId) || string.IsNullOrWhiteSpace(resourceOptionId))
+        {
+            return null;
+        }
+
+        var current = _selectionScopes is { Count: > 0 } ? _selectionScopes.Peek() : null;
+        var merged = current != null
+            ? new Dictionary<string, string>(current, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(SkinService.Config.Selections, StringComparer.OrdinalIgnoreCase);
+        merged[companionGroupId] = resourceOptionId;
+        return PushScope(merged);
+    }
+
+    /// <summary>
+    /// When an outer player/creature scope is active on this thread and nested code enters a
+    /// different target that uses local defaults (no override), pushing a null mask hides the
+    /// outer override until disposed without affecting non-nested fast paths.
+    /// </summary>
+    private static IDisposable? BeginLocalDefaultMaskIfNested() =>
+        _selectionScopes is { Count: > 0 } && _selectionScopes.Peek() != null
+            ? PushScope(null)
+            : null;
+
+    internal static IDisposable? BeginCreatureSelectionScope(Creature creature)
+    {
+        if (creature.PetOwner is { } petOwner)
+        {
+            if (FrameworkModelPreview.IsPreviewPlayer(petOwner))
+            {
+                return BeginLocalDefaultMaskIfNested();
+            }
+
+            var petGroupId = ResolveCompanionGroupId(creature);
+            if (IsTeammatePlayer(petOwner))
+            {
+                var hasOwnerScope = TryGetPlayerSelectionMap(petOwner.NetId, petOwner.Character, out var ownerSelections);
+                if (string.IsNullOrWhiteSpace(petGroupId))
+                {
+                    return hasOwnerScope ? PushScope(ownerSelections) : BeginLocalDefaultMaskIfNested();
+                }
+
+                var resolved = ResolveCompanionSelection(petOwner, petGroupId, creature);
+                // Always write an explicit companion entry for teammates so local Config.Selections["osty"]
+                // can never leak into a teammate's companion scope.
+                var scoped = hasOwnerScope
+                    ? new Dictionary<string, string>(ownerSelections, StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                scoped[petGroupId] = resolved.ResourceOptionId;
+                return PushScope(scoped);
+            }
+
+            if (PetSkinChoices.TryGetValue(creature, out var choice))
+            {
+                var scoped = new Dictionary<string, string>(
+                    SkinService.Config.Selections,
+                    StringComparer.OrdinalIgnoreCase);
+                scoped[choice.GroupId] = OstySkinChoices.IsFollowOwner(choice.OptionId)
+                    ? ResolveRemoteOstyFollowOption(scoped, choice.GroupId)
+                    : PoroVariantBridge.IsPoroOption(choice.OptionId)
+                        ? SkinCatalog.BaseOptionId
+                        : choice.OptionId;
+                return PushScope(scoped);
+            }
+
+            return BeginLocalDefaultMaskIfNested();
+        }
+
+        var player = creature.Player;
+        if (player == null || FrameworkModelPreview.IsPreviewPlayer(player))
+        {
+            return BeginLocalDefaultMaskIfNested();
+        }
+
+        if (TryGetPlayerSelectionMap(player.NetId, player.Character, out var selections))
+        {
+            return PushScope(selections);
+        }
+
+        return BeginLocalDefaultMaskIfNested();
     }
 
     internal static IDisposable? BeginCreatureRuntimeScope(Creature creature)
@@ -660,7 +1311,7 @@ internal static class MultiplayerSkinSync
     internal static bool IsSelectionOnlyScope(IDisposable scope) => scope is SelectionScope;
 
     /// <summary>
-    /// Temporarily selects a remote player's complete visual map while the game builds a UI
+    /// Temporarily selects a player's local override map while the game builds a UI or visual
     /// object for that player (for example the multiplayer health-bar avatar). CharacterModel's
     /// icon getters do not receive a Player argument, so the caller must provide this context.
     /// </summary>
@@ -680,12 +1331,10 @@ internal static class MultiplayerSkinSync
     {
         if (!TryGetPlayerSelectionMap(playerNetId, character, out var selections))
         {
-            return null;
+            return BeginLocalDefaultMaskIfNested();
         }
 
-        _selectionScopes ??= new Stack<IReadOnlyDictionary<string, string>>();
-        _selectionScopes.Push(selections);
-        return new SelectionScope();
+        return PushScope(selections);
     }
 
     /// <summary>
@@ -696,7 +1345,7 @@ internal static class MultiplayerSkinSync
     /// </summary>
     internal static IDisposable? BeginPlayerRuntimeScope(Player player, string scenePath)
     {
-        var selectionScope = BeginPlayerSelectionScope(player.NetId);
+        var selectionScope = BeginPlayerSelectionScopeForCharacter(player.NetId, player.Character);
         if (selectionScope == null)
         {
             return null;
@@ -722,22 +1371,71 @@ internal static class MultiplayerSkinSync
         }
     }
 
-    private static bool TryGetManualSelectionMap(
+    private static bool TryGetEffectiveTeammateBodyChoice(
         ulong playerNetId,
         string characterId,
-        out IReadOnlyDictionary<string, string> selections)
+        string? knownGroupId,
+        out string resolvedGroupId,
+        out string resolvedOptionId,
+        out Dictionary<string, string>? baselineCopy)
     {
-        (string GroupId, string OptionId) manual;
+        (string GroupId, string OptionId) manual = default;
+        var hasManual = false;
+        (string GroupId, string OptionId) snapshot = default;
+        var hasSnapshot = false;
         lock (Sync)
         {
-            if (!ManualSelections.TryGetValue((playerNetId, characterId), out manual))
+            hasManual = ManualSelections.TryGetValue((playerNetId, characterId), out manual);
+            hasSnapshot = TeammateBodySnapshots.TryGetValue((playerNetId, characterId), out snapshot);
+            if (!hasManual && !hasSnapshot && _inRun && _hasActiveRunAppearanceState)
             {
-                selections = null!;
-                return false;
+                var fallbackGroupId = string.IsNullOrWhiteSpace(knownGroupId)
+                    ? characterId.ToLowerInvariant()
+                    : knownGroupId;
+                var baselineOption = BaselineSelections.TryGetValue(fallbackGroupId, out var fromBaseline)
+                    ? NormalizeSnapshotOption(fromBaseline)
+                    : SkinCatalog.BaseOptionId;
+                snapshot = (fallbackGroupId, baselineOption);
+                TeammateBodySnapshots[(playerNetId, characterId)] = snapshot;
+                hasSnapshot = true;
             }
+
+            baselineCopy = _hasActiveRunAppearanceState || BaselineSelections.Count > 0
+                ? new Dictionary<string, string>(BaselineSelections, StringComparer.OrdinalIgnoreCase)
+                : null;
         }
 
-        return SkinService.TryBuildSessionCharacterSelection(manual.GroupId, manual.OptionId, out selections);
+        if (hasManual)
+        {
+            if (IsCharacterOptionAvailableInCatalog(manual.GroupId, manual.OptionId))
+            {
+                resolvedGroupId = manual.GroupId;
+                resolvedOptionId = manual.OptionId;
+                return true;
+            }
+
+            // Uninstalled manual body pack degrades only this entry back to the teammate's snapshot / vanilla.
+        }
+
+        if (hasSnapshot)
+        {
+            resolvedGroupId = snapshot.GroupId;
+            resolvedOptionId = IsCharacterOptionAvailableInCatalog(snapshot.GroupId, snapshot.OptionId)
+                ? snapshot.OptionId
+                : SkinCatalog.BaseOptionId;
+            return true;
+        }
+
+        if (hasManual)
+        {
+            resolvedGroupId = manual.GroupId;
+            resolvedOptionId = SkinCatalog.BaseOptionId;
+            return true;
+        }
+
+        resolvedGroupId = string.Empty;
+        resolvedOptionId = SkinCatalog.BaseOptionId;
+        return false;
     }
 
     private static bool TryGetPlayerSelectionMap(
@@ -745,66 +1443,19 @@ internal static class MultiplayerSkinSync
         CharacterModel? character,
         out IReadOnlyDictionary<string, string> selections)
     {
+        var service = _netService;
+        if (!ShouldApplyRemoteAppearance() || service == null ||
+            !service.Type.IsMultiplayer() || playerNetId == service.NetId)
+        {
+            selections = null!;
+            return false;
+        }
+
         var resolvedCharacter = character;
         if (resolvedCharacter == null &&
             TryGetPlayerCharacter(playerNetId, out var discoveredCharacter))
         {
             resolvedCharacter = discoveredCharacter;
-        }
-
-        // A skin this client picked for that player stays in force in every display mode and
-        // after a save-and-load, so it is resolved before the mode logic below.
-        if (resolvedCharacter != null &&
-            TryGetManualSelectionMap(playerNetId, resolvedCharacter.Id.Entry, out selections))
-        {
-            return true;
-        }
-
-        var service = _netService;
-        if (!ShouldApplyRemoteAppearance() || service == null ||
-            !service.Type.IsMultiplayer() || playerNetId == service.NetId)
-        {
-            // Local player: keep using the normal local selection.
-            selections = null!;
-            return false;
-        }
-
-        var mode = EffectiveRemoteMode();
-        if (mode == MultiplayerSkinMode.Mine)
-        {
-            // Teammates use this client's own run-start picks (not the live selection, so a skin
-            // changed during the run never leaks onto them).
-            var fallback = RemoteFallbackSelections();
-            if (fallback.Count > 0)
-            {
-                selections = new Dictionary<string, string>(
-                    fallback,
-                    StringComparer.OrdinalIgnoreCase);
-                return true;
-            }
-
-            selections = null!;
-            return false;
-        }
-
-        if (mode == MultiplayerSkinMode.Shared)
-        {
-            lock (Sync)
-            {
-                if (AvailableSelections.TryGetValue(playerNetId, out var selection) &&
-                    (resolvedCharacter == null ||
-                     selection.CharacterId.Equals(
-                         resolvedCharacter.Id.Entry,
-                         StringComparison.OrdinalIgnoreCase) &&
-                     ContextualSkinControls.MatchesGroupIdentity(
-                         selection.GroupId,
-                         resolvedCharacter.Id.Entry,
-                         resolvedCharacter.GetType().Name)))
-                {
-                    selections = selection.SelectionOverrides;
-                    return true;
-                }
-            }
         }
 
         if (resolvedCharacter == null)
@@ -813,61 +1464,1173 @@ internal static class MultiplayerSkinSync
             return false;
         }
 
-        // Vanilla mode, or a "shared" teammate whose map is not known yet: an explicit per-player
-        // map pinned to the game's default appearance, otherwise the scope would inherit this
-        // client's skin for the same character.
-        var group = ContextualSkinControls.FindGroup(
+        var knownGroupId = ContextualSkinControls.FindGroup(
             resolvedCharacter.Id.Entry,
-            resolvedCharacter.GetType().Name);
-        if (group != null && SkinService.TryBuildSessionCharacterSelection(
-                group.Id,
-                SkinCatalog.BaseOptionId,
+            resolvedCharacter.GetType().Name)?.Id;
+        if (!TryGetEffectiveTeammateBodyChoice(
+                playerNetId,
+                resolvedCharacter.Id.Entry,
+                knownGroupId,
+                out var groupId,
+                out var optionId,
+                out var baselineCopy))
+        {
+            selections = null!;
+            return false;
+        }
+
+        if (SkinService.TryBuildSessionCharacterSelectionWithBaseline(
+                groupId,
+                optionId,
+                baselineCopy,
                 out selections))
         {
             return true;
         }
 
-        selections = null!;
+        if (SkinService.Catalog == null)
+        {
+            selections = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [groupId] = optionId
+            };
+            return true;
+        }
+
+        // Option became unavailable: explicitly scope this teammate to vanilla so live local config never leaks.
+        if (SkinService.TryBuildSessionCharacterSelectionWithBaseline(
+                groupId,
+                SkinCatalog.BaseOptionId,
+                baselineCopy,
+                out selections))
+        {
+            return true;
+        }
+
+        selections = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [groupId] = SkinCatalog.BaseOptionId
+        };
+        return true;
+    }
+
+    private static string NormalizeSnapshotOption(string? optionId)
+    {
+        if (string.IsNullOrWhiteSpace(optionId) ||
+            RandomCharacterSkinPolicy.IsRandom(optionId) ||
+            CharacterSkinBundlePolicy.TryGetSelectionBundleName(optionId, out _))
+        {
+            return SkinCatalog.BaseOptionId;
+        }
+
+        return optionId!;
+    }
+
+    private static bool IsCharacterOptionAvailableInCatalog(string groupId, string optionId)
+    {
+        if (string.IsNullOrWhiteSpace(optionId) ||
+            optionId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var catalog = SkinService.Catalog;
+        if (catalog == null)
+        {
+            return true;
+        }
+
+        var group = catalog.Groups.FirstOrDefault(candidate =>
+            candidate.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase));
+        return group != null &&
+               catalog.IsCharacterAppearanceGroup(group.Id) &&
+               group.Options.Any(option => option.Id.Equals(optionId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsCompanionOptionAvailableInCatalog(string companionGroupId, string optionId)
+    {
+        if (string.IsNullOrWhiteSpace(optionId) ||
+            optionId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) ||
+            OstySkinChoices.IsFollowOwner(optionId))
+        {
+            return true;
+        }
+
+        var catalog = SkinService.Catalog;
+        if (PoroVariantBridge.IsPoroOption(optionId))
+        {
+            return catalog == null || PoroVariantBridge.TryParseOption(optionId, out _);
+        }
+
+        if (catalog == null)
+        {
+            return true;
+        }
+
+        var group = catalog.Groups.FirstOrDefault(candidate =>
+            candidate.Id.Equals(companionGroupId, StringComparison.OrdinalIgnoreCase));
+        return group != null &&
+               group.Options.Any(option => option.Id.Equals(optionId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string FormatRunIdentitySummary(string? runIdentity)
+    {
+        if (string.IsNullOrWhiteSpace(runIdentity))
+        {
+            return "<none>";
+        }
+
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(runIdentity)));
+        return hash[..12];
+    }
+
+    private static Dictionary<string, string> CaptureCommittedBaselineSelections()
+    {
+        // Deliberately read committed Config.Selections only (never CharacterPreviewSelections or thread scopes).
+        var baseline = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var catalog = SkinService.Catalog;
+        foreach (var pair in SkinService.Config.Selections)
+        {
+            var normalized = NormalizeSnapshotOption(pair.Value);
+            if (catalog != null && !normalized.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+            {
+                normalized = catalog.ResolveStoredVisualSelectionId(pair.Key, normalized);
+            }
+
+            baseline[pair.Key] = string.IsNullOrWhiteSpace(normalized)
+                ? SkinCatalog.BaseOptionId
+                : normalized;
+        }
+
+        return baseline;
+    }
+
+    private static Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)>
+        CaptureTeammateBodySnapshots(
+            IReadOnlyList<(ulong PlayerId, CharacterModel Character)> players,
+            ulong localPlayerId,
+            IReadOnlyDictionary<string, string> baseline)
+    {
+        var snapshots = new Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)>();
+        var catalog = SkinService.Catalog;
+        foreach (var (playerId, character) in players)
+        {
+            if (playerId == localPlayerId || character == null)
+            {
+                continue;
+            }
+
+            var characterId = character.Id.Entry;
+            var groupId = ContextualSkinControls.FindGroup(characterId, character.GetType().Name)?.Id ??
+                          characterId.ToLowerInvariant();
+            var rawOption = baseline.TryGetValue(groupId, out var baselineOption)
+                ? baselineOption
+                : SkinCatalog.BaseOptionId;
+            var normalized = NormalizeSnapshotOption(rawOption);
+            if (catalog != null && !IsCharacterOptionAvailableInCatalog(groupId, normalized))
+            {
+                normalized = SkinCatalog.BaseOptionId;
+            }
+
+            // Explicit __base__ is recorded too so a later local switch cannot pull this teammate off vanilla.
+            snapshots[(playerId, characterId)] = (groupId, normalized);
+        }
+
+        return snapshots;
+    }
+
+    internal static void PreparePendingSavedRun(
+        string? runIdentity,
+        INetGameService? service,
+        IReadOnlyList<(ulong PlayerId, CharacterModel Character)> players)
+    {
+        if (service?.Type.IsMultiplayer() != true)
+        {
+            return;
+        }
+
+        lock (Sync)
+        {
+            _pendingSavedRun = new PendingSavedRunContext(runIdentity, service, players.ToArray());
+        }
+
+        ModLog.Info(
+            $"联机读档待恢复登记：pid={System.Environment.ProcessId} localNetId={service.NetId} " +
+            $"runId={FormatRunIdentitySummary(runIdentity)} event=SavedSetupPending players={players.Count}（暂不消费挂起记录）。");
+    }
+
+    internal static void ClearPendingSavedRun(string reason)
+    {
+        PendingSavedRunContext? cleared;
+        lock (Sync)
+        {
+            cleared = _pendingSavedRun;
+            _pendingSavedRun = null;
+        }
+
+        if (cleared != null)
+        {
+            ModLog.Info(
+                $"联机读档未进入房间，保留挂起记录不消费：pid={System.Environment.ProcessId} " +
+                $"localNetId={cleared.Service.NetId} runId={FormatRunIdentitySummary(cleared.RunIdentity)} reason={reason}。");
+        }
+    }
+
+    internal static void OnLoadRunEntering(RunState? state)
+    {
+        PendingSavedRunContext? pending;
+        lock (Sync)
+        {
+            pending = _pendingSavedRun;
+            _pendingSavedRun = null;
+        }
+
+        var manager = RunManager.Instance;
+        var liveService = LoadRunNetServiceResolverForTests?.Invoke() ?? manager?.NetService;
+        if (liveService?.Type.IsMultiplayer() != true)
+        {
+            // Never let a stale pending multiplayer load context pollute a subsequent single-player run
+            // or prematurely consume suspended multiplayer state.
+            if (pending != null)
+            {
+                ModLog.Info(
+                    $"检测到非联机读档入口，忽略残留待恢复上下文并保留联机挂起记录：pid={System.Environment.ProcessId} " +
+                    $"staleRunId={FormatRunIdentitySummary(pending.RunIdentity)}。");
+            }
+
+            var singlePlayers = state?.Players is { Count: > 0 } stateOnlyPlayers
+                ? ExtractLocalCharacterGroups(stateOnlyPlayers, filterPlayerId: null)
+                : ExtractLocalCharacterGroups(CharacterAppearanceRuntime.GetRunPlayers(), filterPlayerId: null);
+            var singleRunIdentity = state?.Rng?.StringSeed;
+            EnsureRunCharacterResourcesReadyOnce(
+                singlePlayers,
+                singleRunIdentity,
+                localNetId: null,
+                loadPath: "SingleplayerLoadRun");
+            ArmFirstModelBuildDiagnostic(singleRunIdentity, localNetId: null, loadPath: "SingleplayerLoadRun");
+            return;
+        }
+
+        var players = state?.Players is { Count: > 0 } statePlayers
+            ? statePlayers.Select(player => (player.NetId, player.Character)).ToArray()
+            : pending?.Players ?? GetSessionPlayers();
+        var liveIdentity = TryBuildRunIdentity(manager, state, liveService.NetId);
+        var pendingMatchesLive = pending != null &&
+            ReferenceEquals(pending.Service, liveService) &&
+            (string.IsNullOrWhiteSpace(liveIdentity) ||
+             string.Equals(pending.RunIdentity, liveIdentity, StringComparison.Ordinal));
+        var identity = liveIdentity ?? (pendingMatchesLive ? pending!.RunIdentity : null);
+        OnMultiplayerRunStarting(identity, liveService, players, isSavedRun: true);
+
+        var localCharacters = ExtractLocalCharacterGroups(players, liveService.NetId);
+        var teammateProviders = ExtractTeammateRequiredProviderIds(players, liveService.NetId);
+        EnsureRunCharacterResourcesReadyOnce(
+            localCharacters,
+            identity,
+            liveService.NetId,
+            loadPath: "MultiplayerLoadRun",
+            teammateProviders);
+        ArmFirstModelBuildDiagnostic(identity, liveService.NetId, loadPath: "MultiplayerLoadRun");
+    }
+
+    internal static void OnSaveRun()
+    {
+        PersistActiveRunAppearanceState(reason: "SaveRun");
+    }
+
+    private static void PersistActiveRunAppearanceState(string reason)
+    {
+        MultiplayerRunAppearanceState? record = null;
+        string? recordPath = null;
+        lock (Sync)
+        {
+            if (!_inRun || !_hasActiveRunAppearanceState || _activeRunEnded ||
+                string.IsNullOrWhiteSpace(_activeRunIdentity) || !_activeLocalPlayerId.HasValue)
+            {
+                return;
+            }
+
+            recordPath = _activeRecordPath;
+            record = BuildAppearanceRecordLocked(_activeRunIdentity, _activeLocalPlayerId.Value);
+        }
+
+        if (string.IsNullOrWhiteSpace(recordPath) && record != null)
+        {
+            recordPath = MultiplayerRunAppearanceStore.TryResolveRecordPath(record.LocalPlayerId);
+            if (!string.IsNullOrWhiteSpace(recordPath))
+            {
+                lock (Sync)
+                {
+                    if (_inRun && string.Equals(_activeRunIdentity, record.RunIdentity, StringComparison.Ordinal))
+                    {
+                        _activeRecordPath = recordPath;
+                    }
+                }
+            }
+        }
+
+        if (record == null || string.IsNullOrWhiteSpace(recordPath))
+        {
+            return;
+        }
+
+        try
+        {
+            MultiplayerRunAppearanceStore.Save(recordPath, record);
+            ModLog.Info(
+                $"联机外观对局记录已写入：pid={System.Environment.ProcessId} localNetId={record.LocalPlayerId} " +
+                $"runId={FormatRunIdentitySummary(record.RunIdentity)} reason={reason} " +
+                $"snapshots={record.TeammateBodySnapshots.Count} manualBodies={record.TeammateManualBodies.Count} " +
+                $"manualCompanions={record.TeammateCompanions.Count}。");
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("写入联机外观对局记录失败，不影响游戏存档：" + exception.GetBaseException().Message);
+        }
+    }
+
+    private static MultiplayerRunAppearanceState BuildAppearanceRecordLocked(string runIdentity, ulong localPlayerId) =>
+        new()
+        {
+            Version = 1,
+            RunIdentity = runIdentity,
+            LocalPlayerId = localPlayerId,
+            BaselineSelections = new Dictionary<string, string>(BaselineSelections, StringComparer.OrdinalIgnoreCase),
+            TeammateBodySnapshots = TeammateBodySnapshots
+                .Select(entry => new TeammateBodySnapshotRecord
+                {
+                    PlayerId = entry.Key.PlayerId,
+                    CharacterId = entry.Key.CharacterId,
+                    GroupId = entry.Value.GroupId,
+                    OptionId = entry.Value.OptionId
+                })
+                .ToList(),
+            TeammateManualBodies = ManualSelections
+                .Select(entry => new TeammateManualBodyRecord
+                {
+                    PlayerId = entry.Key.PlayerId,
+                    CharacterId = entry.Key.CharacterId,
+                    GroupId = entry.Value.GroupId,
+                    OptionId = entry.Value.OptionId
+                })
+                .ToList(),
+            TeammateCompanions = ManualCompanionSelections
+                .Select(entry => new TeammateCompanionRecord
+                {
+                    PlayerId = entry.Key.PlayerId,
+                    CompanionGroupId = entry.Key.CompanionGroupId,
+                    OptionId = entry.Value
+                })
+                .ToList()
+        };
+
+    private static void DeleteSeatAppearanceRecord(ulong? localPlayerId, string? knownPath, string reason)
+    {
+        var path = knownPath ?? (localPlayerId.HasValue
+            ? MultiplayerRunAppearanceStore.TryResolveRecordPath(localPlayerId.Value)
+            : null);
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        if (MultiplayerRunAppearanceStore.Delete(path))
+        {
+            ModLog.Info(
+                $"已清理本席位联机外观对局记录：pid={System.Environment.ProcessId} " +
+                $"localNetId={localPlayerId?.ToString() ?? "-"} reason={reason}。");
+        }
+    }
+
+    private static bool DeleteMatchingSeatAppearanceRecord(
+        ulong? localPlayerId,
+        string? knownPath,
+        string expectedIdentity,
+        string reason)
+    {
+        var path = knownPath ?? (localPlayerId.HasValue
+            ? MultiplayerRunAppearanceStore.TryResolveRecordPath(localPlayerId.Value)
+            : null);
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        if (MultiplayerRunAppearanceStore.DeleteIfMatching(path, expectedIdentity))
+        {
+            ModLog.Info(
+                $"已清理匹配本局的本席位联机外观对局记录：pid={System.Environment.ProcessId} " +
+                $"localNetId={localPlayerId?.ToString() ?? "-"} runId={FormatRunIdentitySummary(expectedIdentity)} reason={reason}。");
+            return true;
+        }
+
         return false;
+    }
+
+    internal static string? TryBuildRunIdentity(
+        long startTime,
+        string? seed,
+        ulong localPlayerId,
+        IEnumerable<ulong> playerIds)
+    {
+        if (string.IsNullOrWhiteSpace(seed))
+        {
+            return null;
+        }
+
+        var ids = playerIds.ToArray();
+        return ids.Length == 0
+            ? null
+            : CharacterSkinBundleRunState.Identity(startTime, seed, localPlayerId, ids);
+    }
+
+    private static string? TryBuildRunIdentity(RunManager? manager, RunState? state, ulong? localPlayerId = null)
+    {
+        try
+        {
+            if (manager == null)
+            {
+                return null;
+            }
+
+            state ??= manager.DebugOnlyGetState();
+            if (state == null || state.Players.Count == 0)
+            {
+                return null;
+            }
+
+            if (RunStartTimeField?.GetValue(manager) is not long startTime)
+            {
+                return null;
+            }
+
+            var localId = localPlayerId ?? manager.NetService?.NetId;
+            return localId.HasValue
+                ? TryBuildRunIdentity(startTime, state.Rng?.StringSeed, localId.Value, state.Players.Select(p => p.NetId))
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsRunEndedOrAbandoned(RunManager manager)
+    {
+        try
+        {
+            if (manager.IsGameOver || manager.IsAbandoned)
+            {
+                return true;
+            }
+
+            return RunHasEndedProperty?.GetValue(manager) is true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static void OnMultiplayerRunStarting(
+        string? runIdentity,
+        INetGameService? service,
+        bool isSavedRun) =>
+        OnMultiplayerRunStarting(runIdentity, service, players: null, isSavedRun);
+
+    internal static void OnMultiplayerRunStarting(
+        string? runIdentity,
+        INetGameService? service,
+        IReadOnlyList<(ulong PlayerId, CharacterModel Character)>? players,
+        bool isSavedRun)
+    {
+        if (service?.Type.IsMultiplayer() != true)
+        {
+            return;
+        }
+
+        lock (Sync)
+        {
+            if (_inRun && _hasActiveRunAppearanceState &&
+                !string.IsNullOrWhiteSpace(runIdentity) &&
+                string.Equals(_activeRunIdentity, runIdentity, StringComparison.Ordinal) &&
+                ReferenceEquals(_netService, service))
+            {
+                // Run start / resume binds business state once per run.
+                return;
+            }
+        }
+
+        LegacySkinSyncCompat.EnsureRegistered(service);
+        var sessionPlayers = players is { Count: > 0 }
+            ? players
+            : GetSessionPlayers();
+        var recordPath = MultiplayerRunAppearanceStore.TryResolveRecordPath(service.NetId);
+
+        _lobby = null;
+        _needsLobbyRoundReset = false;
+        _activeRunEnded = false;
+        _netService = service;
+        _inRun = true;
+        _activeRunIdentity = runIdentity;
+        _activeLocalPlayerId = service.NetId;
+        _activeRecordPath = recordPath;
+
+        bool hadActive;
+        MultiplayerRunAppearanceState? suspendedRecord = null;
+        lock (Sync)
+        {
+            _pendingSavedRun = null;
+            hadActive = ManualSelections.Count > 0 || TeammateBodySnapshots.Count > 0 || ManualCompanionSelections.Count > 0;
+
+            if (isSavedRun &&
+                !string.IsNullOrWhiteSpace(runIdentity) &&
+                string.Equals(_suspendedRunIdentity, runIdentity, StringComparison.Ordinal))
+            {
+                suspendedRecord = new MultiplayerRunAppearanceState
+                {
+                    Version = 1,
+                    RunIdentity = runIdentity,
+                    LocalPlayerId = _suspendedLocalPlayerId ?? service.NetId,
+                    BaselineSelections = new Dictionary<string, string>(
+                        SuspendedBaselineSelections,
+                        StringComparer.OrdinalIgnoreCase),
+                    TeammateBodySnapshots = SuspendedTeammateBodySnapshots
+                        .Select(e => new TeammateBodySnapshotRecord
+                        {
+                            PlayerId = e.Key.PlayerId,
+                            CharacterId = e.Key.CharacterId,
+                            GroupId = e.Value.GroupId,
+                            OptionId = e.Value.OptionId
+                        })
+                        .ToList(),
+                    TeammateManualBodies = SuspendedManualSelections
+                        .Select(e => new TeammateManualBodyRecord
+                        {
+                            PlayerId = e.Key.PlayerId,
+                            CharacterId = e.Key.CharacterId,
+                            GroupId = e.Value.GroupId,
+                            OptionId = e.Value.OptionId
+                        })
+                        .ToList(),
+                    TeammateCompanions = SuspendedManualCompanionSelections
+                        .Select(e => new TeammateCompanionRecord
+                        {
+                            PlayerId = e.Key.PlayerId,
+                            CompanionGroupId = e.Key.CompanionGroupId,
+                            OptionId = e.Value
+                        })
+                        .ToList()
+                };
+            }
+
+            ClearActiveTablesLocked();
+            ClearSuspendedTablesLocked();
+            LocalFallbackTransforms.Clear();
+            PendingRefreshes.Clear();
+            PendingRefreshParts.Clear();
+            PendingIconRefreshes.Clear();
+            SelectionVersions.Clear();
+            _runAppearanceEpoch++;
+            _lastReadinessEnsuredKey = null;
+            _runtimeProvidersDirty = false;
+            _appearanceRetryCooldown = 0;
+        }
+        CharacterAppearanceRuntime.ClearAllPendingCombatRetryCreatures();
+
+        string source;
+        MultiplayerRunAppearanceState? recordToRestore = null;
+        if (!isSavedRun)
+        {
+            // New multiplayer run: discard any previous run record for this seat and freeze fresh snapshots.
+            DeleteSeatAppearanceRecord(service.NetId, recordPath, "NewMultiplayerRun");
+            source = "NewRunSnapshot";
+        }
+        else if (suspendedRecord != null)
+        {
+            recordToRestore = suspendedRecord;
+            source = "MemorySuspended";
+        }
+        else if (!string.IsNullOrWhiteSpace(runIdentity) && !string.IsNullOrWhiteSpace(recordPath))
+        {
+            recordToRestore = MultiplayerRunAppearanceStore.LoadMatching(recordPath, runIdentity);
+            source = recordToRestore != null ? "DiskSidecar" : "SavedRunFreshSnapshot";
+        }
+        else
+        {
+            source = "SavedRunFreshSnapshot";
+        }
+
+        Dictionary<string, string> nextBaseline;
+        Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)> nextSnapshots;
+        Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)> nextManualBodies;
+        Dictionary<(ulong PlayerId, string CompanionGroupId), string> nextManualCompanions;
+        var degradedCount = 0;
+
+        if (recordToRestore != null)
+        {
+            ValidateRestoredRecord(
+                recordToRestore,
+                sessionPlayers,
+                service.NetId,
+                out nextBaseline,
+                out nextSnapshots,
+                out nextManualBodies,
+                out nextManualCompanions,
+                out degradedCount);
+        }
+        else
+        {
+            nextBaseline = CaptureCommittedBaselineSelections();
+            nextSnapshots = CaptureTeammateBodySnapshots(sessionPlayers, service.NetId, nextBaseline);
+            nextManualBodies = [];
+            nextManualCompanions = new Dictionary<(ulong PlayerId, string CompanionGroupId), string>(
+                CompanionKeyComparer.Instance);
+        }
+
+        var hasAnyTeammateState = false;
+        lock (Sync)
+        {
+            if (_inRun && string.Equals(_activeRunIdentity, runIdentity, StringComparison.Ordinal))
+            {
+                foreach (var pair in nextBaseline)
+                {
+                    BaselineSelections[pair.Key] = pair.Value;
+                }
+
+                foreach (var pair in nextSnapshots)
+                {
+                    TeammateBodySnapshots[pair.Key] = pair.Value;
+                }
+
+                foreach (var pair in nextManualBodies)
+                {
+                    ManualSelections[pair.Key] = pair.Value;
+                }
+
+                foreach (var pair in nextManualCompanions)
+                {
+                    ManualCompanionSelections[pair.Key] = pair.Value;
+                }
+
+                foreach (var (playerId, character) in sessionPlayers)
+                {
+                    if (character != null)
+                    {
+                        SessionPlayerCharacters[playerId] = character;
+                    }
+                }
+
+                _hasActiveRunAppearanceState = true;
+                hasAnyTeammateState = TeammateBodySnapshots.Count > 0 ||
+                                      ManualSelections.Count > 0 ||
+                                      ManualCompanionSelections.Count > 0;
+            }
+        }
+
+        ModLog.Info(
+            $"联机对局外观状态就绪：pid={System.Environment.ProcessId} localNetId={service.NetId} " +
+            $"runId={FormatRunIdentitySummary(runIdentity)} event={(isSavedRun ? "ResumeSavedRun" : "NewRun")} " +
+            $"source={source} degraded={degradedCount} baseline={nextBaseline.Count} " +
+            $"snapshots={nextSnapshots.Count} manualBodies={nextManualBodies.Count} " +
+            $"manualCompanions={nextManualCompanions.Count}。");
+
+        if (hasAnyTeammateState || hadActive)
+        {
+            try
+            {
+                SkinService.RefreshSessionRuntimeProviders();
+            }
+            catch (Exception exception)
+            {
+                lock (Sync)
+                {
+                    _runtimeProvidersDirty = true;
+                }
+                ModLog.Warn("刷新联机外观运行时提供者失败，已保留重试：" + exception.GetBaseException().Message);
+            }
+        }
+
+        if (!isSavedRun)
+        {
+            var localCharacters = ExtractLocalCharacterGroups(sessionPlayers, service.NetId);
+            var teammateProviders = ExtractTeammateRequiredProviderIds(sessionPlayers, service.NetId);
+            EnsureRunCharacterResourcesReadyOnce(
+                localCharacters,
+                runIdentity,
+                service.NetId,
+                loadPath: "MultiplayerNewRun",
+                teammateProviders);
+            ArmFirstModelBuildDiagnostic(runIdentity, service.NetId, loadPath: "MultiplayerNewRun");
+        }
+    }
+
+    private static void ValidateRestoredRecord(
+        MultiplayerRunAppearanceState record,
+        IReadOnlyList<(ulong PlayerId, CharacterModel Character)> sessionPlayers,
+        ulong localPlayerId,
+        out Dictionary<string, string> baseline,
+        out Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)> snapshots,
+        out Dictionary<(ulong PlayerId, string CharacterId), (string GroupId, string OptionId)> manualBodies,
+        out Dictionary<(ulong PlayerId, string CompanionGroupId), string> manualCompanions,
+        out int degradedCount)
+    {
+        degradedCount = 0;
+        var catalog = SkinService.Catalog;
+        baseline = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in record.BaselineSelections)
+        {
+            var normalized = NormalizeSnapshotOption(pair.Value);
+            if (catalog != null && !normalized.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+            {
+                var resolved = catalog.ResolveStoredVisualSelectionId(pair.Key, normalized);
+                if (!resolved.Equals(normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    normalized = resolved;
+                }
+            }
+
+            baseline[pair.Key] = string.IsNullOrWhiteSpace(normalized)
+                ? SkinCatalog.BaseOptionId
+                : normalized;
+        }
+
+        // Map live session players by NetId so we verify real character ids when present.
+        var playerCharacterByNetId = new Dictionary<ulong, CharacterModel>();
+        foreach (var (playerId, character) in sessionPlayers)
+        {
+            if (playerId != localPlayerId && character != null)
+            {
+                playerCharacterByNetId[playerId] = character;
+            }
+        }
+
+        snapshots = [];
+        foreach (var item in record.TeammateBodySnapshots)
+        {
+            if (item == null || item.PlayerId == localPlayerId ||
+                string.IsNullOrWhiteSpace(item.CharacterId) || string.IsNullOrWhiteSpace(item.GroupId))
+            {
+                continue;
+            }
+
+            var canonicalCharacterId = item.CharacterId;
+            if (playerCharacterByNetId.TryGetValue(item.PlayerId, out var actualChar))
+            {
+                if (!actualChar.Id.Entry.Equals(item.CharacterId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                canonicalCharacterId = actualChar.Id.Entry;
+            }
+
+            var option = NormalizeSnapshotOption(item.OptionId);
+            if (!IsCharacterOptionAvailableInCatalog(item.GroupId, option))
+            {
+                degradedCount++;
+                ModLog.Warn(
+                    $"恢复联机队友入局快照降级：玩家 {item.PlayerId}（{item.GroupId}）原皮肤 {option} 已不可用，仅该条目回退原版。");
+                option = SkinCatalog.BaseOptionId;
+            }
+
+            snapshots[(item.PlayerId, canonicalCharacterId)] = (item.GroupId, option);
+        }
+
+        // Ensure every live teammate has an entry (e.g. player joined after record was written).
+        foreach (var (playerId, character) in playerCharacterByNetId)
+        {
+            var key = (playerId, character.Id.Entry);
+            if (!snapshots.ContainsKey(key))
+            {
+                var groupId = ContextualSkinControls.FindGroup(character.Id.Entry, character.GetType().Name)?.Id ??
+                              character.Id.Entry.ToLowerInvariant();
+                var fromBaseline = baseline.TryGetValue(groupId, out var option)
+                    ? NormalizeSnapshotOption(option)
+                    : SkinCatalog.BaseOptionId;
+                if (!IsCharacterOptionAvailableInCatalog(groupId, fromBaseline))
+                {
+                    fromBaseline = SkinCatalog.BaseOptionId;
+                }
+
+                snapshots[key] = (groupId, fromBaseline);
+            }
+        }
+
+        manualBodies = [];
+        foreach (var item in record.TeammateManualBodies)
+        {
+            if (item == null || item.PlayerId == localPlayerId ||
+                string.IsNullOrWhiteSpace(item.CharacterId) || string.IsNullOrWhiteSpace(item.GroupId))
+            {
+                continue;
+            }
+
+            var canonicalCharacterId = item.CharacterId;
+            if (playerCharacterByNetId.TryGetValue(item.PlayerId, out var actualChar))
+            {
+                if (!actualChar.Id.Entry.Equals(item.CharacterId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                canonicalCharacterId = actualChar.Id.Entry;
+            }
+
+            var option = NormalizeSnapshotOption(item.OptionId);
+            if (!IsCharacterOptionAvailableInCatalog(item.GroupId, option))
+            {
+                degradedCount++;
+                ModLog.Warn(
+                    $"恢复联机队友本体手选降级：玩家 {item.PlayerId}（{item.GroupId}）手选皮肤 {option} 已不可用，仅移除该条手选并回退快照/原版。");
+                continue;
+            }
+
+            manualBodies[(item.PlayerId, canonicalCharacterId)] = (item.GroupId, option);
+        }
+
+        manualCompanions = new Dictionary<(ulong PlayerId, string CompanionGroupId), string>(
+            CompanionKeyComparer.Instance);
+        foreach (var item in record.TeammateCompanions)
+        {
+            if (item == null || item.PlayerId == localPlayerId ||
+                string.IsNullOrWhiteSpace(item.CompanionGroupId) || string.IsNullOrWhiteSpace(item.OptionId))
+            {
+                continue;
+            }
+
+            if (OstySkinChoices.IsFollowOwner(item.OptionId))
+            {
+                continue;
+            }
+
+            if (!IsCompanionOptionAvailableInCatalog(item.CompanionGroupId, item.OptionId))
+            {
+                degradedCount++;
+                ModLog.Warn(
+                    $"恢复联机队友随从手选降级：玩家 {item.PlayerId}（{item.CompanionGroupId}）手选随从 {item.OptionId} 已不可用，仅该条目回退跟随主人。");
+                continue;
+            }
+
+            manualCompanions[(item.PlayerId, item.CompanionGroupId)] = item.OptionId;
+        }
+    }
+
+    private static void ClearActiveTablesLocked()
+    {
+        SessionPlayerCharacters.Clear();
+        BaselineSelections.Clear();
+        TeammateBodySnapshots.Clear();
+        ManualSelections.Clear();
+        ManualCompanionSelections.Clear();
+        _hasActiveRunAppearanceState = false;
+    }
+
+    private static void ClearSuspendedTablesLocked()
+    {
+        SuspendedBaselineSelections.Clear();
+        SuspendedTeammateBodySnapshots.Clear();
+        SuspendedManualSelections.Clear();
+        SuspendedManualCompanionSelections.Clear();
+        _suspendedRunIdentity = null;
+        _suspendedLocalPlayerId = null;
+    }
+
+    internal static void OnRunEndedOrAbandoned(RunManager? manager)
+    {
+        var service = manager?.NetService;
+        if (service?.Type.IsMultiplayer() != true)
+        {
+            return;
+        }
+
+        var endingSeat = service.NetId;
+        var endingIdentity = TryBuildRunIdentity(manager, state: null, localPlayerId: endingSeat);
+        bool matchesActive;
+        string? effectiveIdentity;
+        string? knownPath = null;
+        lock (Sync)
+        {
+            matchesActive = (_inRun || _hasActiveRunAppearanceState || !string.IsNullOrWhiteSpace(_activeRunIdentity)) &&
+                            (!_activeLocalPlayerId.HasValue || _activeLocalPlayerId.Value == endingSeat) &&
+                            (string.IsNullOrWhiteSpace(endingIdentity) ||
+                             string.IsNullOrWhiteSpace(_activeRunIdentity) ||
+                             string.Equals(_activeRunIdentity, endingIdentity, StringComparison.Ordinal));
+            effectiveIdentity = !string.IsNullOrWhiteSpace(endingIdentity)
+                ? endingIdentity
+                : (matchesActive ? _activeRunIdentity : null);
+            if (matchesActive)
+            {
+                _activeRunEnded = true;
+                knownPath = _activeRecordPath;
+            }
+
+            if (_pendingSavedRun != null &&
+                _pendingSavedRun.Service.NetId == endingSeat &&
+                (string.IsNullOrWhiteSpace(effectiveIdentity) ||
+                 string.Equals(_pendingSavedRun.RunIdentity, effectiveIdentity, StringComparison.Ordinal)))
+            {
+                _pendingSavedRun = null;
+            }
+
+            if (_suspendedLocalPlayerId == endingSeat &&
+                !string.IsNullOrWhiteSpace(effectiveIdentity) &&
+                string.Equals(_suspendedRunIdentity, effectiveIdentity, StringComparison.Ordinal))
+            {
+                ClearSuspendedTablesLocked();
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(effectiveIdentity))
+        {
+            DeleteMatchingSeatAppearanceRecord(endingSeat, knownPath, effectiveIdentity, "RunEndedOrAbandoned");
+        }
+        else if (matchesActive)
+        {
+            DeleteSeatAppearanceRecord(endingSeat, knownPath, "RunEndedOrAbandoned");
+        }
+    }
+
+    // Captured before the game deletes the saved multiplayer run; appearance records are only
+    // cleared after the game returns and the same saved run is confirmed gone (a failed delete
+    // keeps the save resumable, so its teammate appearance must survive too).
+    internal static SerializableRun? CaptureSavedMultiplayerRunForDeletion(SaveManager? saveManager) =>
+        TryReadSavedMultiplayerRun(saveManager);
+
+    internal static void OnSavedMultiplayerRunDeleted(SaveManager? saveManager, SerializableRun? deletedRun)
+    {
+        if (deletedRun == null)
+        {
+            return;
+        }
+
+        if (TryReadSavedMultiplayerRun(saveManager) is { } stillSaved &&
+            stillSaved.StartTime == deletedRun.StartTime &&
+            string.Equals(stillSaved.SerializableRng?.Seed, deletedRun.SerializableRng?.Seed, StringComparison.Ordinal))
+        {
+            ModLog.Warn("联机存档删除后仍可读取，保留该局的队友外观记录。");
+            return;
+        }
+
+        ClearAppearanceForDeletedSavedRun(deletedRun);
+    }
+
+    private static void ClearAppearanceForDeletedSavedRun(SerializableRun? savedRun)
+    {
+        var seed = savedRun?.SerializableRng?.Seed;
+        if (savedRun == null || savedRun.Players is not { Count: > 0 } || string.IsNullOrWhiteSpace(seed))
+        {
+            return;
+        }
+
+        var startTime = savedRun.StartTime;
+        var playerIds = savedRun.Players.Select(p => p.NetId).ToArray();
+        var seatsToDelete = new HashSet<ulong>();
+
+        if (RunManager.Instance?.NetService is { } liveService &&
+            liveService.Type.IsMultiplayer() &&
+            playerIds.Contains(liveService.NetId))
+        {
+            seatsToDelete.Add(liveService.NetId);
+        }
+
+        if (seatsToDelete.Count == 0 &&
+            TryResolvePlatformLocalPlayerId(savedRun.PlatformType) is { } platformPlayerId &&
+            playerIds.Contains(platformPlayerId))
+        {
+            seatsToDelete.Add(platformPlayerId);
+        }
+
+        if (seatsToDelete.Count == 0 &&
+            LocalPlayerIdResolverForTests == null &&
+            TryResolvePlatformLocalPlayerId(PlatformUtil.PrimaryPlatform) is { } primaryPlayerId &&
+            playerIds.Contains(primaryPlayerId))
+        {
+            seatsToDelete.Add(primaryPlayerId);
+        }
+
+        lock (Sync)
+        {
+            if (_suspendedLocalPlayerId is { } suspendedSeat && playerIds.Contains(suspendedSeat))
+            {
+                var suspendedCandidateIdentity = TryBuildRunIdentity(startTime, seed, suspendedSeat, playerIds);
+                if (!string.IsNullOrWhiteSpace(suspendedCandidateIdentity) &&
+                    string.Equals(_suspendedRunIdentity, suspendedCandidateIdentity, StringComparison.Ordinal))
+                {
+                    seatsToDelete.Add(suspendedSeat);
+                }
+            }
+        }
+
+        foreach (var seat in seatsToDelete)
+        {
+            var identity = TryBuildRunIdentity(startTime, seed, seat, playerIds);
+            if (string.IsNullOrWhiteSpace(identity))
+            {
+                continue;
+            }
+
+            string? knownPath = null;
+            lock (Sync)
+            {
+                if (_suspendedLocalPlayerId == seat &&
+                    string.Equals(_suspendedRunIdentity, identity, StringComparison.Ordinal))
+                {
+                    ClearSuspendedTablesLocked();
+                }
+
+                if (_pendingSavedRun != null &&
+                    _pendingSavedRun.Service.NetId == seat &&
+                    string.Equals(_pendingSavedRun.RunIdentity, identity, StringComparison.Ordinal))
+                {
+                    _pendingSavedRun = null;
+                }
+
+                if (_inRun &&
+                    _activeLocalPlayerId == seat &&
+                    string.Equals(_activeRunIdentity, identity, StringComparison.Ordinal))
+                {
+                    _activeRunEnded = true;
+                    knownPath = _activeRecordPath;
+                }
+            }
+
+            DeleteMatchingSeatAppearanceRecord(seat, knownPath, identity, "DeleteCurrentMultiplayerRun");
+        }
+    }
+
+    private static SerializableRun? TryReadSavedMultiplayerRun(SaveManager? saveManager)
+    {
+        if (SavedMultiplayerRunReaderForTests is { } reader)
+        {
+            return reader(saveManager);
+        }
+
+        try
+        {
+            var runSaveManager = saveManager != null
+                ? SaveManagerRunSaveManagerField?.GetValue(saveManager) as RunSaveManager
+                : null;
+            if (runSaveManager == null || LoadMultiplayerRunSaveMethod == null)
+            {
+                return null;
+            }
+
+            var result = LoadMultiplayerRunSaveMethod.Invoke(runSaveManager, null);
+            if (result == null)
+            {
+                return null;
+            }
+
+            var resultType = result.GetType();
+            if (AccessTools.Property(resultType, "Success")?.GetValue(result) is not true)
+            {
+                return null;
+            }
+
+            return AccessTools.Property(resultType, "SaveData")?.GetValue(result) as SerializableRun;
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("读取待删除的联机存档身份失败，不阻止游戏删档：" + exception.GetBaseException().Message);
+            return null;
+        }
+    }
+
+    private static ulong? TryResolvePlatformLocalPlayerId(PlatformType platformType)
+    {
+        if (LocalPlayerIdResolverForTests is { } resolver)
+        {
+            return resolver(platformType);
+        }
+
+        try
+        {
+            return PlatformUtil.GetLocalPlayerId(platformType);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static void OnRunCleanUp(RunManager? manager)
+    {
+        ClearPendingSavedRun("RunCleanUp");
+        if (manager?.NetService is { } mgrService &&
+            !mgrService.Type.IsMultiplayer() &&
+            !_inRun &&
+            !_hasActiveRunAppearanceState)
+        {
+            return;
+        }
+
+        if (_netService?.Type.IsMultiplayer() != true && !_inRun && !_hasLobbySession &&
+            _activeRunIdentity == null && !_hasActiveRunAppearanceState)
+        {
+            return;
+        }
+
+        var runEnded = _activeRunEnded || (manager != null && IsRunEndedOrAbandoned(manager));
+        var identity = _activeRunIdentity ?? TryBuildRunIdentity(manager, null);
+        var preserveIdentity = !runEnded && !string.IsNullOrWhiteSpace(identity)
+            ? identity
+            : null;
+        if (preserveIdentity != null)
+        {
+            // Ensure any in-combat manual changes made after the last SaveRun are flushed to disk too.
+            PersistActiveRunAppearanceState(reason: "SaveAndQuitCleanUp");
+        }
+        else if (runEnded)
+        {
+            var endingSeat = _activeLocalPlayerId ?? _netService?.NetId;
+            if (!string.IsNullOrWhiteSpace(identity))
+            {
+                DeleteMatchingSeatAppearanceRecord(endingSeat, _activeRecordPath, identity, "RunCleanUpEnded");
+            }
+            else if (_activeLocalPlayerId.HasValue)
+            {
+                DeleteSeatAppearanceRecord(_activeLocalPlayerId, _activeRecordPath, "RunCleanUpEnded");
+            }
+        }
+
+        DetachFromRun(
+            clearManualSelections: true,
+            refreshRuntimeProviders: true,
+            preserveSuspendedIdentity: preserveIdentity);
     }
 
     internal static void AttachToRun()
     {
         var service = RunManager.Instance.NetService;
-        var changedPhase = !_inRun || !ReferenceEquals(_netService, service);
         _lobby = null;
         _needsLobbyRoundReset = false;
-        var participation = MultiplayerSkinSyncParticipationPolicy.Resolve(SkinService.GetMultiplayerSkinMode(), service.Type.IsMultiplayer());
-        if (!participation.AttachTransport)
+        if (service?.Type.IsMultiplayer() != true)
         {
-            _suspendedLobby = null;
-            _resumeRunWhenEnabled = service.Type.IsMultiplayer();
             return;
         }
 
-        _suspendedLobby = null;
-        _resumeRunWhenEnabled = false;
-        AttachToService(service, "对局");
+        LegacySkinSyncCompat.EnsureRegistered(service);
+        _netService = service;
         _inRun = true;
-        if (changedPhase)
-        {
-            // Freeze the lobby's display mode and this client's own picks for the whole run: the
-            // mode is a character-select choice and must not keep re-binding in-run appearances.
-            CaptureRunSnapshot();
-            // Lobby and run normally share the connection. Its initial snapshots have already
-            // finished; random character resolution is only final at this phase boundary.
-            _snapshotElapsed = 0;
-            _snapshotStage = 0;
-            PublishLocalCharacterSelection("进入对局");
-        }
-        // Lobby avatar nodes are intentionally discarded when the run scene is created. Queue
-        // every already-known remote player once more so the first combat HUD construction uses
-        // that player's selected icon instead of the lobby/base texture.
+        _activeRunEnded = false;
+        var identity = _activeRunIdentity ?? TryBuildRunIdentity(RunManager.Instance, null, service.NetId);
+        _activeRunIdentity = identity;
+        _activeLocalPlayerId ??= service.NetId;
+        _activeRecordPath ??= MultiplayerRunAppearanceStore.TryResolveRecordPath(service.NetId);
+
+        // NRun._Ready only supplements connection & UI icon queues; run start/resume binds snapshots once.
+        var sessionPlayers = GetSessionPlayers();
         lock (Sync)
         {
-            foreach (var playerId in AvailableSelections.Keys)
+            foreach (var (playerId, _) in sessionPlayers)
             {
                 PendingIconRefreshes.Add(playerId);
+            }
+
+            if (ManualSelections.Count > 0 || TeammateBodySnapshots.Count > 0 || ManualCompanionSelections.Count > 0)
+            {
+                _runtimeProvidersDirty = true;
             }
         }
     }
@@ -875,60 +2638,58 @@ internal static class MultiplayerSkinSync
     internal static void AttachToLobby(StartRunLobby lobby)
     {
         var service = lobby.NetService;
-        var participation = MultiplayerSkinSyncParticipationPolicy.Resolve(SkinService.GetMultiplayerSkinMode(), service.Type.IsMultiplayer());
-        if (!participation.AttachTransport)
+        if (service?.Type.IsMultiplayer() != true)
         {
-            _suspendedLobby = service.Type.IsMultiplayer() ? lobby : null;
-            _resumeRunWhenEnabled = false;
             return;
         }
 
-        _suspendedLobby = null;
-        _resumeRunWhenEnabled = false;
         var changedLobby = !ReferenceEquals(_lobby, lobby);
-        // The game keeps the same Steam net service while returning from a run to a new
-        // character-select lobby. Clear the previous round's per-player selection maps at this
-        // boundary even when AttachToService does not run again.
-        var resetRound = _needsLobbyRoundReset || (changedLobby && _hasLobbySession);
+        var resetRound = _needsLobbyRoundReset || changedLobby;
         if (resetRound)
         {
-            ResetRoundStateForLobby();
+            ResetRoundStateForLobby(service.NetId);
         }
         _needsLobbyRoundReset = false;
 
-        AttachToService(service, "联机选角");
+        LegacySkinSyncCompat.EnsureRegistered(service);
+        _netService = service;
         _lobby = lobby;
         _hasLobbySession = true;
         _inRun = false;
-        RememberLocalAdvertisement();
     }
 
-    private static void ResetRoundStateForLobby()
+    private static void ResetRoundStateForLobby(ulong localPlayerId)
     {
-        bool hadRemoteSelections;
+        bool hadActiveState;
+        string? knownPath;
         lock (Sync)
         {
-            hadRemoteSelections = AvailableSelections.Count > 0;
-            AdvertisedSelections.Clear();
-            AvailableSelections.Clear();
-            LocalFallbackSelections.Clear();
-            ManualSelections.Clear();
+            hadActiveState = ManualSelections.Count > 0 ||
+                             TeammateBodySnapshots.Count > 0 ||
+                             ManualCompanionSelections.Count > 0;
+            knownPath = _activeRecordPath;
+            ClearActiveTablesLocked();
+            ClearSuspendedTablesLocked();
+            _activeRunIdentity = null;
+            _activeLocalPlayerId = null;
+            _activeRecordPath = null;
+            _activeRunEnded = false;
+            _pendingSavedRun = null;
             LocalFallbackTransforms.Clear();
             PendingRefreshes.Clear();
-            PendingTransformRefreshes.Clear();
+            PendingRefreshParts.Clear();
             PendingIconRefreshes.Clear();
-            LastReceivedTransformSignatures.Clear();
-            LastAppliedTransformSignatures.Clear();
-            LastAppliedSelectionSignatures.Clear();
-            MissingInstalledSkinWarnings.Clear();
+            SelectionVersions.Clear();
+            _runAppearanceEpoch++;
+            _lastReadinessEnsuredKey = null;
+            _pendingFirstModelDiagnostic = null;
             _runtimeProvidersDirty = false;
             _appearanceRetryCooldown = 0;
-            _localTransformAdvertisementDirty = false;
-            _localTransformBroadcastCooldown = 0;
-            _lastSentTransformSignature = null;
         }
+        CharacterAppearanceRuntime.ClearAllPendingCombatRetryCreatures();
+        DeleteSeatAppearanceRecord(localPlayerId, knownPath, "NewStartRunLobby");
 
-        if (hadRemoteSelections)
+        if (hadActiveState)
         {
             try
             {
@@ -936,111 +2697,105 @@ internal static class MultiplayerSkinSync
             }
             catch (Exception exception)
             {
-                ModLog.Warn("清理上一局联机皮肤运行时失败：" + exception.GetBaseException().Message);
+                ModLog.Warn("清理上一局联机外观运行时失败：" + exception.GetBaseException().Message);
             }
         }
-        SkinService.ClearSessionCharacterCompositions();
 
-        _snapshotElapsed = 0;
-        _snapshotStage = 0;
-        ModLog.Info("已进入新的联机选角回合；上一回合的玩家皮肤映射已清理。");
-    }
-
-    private static void AttachToService(INetGameService service, string stage)
-    {
-        if (!MultiplayerSkinSyncParticipationPolicy.Resolve(SkinService.GetMultiplayerSkinMode(), service.Type.IsMultiplayer()).AttachTransport)
-        {
-            return;
-        }
-
-        if (ReferenceEquals(service, _netService))
-        {
-            return;
-        }
-
-        DetachFromRun(clearCapabilities: false);
-        _netService = service;
-        _messageHandler = HandleMessage;
-        service.RegisterMessageHandler(_messageHandler);
-        service.Disconnected += OnDisconnected;
-        if (service is INetHostGameService host)
-        {
-            host.ClientDisconnected += OnClientDisconnected;
-        }
-
-        _snapshotElapsed = 0;
-        _snapshotStage = 0;
-        ModLog.Info($"多人角色皮肤同步已在{stage}阶段启用；仅向确认安装 Skin Changer 的玩家发送选择。");
+        ModLog.Info(
+            $"已进入新的联机选角大厅：pid={System.Environment.ProcessId} localNetId={localPlayerId} " +
+            "event=NewStartRunLobby reason=EnteredNewCharacterSelectLobby（已清理活动/挂起表与本席位落盘记录）。");
     }
 
     internal static void DetachFromRun(
-        bool clearCapabilities = true,
+        bool clearManualSelections = false,
         bool refreshRuntimeProviders = false,
-        bool clearOnlineCache = false)
+        string? preserveSuspendedIdentity = null)
     {
         var service = _netService;
-        if (service != null)
-        {
-            try
-            {
-                if (_messageHandler != null)
-                {
-                    service.UnregisterMessageHandler(_messageHandler);
-                }
-                service.Disconnected -= OnDisconnected;
-                if (service is INetHostGameService host)
-                {
-                    host.ClientDisconnected -= OnClientDisconnected;
-                }
-            }
-            catch (Exception exception)
-            {
-                ModLog.Warn("清理多人皮肤同步监听失败：" + exception.GetBaseException().Message);
-            }
-        }
-
-        // A lobby/run scene hand-off reuses the transport. Mark it so the next actual lobby can
-        // clear the preceding round's per-player selection state.
-        if (service != null && !clearOnlineCache)
+        if (service != null && !clearManualSelections)
         {
             _needsLobbyRoundReset = true;
         }
-        else if (clearOnlineCache)
+        else if (clearManualSelections)
         {
             _needsLobbyRoundReset = false;
         }
+
         _netService = null;
         _lobby = null;
-        _messageHandler = null;
         _inRun = false;
-        bool hadRemoteSelections;
+        bool hadActiveState;
         lock (Sync)
         {
-            hadRemoteSelections = AvailableSelections.Count > 0;
-            AdvertisedSelections.Clear();
-            AvailableSelections.Clear();
-            LocalFallbackSelections.Clear();
+            hadActiveState = ManualSelections.Count > 0 ||
+                             TeammateBodySnapshots.Count > 0 ||
+                             ManualCompanionSelections.Count > 0;
+            _pendingSavedRun = null;
+            if (!string.IsNullOrWhiteSpace(preserveSuspendedIdentity))
+            {
+                ClearSuspendedTablesLocked();
+                var hasStateToPreserve = _hasActiveRunAppearanceState ||
+                                         BaselineSelections.Count > 0 ||
+                                         TeammateBodySnapshots.Count > 0 ||
+                                         ManualSelections.Count > 0 ||
+                                         ManualCompanionSelections.Count > 0;
+                if (hasStateToPreserve)
+                {
+                    foreach (var entry in BaselineSelections)
+                    {
+                        SuspendedBaselineSelections[entry.Key] = entry.Value;
+                    }
+
+                    foreach (var entry in TeammateBodySnapshots)
+                    {
+                        SuspendedTeammateBodySnapshots[entry.Key] = entry.Value;
+                    }
+
+                    foreach (var entry in ManualSelections)
+                    {
+                        SuspendedManualSelections[entry.Key] = entry.Value;
+                    }
+
+                    foreach (var entry in ManualCompanionSelections)
+                    {
+                        SuspendedManualCompanionSelections[entry.Key] = entry.Value;
+                    }
+
+                    _suspendedRunIdentity = preserveSuspendedIdentity;
+                    _suspendedLocalPlayerId = _activeLocalPlayerId ?? service?.NetId;
+                }
+
+                ClearActiveTablesLocked();
+                _hasLobbySession = false;
+                _activeRunIdentity = null;
+                _activeLocalPlayerId = null;
+                _activeRecordPath = null;
+                _activeRunEnded = false;
+            }
+            else if (clearManualSelections)
+            {
+                ClearActiveTablesLocked();
+                ClearSuspendedTablesLocked();
+                _hasLobbySession = false;
+                _activeRunIdentity = null;
+                _activeLocalPlayerId = null;
+                _activeRecordPath = null;
+                _activeRunEnded = false;
+            }
             LocalFallbackTransforms.Clear();
             PendingRefreshes.Clear();
-            PendingTransformRefreshes.Clear();
+            PendingRefreshParts.Clear();
             PendingIconRefreshes.Clear();
-            LastReceivedTransformSignatures.Clear();
-            LastAppliedTransformSignatures.Clear();
-            LastAppliedSelectionSignatures.Clear();
-            MissingInstalledSkinWarnings.Clear();
+            SelectionVersions.Clear();
+            _runAppearanceEpoch++;
+            _lastReadinessEnsuredKey = null;
+            _pendingFirstModelDiagnostic = null;
             _runtimeProvidersDirty = false;
             _appearanceRetryCooldown = 0;
-            _localTransformAdvertisementDirty = false;
-            _localTransformBroadcastCooldown = 0;
-            _lastSentTransformSignature = null;
-            if (clearCapabilities)
-            {
-                _hasLobbySession = false;
-                CapablePeers.Clear();
-            }
         }
+        CharacterAppearanceRuntime.ClearAllPendingCombatRetryCreatures();
 
-        if (hadRemoteSelections && refreshRuntimeProviders)
+        if (hadActiveState && clearManualSelections && refreshRuntimeProviders)
         {
             try
             {
@@ -1048,97 +2803,45 @@ internal static class MultiplayerSkinSync
             }
             catch (Exception exception)
             {
-                ModLog.Warn(
-                    "清理联机皮肤运行时失败：" +
-                    exception.GetBaseException().Message);
+                ModLog.Warn("清理联机外观运行时失败：" + exception.GetBaseException().Message);
             }
         }
-        SkinService.ClearSessionCharacterCompositions();
+    }
 
+    internal static void ResetConnectionState(bool refreshRuntimeProviders = false)
+    {
+        ClearPendingSavedRun("ResetConnectionState");
+        DetachFromRun(
+            clearManualSelections: false,
+            refreshRuntimeProviders: refreshRuntimeProviders);
     }
 
     /// <summary>
-    /// Re-asserts the remote appearances on a slow timer. Packets are the fast path; this makes a
-    /// dropped or out-of-order update self-heal instead of leaving one player wrong until the next
-    /// packet happens to arrive.
+    /// Ends the actual multiplayer run (abandon, finish, or explicit full reset) and clears
+    /// active/suspended run tables plus this seat's persisted record.
     /// </summary>
-    /// <summary>
-    /// Stable fingerprint of the selection map currently known for a remote player. Used to skip
-    /// the periodic self-heal rebuild when nothing about that player actually changed.
-    /// </summary>
-    private static string BuildSelectionSignature(ulong playerId)
+    internal static void EndMultiplayerRunSession()
     {
-        if (!TryGetPlayerSelectionMap(playerId, character: null, out var selections) ||
-            selections == null)
-        {
-            return string.Empty;
-        }
-
-        return string.Join(
-            ";",
-            selections
-                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(pair => pair.Key + "=" + pair.Value));
-    }
-
-    private static void ReconcileRemoteAppearances(double delta)
-    {
-        _reconcileElapsed += delta;
-        if (_reconcileElapsed < ReconcileInterval)
+        if (_netService?.Type.IsMultiplayer() != true && !_inRun && !_hasLobbySession &&
+            _activeRunIdentity == null && _suspendedRunIdentity == null && !_hasActiveRunAppearanceState)
         {
             return;
         }
 
-        _reconcileElapsed = 0;
-        if (!_inRun)
-        {
-            return;
-        }
-
-        ulong[] remotePlayerIds;
-        lock (Sync)
-        {
-            remotePlayerIds = AdvertisedSelections.Keys
-                .Concat(AvailableSelections.Keys)
-                .Where(id => id != _netService?.NetId)
-                .Distinct()
-                .ToArray();
-            var changed = 0;
-            foreach (var playerId in remotePlayerIds)
-            {
-                var signature = BuildSelectionSignature(playerId);
-                if (signature.Length > 0 &&
-                    LastAppliedSelectionSignatures.TryGetValue(playerId, out var applied) &&
-                    applied == signature)
-                {
-                    // Already on screen, and the remote player has not changed anything since the
-                    // last successful rebuild. Re-queuing here cost a full 55-65 ms overlay mount
-                    // every 8 seconds for no visual change.
-                    continue;
-                }
-
-                PendingRefreshes.Add(playerId);
-                PendingIconRefreshes.Add(playerId);
-                changed++;
-            }
-
-            remotePlayerIds = changed == 0 ? [] : remotePlayerIds;
-        }
-
-        if (remotePlayerIds.Length > 0)
-        {
-            ModLog.Info(
-                $"联机外观定时校准：{remotePlayerIds.Length} 名远端玩家，" +
-                $"显示方式={SkinService.GetMultiplayerSkinMode()}。");
-        }
+        var seatId = _activeLocalPlayerId ?? _suspendedLocalPlayerId ?? _netService?.NetId;
+        var knownPath = _activeRecordPath;
+        DetachFromRun(
+            clearManualSelections: true,
+            refreshRuntimeProviders: true,
+            preserveSuspendedIdentity: null);
+        DeleteSeatAppearanceRecord(seatId, knownPath, "EndMultiplayerRunSession");
     }
 
     internal static void Tick(double delta)
     {
         SkinService.TryRunDeferredRuntimePressureCleanup();
         // A skin pack's own variant hotkey changes the pack's setting directly, so the dropdown has
-        // to be told. This runs in single-player too, hence before the multiplayer participation
-        // check.
+        // to be told. This runs in single-player too, hence before the multiplayer check.
         VariantHotkeyBridge.Tick(delta);
 
         // The pack's own appearance hotkey has to be driven from here when the pack cannot receive
@@ -1154,7 +2857,7 @@ internal static class MultiplayerSkinSync
         // so the intent never ends up behind the model.
         STS2SkinChanger.Ui.CreatureIntentDepth.Tick();
 
-        if (!ShouldParticipate())
+        if (!ShouldApplyRemoteAppearance())
         {
             return;
         }
@@ -1165,72 +2868,27 @@ internal static class MultiplayerSkinSync
             return;
         }
 
-        ReconcileRemoteAppearances(delta);
-        FlushLocalTransformAdvertisement(delta);
-
-        _snapshotElapsed += delta;
-        if ((_snapshotStage == 0 && _snapshotElapsed >= 0.75) ||
-            (_snapshotStage == 1 && _snapshotElapsed >= 3.0))
-        {
-            _snapshotStage++;
-            BroadcastKnownSelections();
-        }
-
-        RetryAdvertisementsWaitingForPlayerIdentity();
         _appearanceRetryCooldown = Math.Max(0, _appearanceRetryCooldown - delta);
 
         ulong[] pending;
-        ulong[] pendingTransforms;
         ulong[] pendingIcons;
         bool refreshProviders;
-        Dictionary<ulong, SessionCharacterSelection> selectionSnapshot;
+        Dictionary<ulong, long> versionSnapshot;
+        Dictionary<ulong, PendingPlayerRefreshParts> partsSnapshot;
         lock (Sync)
         {
-            if (!_runtimeProvidersDirty && PendingRefreshes.Count == 0 &&
-                PendingTransformRefreshes.Count == 0 && PendingIconRefreshes.Count == 0) return;
+            if (!_runtimeProvidersDirty && PendingRefreshes.Count == 0 && PendingIconRefreshes.Count == 0)
+            {
+                return;
+            }
+
             pending = PendingRefreshes.ToArray();
-            pendingTransforms = PendingTransformRefreshes
-                .Where(playerId => !PendingRefreshes.Contains(playerId))
-                .ToArray();
             pendingIcons = PendingIconRefreshes.ToArray();
             refreshProviders = _runtimeProvidersDirty;
-            selectionSnapshot = new(AvailableSelections);
+            versionSnapshot = new(SelectionVersions);
+            partsSnapshot = new(PendingRefreshParts);
         }
 
-        foreach (var playerId in pendingTransforms)
-        {
-            var refreshed = false;
-            try
-            {
-                refreshed = CharacterAppearanceRuntime.RefreshPlayerTransforms(playerId);
-                if (!refreshed)
-                {
-                    // Transform packets may arrive before the combat room/creature nodes exist.
-                    // Keep them queued until a real creature has been refreshed; removing the
-                    // entry in the same tick made the first live update disappear permanently.
-                    lock (Sync)
-                    {
-                        PendingTransformRefreshes.Add(playerId);
-                    }
-                }
-            }
-            catch (Exception exception)
-            {
-                ModLog.Warn(
-                    $"刷新联机玩家 {playerId} 的外观参数失败：" +
-                    exception.GetBaseException().Message);
-            }
-            if (refreshed)
-            {
-                lock (Sync)
-                {
-                    PendingTransformRefreshes.Remove(playerId);
-                }
-            }
-        }
-
-        // Failed/early requests remain pending, but must not rebuild a large provider every
-        // frame. Transform-only updates above stay independent of this resource retry delay.
         if (_appearanceRetryCooldown > 0 ||
             (!refreshProviders && pending.Length == 0 && pendingIcons.Length == 0))
         {
@@ -1257,1253 +2915,429 @@ internal static class MultiplayerSkinSync
             lock (Sync) if (_runtimeProvidersDirty) return;
         }
 
-        // Completion belongs to each target, not to the packet or another target's success.
-        // A model rebuild must never discard an avatar that has not entered the tree yet.
+        // Completion belongs to each target independently. A model rebuild must never discard an
+        // avatar that has not entered the tree yet, and a newer selection must stay queued.
         _appearanceRetryCooldown = 1;
         foreach (var playerId in pendingIcons)
         {
             try
             {
                 if (ContextualSkinControls.RefreshMultiplayerPlayerIcons(playerId))
-                    lock (Sync) if (IsCurrentSelection(playerId)) PendingIconRefreshes.Remove(playerId);
-            }
-            catch (Exception exception)
-            {
-                ModLog.Warn($"刷新联机玩家 {playerId} 的头像失败，保留重试：" + exception.GetBaseException().Message);
-            }
-        }
-        if (!canApply) return;
-        foreach (var playerId in pending)
-        {
-            try
-            {
-                if (CharacterAppearanceRuntime.RefreshPlayerAppearance(playerId))
                 {
                     lock (Sync)
                     {
-                        if (IsCurrentSelection(playerId))
+                        if (IsCurrentSelectionVersionLocked(playerId, versionSnapshot))
                         {
-                            PendingRefreshes.Remove(playerId);
-                            PendingTransformRefreshes.Remove(playerId);
-                            LastAppliedSelectionSignatures[playerId] =
-                                BuildSelectionSignature(playerId);
-                            ModLog.Info($"联机玩家 {playerId} 的场景外观刷新完成；" +
-                                $"皮肤={selectionSnapshot.GetValueOrDefault(playerId)?.OptionId ?? "本机选择"}。");
+                            PendingIconRefreshes.Remove(playerId);
                         }
                     }
                 }
             }
             catch (Exception exception)
             {
-                ModLog.Warn(
-                    $"刷新联机玩家 {playerId} 的外观失败，保留重试：" +
-                    exception.GetBaseException().Message);
-            }
-        }
-        bool IsCurrentSelection(ulong playerId) =>
-            ReferenceEquals(selectionSnapshot.GetValueOrDefault(playerId), AvailableSelections.GetValueOrDefault(playerId));
-    }
-
-    internal static void OnLocalTransformChanged(string groupId)
-    {
-        // Model/health-bar parameters are a purely local presentation choice. The author requires
-        // each client's screen to be completely independent: moving a model on my screen must never
-        // move it on a teammate's screen, and their edits must never arrive here. Advertising the
-        // numbers (and applying the ones we receive) is therefore disabled on purpose; the values
-        // live in this client's config only.
-        _ = groupId;
-    }
-
-    internal static void OnLocalTransformChanged(Creature creature, string groupId)
-    {
-        var service = _netService;
-        if (service == null || !service.Type.IsMultiplayer())
-        {
-            return;
-        }
-
-        // A few game versions populate Creature.Player one frame after the visual node.  The
-        // local-character overload still has an authoritative lobby/run lookup, so do not drop
-        // the edit merely because the creature owner link is not ready yet.
-        var owner = creature.Player ?? creature.PetOwner;
-        if (owner == null)
-        {
-            OnLocalTransformChanged(groupId);
-            return;
-        }
-
-        if (owner.NetId != service.NetId ||
-            !ContextualSkinControls.MatchesGroupIdentity(
-                groupId,
-                owner.Character.Id.Entry,
-                owner.Character.GetType().Name))
-        {
-            return;
-        }
-
-        if (MarkLocalTransformAdvertisementDirty())
-        {
-            ModLog.Info($"已检测到本机 {groupId} 的外观参数变更，等待广播给其他玩家。");
-            FlushLocalTransformAdvertisement(0.05);
-        }
-    }
-
-    private static bool MarkLocalTransformAdvertisementDirty()
-    {
-        if (!SkinService.ShouldSendMultiplayerSkinChanges())
-        {
-            return false;
-        }
-
-        lock (Sync)
-        {
-            if (_localTransformAdvertisementDirty)
-            {
-                return false;
-            }
-
-            _localTransformAdvertisementDirty = true;
-            return true;
-        }
-    }
-
-    private static void FlushLocalTransformAdvertisement(double delta)
-    {
-        ulong localId;
-        SkinChangerNetMessage message;
-        var needsAdvertisement = false;
-        lock (Sync)
-        {
-            _localTransformBroadcastCooldown = Math.Max(
-                0,
-                _localTransformBroadcastCooldown - delta);
-            if (!_localTransformAdvertisementDirty ||
-                _localTransformBroadcastCooldown > 0 ||
-                _netService == null)
-            {
-                return;
-            }
-            localId = _netService.NetId;
-            _localTransformAdvertisementDirty = false;
-            _localTransformBroadcastCooldown = 0.05;
-            if (!AdvertisedSelections.TryGetValue(localId, out message))
-            {
-                needsAdvertisement = true;
-                message = default;
+                ModLog.Warn($"刷新联机玩家 {playerId} 的头像失败，保留重试：" + exception.GetBaseException().Message);
             }
         }
 
-        if (needsAdvertisement)
+        if (!canApply) return;
+        foreach (var playerId in pending)
         {
-            // AttachToRun can race the first creation of the local Player. Recreate the base
-            // advertisement here instead of silently dropping the first transform edit forever.
-            RememberLocalAdvertisement();
-            lock (Sync)
+            var parts = partsSnapshot.GetValueOrDefault(playerId, PendingPlayerRefreshParts.All);
+            Func<ulong, PlayerRoomRefreshStatus> refresher = parts == PendingPlayerRefreshParts.Hand
+                ? RefreshTreasureHandOnlyWithStatus
+                : CharacterAppearanceRuntime.RefreshPlayerAppearanceWithStatus;
+            TryDrainPendingRefreshTarget(
+                playerId,
+                versionSnapshot,
+                refresher);
+        }
+    }
+
+    private static PlayerRoomRefreshStatus RefreshTreasureHandOnlyWithStatus(ulong playerId) =>
+        MultiplayerTreasureHandAppearance.RefreshPlayer(playerId)
+            ? PlayerRoomRefreshStatus.Succeeded
+            : PlayerRoomRefreshStatus.NotApplicable;
+
+    internal static bool TryDrainPendingRefreshTarget(
+        ulong playerId,
+        IReadOnlyDictionary<ulong, long> versionSnapshot,
+        Func<ulong, PlayerRoomRefreshStatus> refresher)
+    {
+        try
+        {
+            var status = refresher(playerId);
+            if (status != PlayerRoomRefreshStatus.FailedOrPending)
             {
-                if (!AdvertisedSelections.TryGetValue(localId, out message))
+                var cleared = false;
+                lock (Sync)
                 {
-                    return;
+                    if (IsCurrentSelectionVersionLocked(playerId, versionSnapshot))
+                    {
+                        PendingRefreshes.Remove(playerId);
+                        PendingRefreshParts.Remove(playerId);
+                        cleared = true;
+                        if (status == PlayerRoomRefreshStatus.Succeeded)
+                        {
+                            ModLog.Info($"联机玩家 {playerId} 的场景外观刷新完成。");
+                        }
+                    }
+                }
+
+                if (cleared)
+                {
+                    CharacterAppearanceRuntime.ClearPendingCombatRetryCreatures(playerId);
+                    return true;
                 }
             }
         }
-
-        if (string.IsNullOrWhiteSpace(message.GroupId) ||
-            string.IsNullOrWhiteSpace(message.OptionId))
+        catch (Exception exception)
         {
-            return;
+            ModLog.Warn(
+                $"刷新联机玩家 {playerId} 的外观失败，保留重试：" +
+                exception.GetBaseException().Message);
         }
 
-        message.TransformManifest = SerializeTransformManifest(
-            SkinService.GetSessionCharacterCombatTransforms(
-                message.GroupId,
-                message.OptionId));
-        var transformSignature = message.GroupId + "\n" + message.OptionId + "\n" +
-                                 message.SourceOptionManifest + "\n" +
-                                 message.TransformManifest;
-        var shouldLogTransform = false;
-        lock (Sync)
-        {
-            AdvertisedSelections[localId] = message;
-            if (!string.Equals(_lastSentTransformSignature, transformSignature, StringComparison.Ordinal))
-            {
-                _lastSentTransformSignature = transformSignature;
-                shouldLogTransform = true;
-            }
-        }
-        // Keep one low-volume breadcrumb per actual parameter state.  This makes it possible to
-        // distinguish "the slider never sent a packet" from "the peer received but did not apply
-        // it" without logging every mouse-move frame.
-        if (shouldLogTransform)
-        {
-            ModLog.Info(
-                $"已广播本机 {message.GroupId} 的联机外观参数：{message.TransformManifest.Length} 字符，" +
-                $"状态={transformSignature.GetHashCode():X8}。");
-        }
-        SendLocalAdvertisement();
+        return false;
     }
 
     internal static void OnLocalCharacterSelectionChanged(string groupId)
     {
-        if (!TryGetLocalCharacter(out var playerNetId, out var character))
+        if (string.IsNullOrWhiteSpace(groupId))
         {
             return;
         }
 
-        var group = ContextualSkinControls.FindGroup(
-            character.Id.Entry,
-            character.GetType().Name);
-        if (group == null || !group.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase))
+        OnLocalSelectionsChanged(
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { groupId },
+            combatOutcome: null);
+    }
+
+    internal static void OnLocalSelectionsChanged(
+        IReadOnlySet<string> affectedGroups,
+        CombatRefreshOutcome? combatOutcome = null)
+    {
+        if (affectedGroups.Count == 0 || !ShouldApplyRemoteAppearance())
         {
             return;
         }
 
-        RememberLocalAdvertisement();
-        SendLocalAdvertisement();
-        // Changing a skin does not change StartRunLobbyPlayer.character, so the game's lobby
-        // listener does not call NRemoteLobbyPlayer.RefreshVisuals.  Refresh the local row from
-        // the normal process path instead of waiting for a character change packet.
-        ContextualSkinControls.RefreshMultiplayerPlayerIcons(playerNetId);
-        // In the character-select screen the "teammates show my skins" mode draws the other
-        // players with this client's pick, so changing a skin there has to rebuild them. In a run
-        // that link is deliberately cut: teammates keep the look the run started with.
-        if (!_inRun && SkinService.GetMultiplayerSkinMode() == MultiplayerSkinMode.Mine)
+        var targets = ResolvePlayersAffectedByLocalGroups(affectedGroups);
+        if (targets.Count == 0)
         {
-            RequestFullRemoteRefresh("本机皮肤改变");
+            return;
         }
-        try
+
+        var canApply = _inRun && CharacterAppearanceRuntime.CanApplySelectionImmediately();
+        var inCombatRoom = _inRun && NCombatRoom.Instance != null;
+        ApplyLocalSelectionRefreshTargets(
+            targets,
+            combatOutcome,
+            inRun: _inRun,
+            inCombatRoom: inCombatRoom,
+            canApply: canApply,
+            refreshIcon: ContextualSkinControls.RefreshMultiplayerPlayerIcons,
+            refreshHand: MultiplayerTreasureHandAppearance.RefreshPlayer,
+            refreshNonCombat: CharacterAppearanceRuntime.RefreshNonCombatPlayerAppearanceWithStatus,
+            refreshCombat: CharacterAppearanceRuntime.RefreshPlayerAppearanceWithStatus);
+    }
+
+    internal static void ApplyLocalSelectionRefreshTargets(
+        IReadOnlyList<(ulong PlayerId, bool IsTeammate)> targets,
+        CombatRefreshOutcome? combatOutcome,
+        bool inRun,
+        bool inCombatRoom,
+        bool canApply,
+        Func<ulong, bool> refreshIcon,
+        Func<ulong, bool> refreshHand,
+        Func<ulong, PlayerRoomRefreshStatus> refreshNonCombat,
+        Func<ulong, PlayerRoomRefreshStatus> refreshCombat)
+    {
+        var localId = _netService?.NetId;
+        foreach (var (playerId, isTeammate) in targets)
         {
-            MultiplayerTreasureHandAppearance.RefreshPlayer(playerNetId);
+            var version = BumpSelectionVersion(playerId);
+            var iconRefreshed = false;
+            try
+            {
+                iconRefreshed = refreshIcon(playerId);
+            }
+            catch (Exception exception)
+            {
+                ModLog.Warn($"刷新联机玩家 {playerId} 的头像失败，保留重试：" + exception.GetBaseException().Message);
+            }
+
+            if (!iconRefreshed)
+            {
+                EnqueuePendingIconRefreshIfCurrentVersion(playerId, version);
+            }
+            else
+            {
+                ClearPendingIconRefreshIfCurrentVersion(playerId, version);
+            }
+
+            if (!inRun)
+            {
+                ClearPendingRefreshIfCurrentVersion(playerId, version);
+                continue;
+            }
+
+            var handFailed = false;
+            try
+            {
+                refreshHand(playerId);
+            }
+            catch (Exception exception)
+            {
+                handFailed = true;
+                ModLog.Warn($"刷新联机玩家 {playerId} 宝箱手部失败，保留重试：{exception.GetBaseException().Message}");
+            }
+
+            var combatSucceeded = combatOutcome?.SucceededPlayers.Contains(playerId) == true;
+            var combatFailed = combatOutcome?.FailedPlayers.Contains(playerId) == true;
+            if (!combatFailed)
+            {
+                CharacterAppearanceRuntime.ClearPendingCombatRetryCreatures(playerId);
+            }
+
+            if (!isTeammate && playerId == localId)
+            {
+                var localParts = PendingPlayerRefreshParts.None;
+                if (handFailed)
+                {
+                    localParts |= PendingPlayerRefreshParts.Hand;
+                }
+                if (combatFailed)
+                {
+                    localParts |= PendingPlayerRefreshParts.Visual;
+                }
+
+                if (localParts != PendingPlayerRefreshParts.None)
+                {
+                    EnqueuePendingRefreshIfCurrentVersion(playerId, version, localParts);
+                }
+                else
+                {
+                    ClearPendingRefreshIfCurrentVersion(playerId, version);
+                }
+                continue;
+            }
+
+            var pendingParts = PendingPlayerRefreshParts.None;
+            if (handFailed)
+            {
+                pendingParts |= PendingPlayerRefreshParts.Hand;
+            }
+            if (combatFailed)
+            {
+                pendingParts |= PendingPlayerRefreshParts.Visual;
+            }
+
+            if (!combatSucceeded && !combatFailed)
+            {
+                var nonCombatStatus = PlayerRoomRefreshStatus.NotApplicable;
+                try
+                {
+                    nonCombatStatus = refreshNonCombat(playerId);
+                }
+                catch (Exception exception)
+                {
+                    nonCombatStatus = PlayerRoomRefreshStatus.FailedOrPending;
+                    ModLog.Warn($"刷新联机玩家 {playerId} 非战斗房间外观失败，保留重试：{exception.GetBaseException().Message}");
+                }
+
+                if (nonCombatStatus == PlayerRoomRefreshStatus.FailedOrPending)
+                {
+                    pendingParts |= PendingPlayerRefreshParts.Visual;
+                }
+                else if (nonCombatStatus == PlayerRoomRefreshStatus.NotApplicable && inCombatRoom)
+                {
+                    var combatStatus = PlayerRoomRefreshStatus.FailedOrPending;
+                    if (canApply)
+                    {
+                        try
+                        {
+                            combatStatus = refreshCombat(playerId);
+                        }
+                        catch (Exception exception)
+                        {
+                            ModLog.Warn($"刷新联机玩家 {playerId} 战斗外观失败，保留重试：{exception.GetBaseException().Message}");
+                        }
+                    }
+
+                    if (combatStatus == PlayerRoomRefreshStatus.FailedOrPending)
+                    {
+                        pendingParts |= PendingPlayerRefreshParts.Visual;
+                    }
+                }
+            }
+
+            if (pendingParts != PendingPlayerRefreshParts.None)
+            {
+                EnqueuePendingRefreshIfCurrentVersion(playerId, version, pendingParts);
+            }
+            else
+            {
+                ClearPendingRefreshIfCurrentVersion(playerId, version);
+            }
         }
-        catch (Exception exception)
+    }
+
+    private static void EnqueuePendingIconRefreshIfCurrentVersion(ulong playerId, long version)
+    {
+        lock (Sync)
         {
-            lock (Sync) PendingRefreshes.Add(playerNetId);
-            ModLog.Warn($"刷新本机宝箱手部失败，保留重试：{exception.GetBaseException().Message}");
+            if (SelectionVersions.GetValueOrDefault(playerId) == version)
+            {
+                PendingIconRefreshes.Add(playerId);
+                _appearanceRetryCooldown = 0;
+            }
+        }
+    }
+
+    private static void ClearPendingIconRefreshIfCurrentVersion(ulong playerId, long version)
+    {
+        lock (Sync)
+        {
+            if (SelectionVersions.GetValueOrDefault(playerId) == version)
+            {
+                PendingIconRefreshes.Remove(playerId);
+            }
+        }
+    }
+
+    private static void EnqueuePendingRefreshIfCurrentVersion(
+        ulong playerId,
+        long version,
+        PendingPlayerRefreshParts parts)
+    {
+        lock (Sync)
+        {
+            if (SelectionVersions.GetValueOrDefault(playerId) == version)
+            {
+                PendingRefreshes.Add(playerId);
+                PendingRefreshParts[playerId] = parts;
+                _appearanceRetryCooldown = 0;
+            }
+        }
+    }
+
+    private static void ClearPendingRefreshIfCurrentVersion(ulong playerId, long version)
+    {
+        var cleared = false;
+        lock (Sync)
+        {
+            if (SelectionVersions.GetValueOrDefault(playerId) == version)
+            {
+                PendingRefreshes.Remove(playerId);
+                PendingRefreshParts.Remove(playerId);
+                cleared = true;
+            }
+        }
+
+        if (cleared)
+        {
+            CharacterAppearanceRuntime.ClearPendingCombatRetryCreatures(playerId);
         }
     }
 
     internal static void OnLobbyCharacterChanged(StartRunLobby lobby, ulong playerId)
     {
-        // Only the owner may advertise their choice; never publish this machine's default for
-        // somebody else's resolved character.
-        if (!ReferenceEquals(_lobby, lobby) || _netService?.Type.IsMultiplayer() != true ||
-            playerId != _netService.NetId)
-            return;
-        PublishLocalCharacterSelection("大厅角色改变");
-        lock (Sync) PendingIconRefreshes.Add(playerId);
-    }
-
-    private static void PublishLocalCharacterSelection(string reason)
-    {
-        try
+        if (!ReferenceEquals(_lobby, lobby) || _netService?.Type.IsMultiplayer() != true)
         {
-            if (!RememberLocalAdvertisement()) return;
-            SendLocalAdvertisement();
-            if (!SkinService.ShouldSendMultiplayerSkinChanges()) return;
-            lock (Sync)
-            {
-                if (_netService != null && AdvertisedSelections.TryGetValue(_netService.NetId, out var message))
-                    ModLog.Info($"已提交本机联机皮肤同步（{reason}）：玩家={message.PlayerNetId}；" +
-                                $"角色={message.CharacterId}；皮肤={message.OptionId}；来源={message.SourceOptionManifest}。");
-            }
-        }
-        catch (Exception exception)
-        {
-            // Selection delivery is cosmetic; a failing transport must not abort NRun.Ready.
-            ModLog.Warn($"联机皮肤同步失败（{reason}），保留阶段快照重试：{exception.GetBaseException().Message}");
-        }
-    }
-
-    internal static void OnReceivePreferenceChanged(bool enabled)
-    {
-        ulong[] remotePlayerIds;
-        SkinChangerNetMessage[] advertisements;
-        lock (Sync)
-        {
-            remotePlayerIds = AvailableSelections.Keys
-                .Where(playerId => playerId != _netService?.NetId)
-                .ToArray();
-            advertisements = AdvertisedSelections.Values
-                .Where(message => message.PlayerNetId != _netService?.NetId)
-                .ToArray();
-            if (!enabled)
-            {
-                foreach (var playerId in remotePlayerIds)
-                {
-                    AvailableSelections.Remove(playerId);
-                    PendingRefreshes.Remove(playerId);
-                    PendingTransformRefreshes.Remove(playerId);
-                    PendingIconRefreshes.Remove(playerId);
-                }
-                _runtimeProvidersDirty = true;
-            }
-        }
-
-        if (enabled)
-        {
-            foreach (var advertisement in advertisements)
-            {
-                try
-                {
-                    TryMakeSelectionAvailable(advertisement);
-                }
-                catch (Exception exception)
-                {
-                    ModLog.Warn(
-                        $"重新接收联机玩家 {advertisement.PlayerNetId} 的外观失败：" +
-                        exception.GetBaseException().Message);
-                }
-            }
             return;
         }
 
-        try
-        {
-            SkinService.ClearSessionCharacterCompositions();
-            SkinService.RefreshSessionRuntimeProviders();
-        }
-        catch (Exception exception)
-        {
-            ModLog.Warn(
-                "关闭接收皮肤改变时恢复本机资源失败：" +
-                exception.GetBaseException().Message);
-        }
-        foreach (var playerId in remotePlayerIds)
-        {
-            try
-            {
-                ContextualSkinControls.RefreshMultiplayerPlayerIcons(playerId);
-                if (_inRun && CharacterAppearanceRuntime.CanApplySelectionImmediately())
-                {
-                    CharacterAppearanceRuntime.RefreshPlayerAppearance(playerId);
-                }
-            }
-            catch (Exception exception)
-            {
-                ModLog.Warn(
-                    $"关闭接收皮肤改变后恢复玩家 {playerId} 的本机外观失败：" +
-                    exception.GetBaseException().Message);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Rebuilds every remote player's appearance from scratch. The display modes only change what
-    /// this client draws, so any change (mode switch, own skin change, peer skin change) has to be
-    /// re-applied to nodes that were already built with the previous answer.
-    /// </summary>
-    internal static void RequestFullRemoteRefresh(string reason)
-    {
-        ulong[] remotePlayerIds;
         lock (Sync)
         {
-            remotePlayerIds = AdvertisedSelections.Keys
-                .Concat(AvailableSelections.Keys)
-                .Where(id => id != _netService?.NetId)
-                .Distinct()
-                .ToArray();
-            foreach (var playerId in remotePlayerIds)
-            {
-                PendingRefreshes.Add(playerId);
-                PendingTransformRefreshes.Add(playerId);
-                PendingIconRefreshes.Add(playerId);
-            }
-
-            if (!_inRun && EffectiveRemoteMode() != MultiplayerSkinMode.Shared)
-            {
-                // In the character-select screen leaving the shared mode drops every mapped remote
-                // appearance; the manual choices made in-run live in ManualSelections and
-                // intentionally survive. The raw peer advertisements are kept so switching back
-                // can be replayed without a new packet. In a run the maps are the frozen snapshot
-                // and are never dropped by a mode change.
-                AvailableSelections.Clear();
-                LocalFallbackTransforms.Clear();
-                PendingTransformRefreshes.Clear();
-            }
-
-            _runtimeProvidersDirty = true;
+            BumpSelectionVersionLocked(playerId);
+            PendingIconRefreshes.Add(playerId);
             _appearanceRetryCooldown = 0;
         }
+    }
 
-        ModLog.Info($"联机外观整体重算（{reason}）：{remotePlayerIds.Length} 名远端玩家。");
-
-        if (ShouldApplyRemoteAppearance())
+    private static List<(ulong PlayerId, bool IsTeammate)> ResolvePlayersAffectedByLocalGroups(
+        IReadOnlySet<string> affectedGroups)
+    {
+        var catalog = SkinService.Catalog;
+        var companionOwnerGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (catalog != null)
         {
-            SkinChangerNetMessage[] advertisements;
-            lock (Sync)
+            foreach (var groupId in affectedGroups)
             {
-                advertisements = AdvertisedSelections.Values
-                    .Where(message => message.PlayerNetId != _netService?.NetId)
-                    .ToArray();
-            }
-
-            foreach (var advertisement in advertisements)
-            {
-                try
+                if (catalog.CompanionOwnerGroup(groupId) is { } ownerGroupId)
                 {
-                    TryMakeSelectionAvailable(advertisement);
-                }
-                catch (Exception exception)
-                {
-                    ModLog.Warn(
-                        $"重放联机玩家 {advertisement.PlayerNetId} 的皮肤广告失败：" +
-                        exception.GetBaseException().Message);
+                    companionOwnerGroups.Add(ownerGroupId);
                 }
             }
         }
-
-        try
+        else if (affectedGroups.Contains("osty"))
         {
-            SkinService.ClearSessionCharacterCompositions();
-            SkinService.RefreshSessionRuntimeProviders();
-        }
-        catch (Exception exception)
-        {
-            lock (Sync) _runtimeProvidersDirty = true;
-            ModLog.Warn("刷新联机皮肤运行时失败，已排队重试：" + exception.GetBaseException().Message);
+            companionOwnerGroups.Add("necrobinder");
         }
 
-        foreach (var playerId in remotePlayerIds)
+        var localId = _netService?.NetId;
+        var results = new List<(ulong PlayerId, bool IsTeammate)>();
+        var seen = new HashSet<ulong>();
+        foreach (var (playerId, character) in GetSessionPlayers())
         {
-            try
-            {
-                ContextualSkinControls.RefreshMultiplayerPlayerIcons(playerId);
-                MultiplayerTreasureHandAppearance.RefreshPlayer(playerId);
-                if (_inRun && CharacterAppearanceRuntime.CanApplySelectionImmediately())
-                {
-                    CharacterAppearanceRuntime.RefreshPlayerAppearance(playerId);
-                }
-            }
-            catch (Exception exception)
-            {
-                ModLog.Warn(
-                    $"整体重算玩家 {playerId} 外观失败，保留重试：" +
-                    exception.GetBaseException().Message);
-            }
-        }
-    }
-
-    internal static void OnSkinModeChanged()
-    {
-        RequestFullRemoteRefresh("显示方式切换");
-        OnDirectionPreferenceChanged();
-    }
-
-    internal static void OnDirectionPreferenceChanged()
-    {
-        var enabled = ShouldParticipate();
-        if (enabled)
-        {
-            var lobbyToResume = _suspendedLobby;
-            var runToResume = _resumeRunWhenEnabled;
-            _suspendedLobby = null;
-            _resumeRunWhenEnabled = false;
-
-            if (runToResume && NRun.Instance != null)
-            {
-                AttachToRun();
-                ModLog.Info("已重新启用本局的联机皮肤同步。");
-                return;
-            }
-            if (lobbyToResume != null)
-            {
-                AttachToLobby(lobbyToResume);
-                ModLog.Info("已重新启用当前房间的联机皮肤同步。");
-                return;
-            }
-
-            if (_netService != null && SkinService.ShouldSendMultiplayerSkinChanges())
-            {
-                RememberLocalAdvertisement();
-                SendLocalAdvertisement();
-            }
-            ModLog.Info("联机皮肤发送或接收已启用；将在当前或下次联机房间生效。");
-            return;
-        }
-
-        var currentLobby = _lobby;
-        var wasInRun = _inRun;
-        ulong[] remotePlayerIds;
-        lock (Sync)
-        {
-            remotePlayerIds = AvailableSelections.Keys.ToArray();
-        }
-
-        _suspendedLobby = currentLobby;
-        _resumeRunWhenEnabled = wasInRun;
-        DetachFromRun(
-            clearCapabilities: true,
-            refreshRuntimeProviders: true,
-            clearOnlineCache: false);
-        OnlineSkinCache.OnRemoteSkinLoadingPreferenceChanged(enabled: false);
-
-        foreach (var playerId in remotePlayerIds)
-        {
-            try
-            {
-                ContextualSkinControls.RefreshMultiplayerPlayerIcons(playerId);
-                if (wasInRun && CharacterAppearanceRuntime.CanApplySelectionImmediately())
-                {
-                    CharacterAppearanceRuntime.RefreshPlayerAppearance(playerId);
-                }
-            }
-            catch (Exception exception)
-            {
-                ModLog.Warn(
-                    $"关闭联机同步后恢复玩家 {playerId} 的本机外观失败：" +
-                    exception.GetBaseException().Message);
-            }
-        }
-
-        ModLog.Info("皮肤改变的发送与接收均已关闭；不会再修改握手包或交换玩家外观。");
-    }
-
-    internal static void BroadcastLocalFallbackBeforeDisablingSend()
-    {
-        if (_netService?.Type.IsMultiplayer() != true)
-        {
-            return;
-        }
-
-        RememberLocalAdvertisement(baseOnly: true);
-        SendLocalAdvertisement(force: true);
-    }
-
-    internal static void ResetConnectionState(bool clearOnlineCache = false)
-    {
-        _suspendedLobby = null;
-        _resumeRunWhenEnabled = false;
-        DetachFromRun(
-            refreshRuntimeProviders: clearOnlineCache,
-            clearOnlineCache: clearOnlineCache);
-    }
-
-    /// <summary>
-    /// Ends the actual multiplayer run (abandon, finish, or return to the main menu). This is
-    /// deliberately separate from a transport disconnect because the room UI can be rebuilt
-    /// while the same run continues.
-    /// </summary>
-    internal static void EndMultiplayerRunSession()
-    {
-        _suspendedLobby = null;
-        _resumeRunWhenEnabled = false;
-        if (_netService?.Type.IsMultiplayer() != true && !_inRun && !_hasLobbySession)
-        {
-            return;
-        }
-
-        DetachFromRun(
-            refreshRuntimeProviders: true,
-            clearOnlineCache: true);
-    }
-
-
-    internal static void MarkPeerCapable(ulong peerId, byte protocolVersion)
-    {
-        if (!ShouldParticipate())
-        {
-            return;
-        }
-
-        if (protocolVersion != ProtocolVersion)
-        {
-            ModLog.Warn($"玩家 {peerId} 使用不兼容的 Skin Changer 联机协议 {protocolVersion}。");
-            return;
-        }
-
-        lock (Sync)
-        {
-            if (CapablePeers.Add(peerId))
-            {
-                // A late join or reconnect still needs every existing player's current snapshot.
-                _snapshotElapsed = 0;
-                _snapshotStage = 0;
-                ModLog.Info($"已确认联机玩家 {peerId} 支持 Skin Changer 皮肤同步。");
-            }
-        }
-    }
-
-    internal static bool TryReadCapabilityTrailer(byte[] packetBytes, out byte protocolVersion)
-    {
-        protocolVersion = 0;
-        if (!MultiplayerSkinSyncParticipationPolicy.Resolve(SkinService.GetMultiplayerSkinMode(), isMultiplayer: true).ReadCapabilityTrailer)
-        {
-            return false;
-        }
-
-        var trailerLength = CapabilityMagic.Length + 1;
-        if (packetBytes.Length < trailerLength)
-        {
-            return false;
-        }
-
-        // Other networking Mods may append their own trailer after message serialization. Search
-        // backwards instead of assuming our marker is the final bytes in the transport packet.
-        for (var offset = packetBytes.Length - trailerLength; offset >= 0; offset--)
-        {
-            if (!packetBytes.AsSpan(offset, CapabilityMagic.Length).SequenceEqual(CapabilityMagic))
+            if (!seen.Add(playerId))
             {
                 continue;
             }
 
-            protocolVersion = packetBytes[offset + CapabilityMagic.Length];
-            return true;
+            var isTeammate = localId.HasValue && playerId != localId.Value;
+            // In an active run, teammates are strictly isolated from live local config changes
+            // (both body and companion switches only refresh the local player).
+            if (_inRun && isTeammate)
+            {
+                continue;
+            }
+
+            var group = ContextualSkinControls.FindGroup(
+                character.Id.Entry,
+                character.GetType().Name);
+            if (group == null)
+            {
+                continue;
+            }
+
+            var bodyAffected = affectedGroups.Contains(group.Id) &&
+                               (!isTeammate || !HasManualSelection(playerId, character.Id.Entry));
+            var companionAffected = !isTeammate && companionOwnerGroups.Contains(group.Id);
+            if (bodyAffected || companionAffected)
+            {
+                results.Add((playerId, isTeammate));
+            }
         }
 
-        return false;
+        return results;
     }
 
-    internal static void AppendCapabilityTrailer(PacketWriter writer)
+    private static List<(ulong PlayerId, CharacterModel Character)> GetSessionPlayers()
     {
-        if (!MultiplayerSkinSyncParticipationPolicy.Resolve(SkinService.GetMultiplayerSkinMode(), isMultiplayer: true).WriteCapabilityTrailer)
-        {
-            return;
-        }
+        var result = new List<(ulong PlayerId, CharacterModel Character)>();
+        var seen = new HashSet<ulong>();
 
-        var remainder = writer.BitPosition % 8;
-        if (remainder != 0)
+        if (_lobby != null)
         {
-            writer.WriteByte(0, 8 - remainder);
-        }
-        writer.WriteBytes(CapabilityMagic, CapabilityMagic.Length);
-        writer.WriteByte(ProtocolVersion);
-    }
-
-    private static void HandleMessage(SkinChangerNetMessage message, ulong senderId)
-    {
-        if (!ShouldParticipate())
-        {
-            return;
-        }
-
-        var service = _netService;
-        if (service == null || message.ProtocolVersion != ProtocolVersion ||
-            message.Kind != SkinSyncMessageKind.CharacterSelection)
-        {
-            return;
-        }
-
-        // Receiving our reserved envelope with the current protocol is itself proof that the
-        // sender supports Skin Changer. This repairs an asymmetric capability trailer if another
-        // networking Mod rewrote only one side of the initial handshake packet.
-        var newlyConfirmed = !IsCapable(senderId);
-        MarkPeerCapable(senderId, message.ProtocolVersion);
-
-        if (service.Type == NetGameType.Host)
-        {
-            if (!IsCapable(senderId))
+            foreach (var entry in EnumerateLobbyPlayers(_lobby))
             {
-                return;
-            }
-
-            if (message.PlayerNetId != senderId)
-            {
-                return;
-            }
-        }
-        else
-        {
-            var hostNetId = (service as INetClientGameService)?.NetClient?.HostNetId;
-            if (hostNetId != senderId || !IsCapable(senderId))
-            {
-                return;
-            }
-            if (newlyConfirmed)
-            {
-                RememberLocalAdvertisement();
-                SendLocalAdvertisement();
-            }
-        }
-
-        if (message.Kind != SkinSyncMessageKind.CharacterSelection ||
-            !ValidateText(message.CharacterId) ||
-            !ValidateText(message.GroupId) ||
-            !ValidateText(message.OptionId) ||
-            !TryParseSourceOptionManifest(message.SourceOptionManifest, out _) ||
-            message.TransformManifest is { Length: > 65536 } ||
-            !TryParseTransformManifest(message.TransformManifest, message.GroupId, out _))
-        {
-            return;
-        }
-
-        RememberAdvertisement(message);
-        var receivedTransformSignature = message.GroupId + "\n" + message.OptionId + "\n" +
-                                         message.SourceOptionManifest + "\n" +
-                                         message.TransformManifest;
-        var shouldLogTransform = false;
-        lock (Sync)
-        {
-            if (!LastReceivedTransformSignatures.TryGetValue(message.PlayerNetId, out var previous) ||
-                !previous.Equals(receivedTransformSignature, StringComparison.Ordinal))
-            {
-                LastReceivedTransformSignatures[message.PlayerNetId] = receivedTransformSignature;
-                shouldLogTransform = !string.IsNullOrWhiteSpace(message.TransformManifest);
-            }
-        }
-        if (shouldLogTransform)
-        {
-            ModLog.Info(
-                $"已收到联机玩家 {message.PlayerNetId} 的外观参数：" +
-                $"{message.TransformManifest.Length} 字符，状态={receivedTransformSignature.GetHashCode():X8}。");
-        }
-        if (service.Type == NetGameType.Host)
-        {
-            RelayFromHost(message, exceptPeerId: senderId);
-        }
-
-        TryMakeSelectionAvailable(message);
-    }
-
-    private static bool ValidateText(string? value) =>
-        !string.IsNullOrWhiteSpace(value) && value.Length <= 512;
-
-    private static string SerializeTransformManifest(
-        IReadOnlyDictionary<string, CharacterCombatTransform> transforms) =>
-        JsonSerializer.Serialize(transforms);
-
-    internal static string SerializeSourceOptionManifest(
-        IReadOnlyList<string> sourceOptionIds)
-    {
-        var normalized = sourceOptionIds
-            .Where(ValidateText)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (normalized.Length != sourceOptionIds.Count ||
-            normalized.Length > MaximumSourceOptionCount)
-        {
-            ModLog.Warn("联机合并皮肤来源数量或格式无效，已对远端玩家回退为原皮。");
-            return "[]";
-        }
-
-        var manifest = JsonSerializer.Serialize(normalized);
-        if (manifest.Length > MaximumSourceOptionManifestLength)
-        {
-            ModLog.Warn("联机合并皮肤来源清单过大，已对远端玩家回退为原皮。");
-            return "[]";
-        }
-
-        return manifest;
-    }
-
-    internal static bool TryParseSourceOptionManifest(
-        string? manifest,
-        out IReadOnlyList<string> sourceOptionIds)
-    {
-        sourceOptionIds = [];
-        if (string.IsNullOrWhiteSpace(manifest) ||
-            manifest.Length > MaximumSourceOptionManifestLength)
-        {
-            return false;
-        }
-
-        try
-        {
-            var parsed = JsonSerializer.Deserialize<string[]>(manifest);
-            if (parsed == null || parsed.Length > MaximumSourceOptionCount ||
-                parsed.Any(sourceId => !ValidateText(sourceId)) ||
-                parsed.Distinct(StringComparer.OrdinalIgnoreCase).Count() != parsed.Length)
-            {
-                return false;
-            }
-
-            sourceOptionIds = parsed;
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
-
-    private static bool TryParseTransformManifest(
-        string? manifest,
-        string groupId,
-        out IReadOnlyDictionary<string, CharacterCombatTransform> transforms)
-    {
-        transforms = new Dictionary<string, CharacterCombatTransform>(
-            StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrWhiteSpace(manifest))
-        {
-            return true;
-        }
-        if (manifest.Length > 65536)
-        {
-            return false;
-        }
-
-        try
-        {
-            var parsed = JsonSerializer.Deserialize<Dictionary<string, CharacterCombatTransform>>(
-                manifest);
-            if (parsed == null || parsed.Count > 64)
-            {
-                return false;
-            }
-
-            var companionPrefix = groupId + "::companion::";
-            var normalized = new Dictionary<string, CharacterCombatTransform>(
-                StringComparer.OrdinalIgnoreCase);
-            foreach (var pair in parsed)
-            {
-                if (pair.Value == null || pair.Key.Length is 0 or > 512 ||
-                    (!pair.Key.Equals(groupId, StringComparison.OrdinalIgnoreCase) &&
-                     !pair.Key.StartsWith(companionPrefix, StringComparison.OrdinalIgnoreCase)) ||
-                    !IsFinite(pair.Value))
+                if (seen.Add(entry.PlayerId))
                 {
-                    return false;
-                }
-                normalized[pair.Key] = SkinService.NormalizeCharacterCombatTransform(pair.Value);
-            }
-            transforms = normalized;
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-
-        static bool IsFinite(CharacterCombatTransform value) =>
-            float.IsFinite(value.Scale) &&
-            float.IsFinite(value.OffsetX) &&
-            float.IsFinite(value.OffsetY) &&
-            float.IsFinite(value.HealthBarScale) &&
-            float.IsFinite(value.HealthBarOffsetX) &&
-            float.IsFinite(value.HealthBarOffsetY) &&
-            float.IsFinite(value.IntentScale) &&
-            float.IsFinite(value.IntentOffsetX) &&
-            float.IsFinite(value.IntentOffsetY) &&
-            float.IsFinite(value.SelectionReticleScale) &&
-            float.IsFinite(value.SelectionReticleOffsetX) &&
-            float.IsFinite(value.SelectionReticleOffsetY);
-    }
-
-    /// <summary>
-    /// Whether an incoming announcement must not change a teammate's skin because the run already
-    /// has a map for that player. Model parameters are still accepted, since they describe the
-    /// same character and are not a skin choice. Returns false only for a player this run has not
-    /// seen yet (a late joiner), where the first announcement <em>is</em> that player's snapshot.
-    /// </summary>
-    private static bool FreezeInRunRemoteSkin(SkinChangerNetMessage message)
-    {
-        if (!_inRun)
-        {
-            return false;
-        }
-
-        lock (Sync)
-        {
-            if (!AvailableSelections.TryGetValue(message.PlayerNetId, out var current) ||
-                !current.CharacterId.Equals(message.CharacterId, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            if (TryParseTransformManifest(
-                    message.TransformManifest,
-                    current.GroupId,
-                    out var transforms))
-            {
-                AvailableSelections[message.PlayerNetId] = current with { Transforms = transforms };
-                PendingTransformRefreshes.Add(message.PlayerNetId);
-            }
-
-            return true;
-        }
-    }
-
-    private static bool IsCapable(ulong peerId)
-    {
-        lock (Sync)
-        {
-            return CapablePeers.Contains(peerId);
-        }
-    }
-
-    private static void TryMakeSelectionAvailable(SkinChangerNetMessage message)
-    {
-        if (!ShouldApplyRemoteAppearance())
-        {
-            return;
-        }
-
-        // The host periodically relays every known selection to late joiners. A client can
-        // therefore receive its own older snapshot back from the host; never let session state
-        // override the local player's current persistent choice.
-        if (_netService?.NetId == message.PlayerNetId)
-        {
-            lock (Sync)
-            {
-                AvailableSelections.Remove(message.PlayerNetId);
-                PendingRefreshes.Remove(message.PlayerNetId);
-                PendingTransformRefreshes.Remove(message.PlayerNetId);
-                PendingIconRefreshes.Remove(message.PlayerNetId);
-            }
-            return;
-        }
-
-        if (!PlayerMatchesCharacterSelection(message) ||
-            !TryParseSourceOptionManifest(                message.SourceOptionManifest,
-                out var advertisedSourceIds) ||
-            !TryParseTransformManifest(
-                message.TransformManifest,
-                message.GroupId,
-                out var transforms))
-        {
-            return;
-        }
-
-        // A skin this client picked for that player wins over whatever the owner advertises, so a
-        // save-and-load cannot silently restore the owner's own skin.
-        (string GroupId, string OptionId)? manualSelection = null;
-        lock (Sync)
-        {
-            if (ManualSelections.TryGetValue(
-                    (message.PlayerNetId, message.CharacterId),
-                    out var picked))
-            {
-                manualSelection = picked;
-            }
-        }
-        if (manualSelection is { } manual)
-        {
-            if (SkinService.TryBuildSessionCharacterSelection(
-                    manual.GroupId,
-                    manual.OptionId,
-                    out var manualOverrides))
-            {
-                var kept = false;
-                lock (Sync)
-                {
-                    var next = new SessionCharacterSelection(
-                        message.CharacterId,
-                        manual.GroupId,
-                        manual.OptionId,
-                        manualOverrides,
-                        new Dictionary<string, CharacterCombatTransform>(
-                            StringComparer.OrdinalIgnoreCase),
-                        OwnerAppearanceLoaded: false);
-                    kept = !AvailableSelections.TryGetValue(message.PlayerNetId, out var current) ||
-                           !current.OptionId.Equals(
-                               next.OptionId,
-                               StringComparison.OrdinalIgnoreCase);
-                    AvailableSelections[message.PlayerNetId] = next;
-                    LocalFallbackSelections[(message.PlayerNetId, manual.GroupId)] = manual.OptionId;
-                    if (kept)
-                    {
-                        PendingRefreshes.Add(message.PlayerNetId);
-                        PendingTransformRefreshes.Remove(message.PlayerNetId);
-                        PendingIconRefreshes.Add(message.PlayerNetId);
-                        _runtimeProvidersDirty = true;
-                        _appearanceRetryCooldown = 0;
-                    }
-                }
-
-                if (kept)
-                {
-                    ModLog.Info(
-                        $"联机玩家 {message.PlayerNetId} 保持本机指定外观 {manual.GroupId}/" +
-                        $"{manual.OptionId}，忽略对方发送的 {message.OptionId}。");
-                }
-
-                return;
-            }
-        }
-
-        // A run freezes what a teammate is drawn with. Their later announcements may still
-        // refresh model parameters (scale/offset), never the skin itself; only the in-run
-        // Appearance screen's manual pick changes it again.
-        if (FreezeInRunRemoteSkin(message))
-        {
-            return;
-        }
-
-        var allowRemoteSkin = SkinService.ShouldReceiveMultiplayerSkinChanges();
-        var effectiveOptionId = SkinCatalog.BaseOptionId;
-        IReadOnlyDictionary<string, string> selectionOverrides;
-        var availableSourceIds = allowRemoteSkin
-            ? SkinService.GetAvailableCharacterSelectionSourceIds(
-                message.GroupId,
-                advertisedSourceIds)
-            : [];
-        bool selectionAvailable;
-        var ownerAppearanceLoaded = false;
-        if (!allowRemoteSkin || advertisedSourceIds.Count == 0)
-        {
-            selectionAvailable = SkinService.TryBuildSessionCharacterSelection(
-                message.GroupId,
-                SkinCatalog.BaseOptionId,
-                out selectionOverrides);
-        }
-        else if (availableSourceIds.Count > 0)
-        {
-            selectionAvailable = SkinService.TryBuildSessionCharacterComposition(
-                message.GroupId,
-                availableSourceIds,
-                out selectionOverrides,
-                out effectiveOptionId);
-            ownerAppearanceLoaded = selectionAvailable;
-        }
-        else
-        {
-            selectionOverrides = null!;
-            selectionAvailable = false;
-        }
-        var fallbackKey = (message.PlayerNetId, message.GroupId);
-
-        if (!selectionAvailable)
-        {
-            if (allowRemoteSkin && advertisedSourceIds.Count > 0)
-            {
-                var warningKey = $"{message.PlayerNetId}\n{message.GroupId}\n" +
-                                 message.SourceOptionManifest;
-                lock (Sync)
-                {
-                    if (MissingInstalledSkinWarnings.Add(warningKey))
-                    {
-                        ModLog.Info(
-                            $"联机玩家 {message.PlayerNetId} 选择了本机未安装的皮肤 " +
-                            $"{string.Join(", ", advertisedSourceIds)}；已使用原皮，不会下载远端资源。");
-                    }
+                    result.Add(entry);
                 }
             }
+        }
 
-            string? localFallbackOption;
-            lock (Sync)
+        foreach (var entry in CharacterAppearanceRuntime.GetRunPlayers())
+        {
+            if (seen.Add(entry.PlayerId))
             {
-                LocalFallbackSelections.TryGetValue(fallbackKey, out localFallbackOption);
-            }
-            if (!string.IsNullOrWhiteSpace(localFallbackOption) &&
-                SkinService.TryBuildSessionCharacterSelection(
-                    message.GroupId,
-                    localFallbackOption,
-                    out selectionOverrides))
-            {
-                effectiveOptionId = localFallbackOption;
-                selectionAvailable = true;
-                ownerAppearanceLoaded = false;
-            }
-
-            // The sender owns a skin we do not have. Build an explicit per-player base selection
-            // instead of leaking this machine's current skin for the same character onto them.
-            if (!selectionAvailable && !SkinService.TryBuildSessionCharacterSelection(
-                    message.GroupId,
-                    SkinCatalog.BaseOptionId,
-                    out selectionOverrides))
-            {
-                lock (Sync)
-                {
-                    AvailableSelections.Remove(message.PlayerNetId);
-                    PendingRefreshes.Add(message.PlayerNetId);
-                    PendingTransformRefreshes.Remove(message.PlayerNetId);
-                    PendingIconRefreshes.Add(message.PlayerNetId);
-                    _runtimeProvidersDirty = true;
-                }
-                return;
-            }
-            if (!selectionAvailable)
-            {
-                effectiveOptionId = SkinCatalog.BaseOptionId;
-                ownerAppearanceLoaded = false;
+                result.Add(entry);
             }
         }
 
-        var appearanceChanged = false;
-        lock (Sync)
-        {
-            if (AvailableSelections.TryGetValue(message.PlayerNetId, out var current) &&
-                (!current.CharacterId.Equals(
-                     message.CharacterId,
-                     StringComparison.OrdinalIgnoreCase) ||
-                 !current.GroupId.Equals(
-                     message.GroupId,
-                     StringComparison.OrdinalIgnoreCase)))
-            {
-                foreach (var key in LocalFallbackTransforms.Keys
-                             .Where(key => key.PlayerId == message.PlayerNetId)
-                             .ToArray())
-                {
-                    LocalFallbackTransforms.Remove(key);
-                }
-            }
-            if (ownerAppearanceLoaded)
-            {
-                LocalFallbackSelections.Remove(fallbackKey);
-            }
-
-            var next = new SessionCharacterSelection(
-                message.CharacterId,
-                message.GroupId,
-                effectiveOptionId,
-                selectionOverrides,
-                transforms,
-                ownerAppearanceLoaded);
-            appearanceChanged = !AvailableSelections.TryGetValue(
-                                        message.PlayerNetId,
-                                        out var previous) ||
-                                    !previous.CharacterId.Equals(
-                                        next.CharacterId,
-                                        StringComparison.OrdinalIgnoreCase) ||
-                                    !previous.GroupId.Equals(
-                                        next.GroupId,
-                                        StringComparison.OrdinalIgnoreCase) ||
-                                    !previous.OptionId.Equals(
-                                        next.OptionId,
-                                        StringComparison.OrdinalIgnoreCase) ||
-                                    previous.OwnerAppearanceLoaded != next.OwnerAppearanceLoaded ||
-                                    !DictionaryEquals(
-                                        previous.SelectionOverrides,
-                                        next.SelectionOverrides);
-            AvailableSelections[message.PlayerNetId] = next;
-            if (appearanceChanged)
-            {
-                _appearanceRetryCooldown = 0;
-                PendingRefreshes.Add(message.PlayerNetId);
-                PendingTransformRefreshes.Remove(message.PlayerNetId);
-                PendingIconRefreshes.Add(message.PlayerNetId);
-                _runtimeProvidersDirty = true;
-            }
-            else
-            {
-                PendingTransformRefreshes.Add(message.PlayerNetId);
-            }
-        }
-
-        var appliedTransformSignature = message.GroupId + "\n" + effectiveOptionId + "\n" +
-                                        message.SourceOptionManifest + "\n" +
-                                        message.TransformManifest;
-        var transformChanged = false;
-        lock (Sync)
-        {
-            if (!LastAppliedTransformSignatures.TryGetValue(
-                    message.PlayerNetId,
-                    out var previous) ||
-                !previous.Equals(appliedTransformSignature, StringComparison.Ordinal))
-            {
-                LastAppliedTransformSignatures[message.PlayerNetId] = appliedTransformSignature;
-                transformChanged = !string.IsNullOrWhiteSpace(message.TransformManifest);
-            }
-        }
-        if (appearanceChanged || transformChanged)
-        {
-            ModLog.Info(
-                $"已接收联机玩家 {message.PlayerNetId} 的角色 {message.CharacterId}：" +
-                $"皮肤={effectiveOptionId}，参数项={transforms.Count}，" +
-                $"对方声明={message.OptionId}，已匹配本机来源={ownerAppearanceLoaded}，" +
-                $"头像刷新={(appearanceChanged ? "等待节点刷新" : "仅参数刷新")}。 ");
-        }
-
-        static bool DictionaryEquals(
-            IReadOnlyDictionary<string, string> left,
-            IReadOnlyDictionary<string, string> right) =>
-            left.Count == right.Count && left.All(pair =>
-                right.TryGetValue(pair.Key, out var value) &&
-                value.Equals(pair.Value, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static void RetryAdvertisementsWaitingForPlayerIdentity()
-    {
-        SkinChangerNetMessage[] pending;
-        lock (Sync)
-        {
-            pending = AdvertisedSelections.Values
-                .Where(message => message.PlayerNetId != _netService?.NetId &&
-                                  (!AvailableSelections.TryGetValue(
-                                       message.PlayerNetId,
-                                       out var selection) ||
-                                   !selection.CharacterId.Equals(
-                                       message.CharacterId,
-                                       StringComparison.OrdinalIgnoreCase) ||
-                                   !selection.GroupId.Equals(
-                                       message.GroupId,
-                                       StringComparison.OrdinalIgnoreCase)))
-                .ToArray();
-        }
-
-        foreach (var message in pending)
-        {
-            TryMakeSelectionAvailable(message);
-        }
-    }
-
-    internal static bool IsReadyGateActiveForOnlineCache() => false;
-
-    private static bool RememberLocalAdvertisement(bool baseOnly = false)
-    {
-        if (!TryGetLocalCharacter(out var playerNetId, out var character))
-        {
-            return false;
-        }
-
-        var group = ContextualSkinControls.FindGroup(
-            character.Id.Entry,
-            character.GetType().Name);
-        if (group == null)
-        {
-            // In particular RandomCharacter is not a visual group. Do not keep relaying the
-            // previously selected character while waiting for the game to resolve the random.
-            lock (Sync) AdvertisedSelections.Remove(playerNetId);
-            return false;
-        }
-
-        var message = new SkinChangerNetMessage
-        {
-            ProtocolVersion = ProtocolVersion,
-            Kind = SkinSyncMessageKind.CharacterSelection,
-            PlayerNetId = playerNetId,
-            CharacterId = character.Id.Entry,
-            GroupId = group.Id,
-            OptionId = baseOnly
-                ? SkinCatalog.BaseOptionId
-                : SkinService.Config.GetSelection(group.Id)
-        };
-        message.SourceOptionManifest = baseOnly
-            ? "[]"
-            : SerializeSourceOptionManifest(
-                SkinService.GetCharacterSelectionSourceIds(
-                    message.GroupId,
-                    message.OptionId));
-        message.TransformManifest = SerializeTransformManifest(
-            SkinService.GetSessionCharacterCombatTransforms(
-                message.GroupId,
-                message.OptionId));
-        RememberAdvertisement(message);
-        return true;
-    }
-
-    internal static void RetryCachedSelection(
-        SkinChangerNetMessage message,
-        string sessionOptionId)
-    {
-        // Compatibility no-op for the retired OnlineSkinCache worker. Protocol 9 never starts
-        // that worker and never accepts a downloaded session option.
-    }
-
-    internal static void OnLocalOnlineMetadataReady(string groupId, string optionId)
-    {
-        // Compatibility no-op for the retired OnlineSkinCache worker.
-    }
-
-    private static bool TryGetLocalCharacter(
-        out ulong playerNetId,
-        out CharacterModel character)
-    {
-        var service = _netService;
-        if (service != null && TryGetLobbyCharacter(service.NetId, out character))
-        {
-            playerNetId = service.NetId;
-            return true;
-        }
-
-        var player = CharacterAppearanceRuntime.GetLocalPlayer();
-        if (player != null)
-        {
-            playerNetId = player.NetId;
-            character = player.Character;
-            return true;
-        }
-
-        playerNetId = 0;
-        character = null!;
-        return false;
+        return result;
     }
 
     internal static bool TryGetPlayerCharacter(ulong playerNetId, out CharacterModel character)
@@ -2513,26 +3347,30 @@ internal static class MultiplayerSkinSync
             return true;
         }
 
-        return CharacterAppearanceRuntime.TryGetPlayerCharacter(playerNetId, out character);
-    }
-
-    private static bool PlayerMatchesCharacterSelection(SkinChangerNetMessage message)
-    {
-        if (TryGetLobbyCharacter(message.PlayerNetId, out var character))
+        lock (Sync)
         {
-            return character.Id.Entry.Equals(
-                       message.CharacterId,
-                       StringComparison.OrdinalIgnoreCase) &&
-                   ContextualSkinControls.MatchesGroupIdentity(
-                       message.GroupId,
-                       character.Id.Entry,
-                       character.GetType().Name);
+            if (SessionPlayerCharacters.TryGetValue(playerNetId, out character!))
+            {
+                return true;
+            }
         }
 
-        return CharacterAppearanceRuntime.PlayerMatchesCharacterSelection(
-            message.PlayerNetId,
-            message.CharacterId,
-            message.GroupId);
+        if (CharacterAppearanceRuntime.TryGetPlayerCharacter(playerNetId, out character))
+        {
+            return true;
+        }
+
+        foreach (var (id, candidate) in CharacterAppearanceRuntime.GetRunPlayers())
+        {
+            if (id == playerNetId && candidate != null)
+            {
+                character = candidate;
+                return true;
+            }
+        }
+
+        character = null!;
+        return false;
     }
 
     private static bool TryGetLobbyCharacter(ulong playerNetId, out CharacterModel character)
@@ -2544,6 +3382,21 @@ internal static class MultiplayerSkinSync
             return false;
         }
 
+        foreach (var (id, candidateCharacter) in EnumerateLobbyPlayers(lobby))
+        {
+            if (id == playerNetId)
+            {
+                character = candidateCharacter;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<(ulong PlayerId, CharacterModel Character)> EnumerateLobbyPlayers(StartRunLobby lobby)
+    {
+        var result = new List<(ulong PlayerId, CharacterModel Character)>();
         try
         {
             // 0.107.1 exposes List<LobbyPlayer>, while 0.111.0 exposes
@@ -2552,7 +3405,7 @@ internal static class MultiplayerSkinSync
             if (AccessTools.Property(typeof(StartRunLobby), "Players")?.GetValue(lobby)
                     is not System.Collections.IEnumerable players)
             {
-                return false;
+                return result;
             }
 
             foreach (var candidate in players)
@@ -2564,12 +3417,10 @@ internal static class MultiplayerSkinSync
 
                 var candidateType = candidate.GetType();
                 if (AccessTools.Field(candidateType, "id")?.GetValue(candidate) is ulong id &&
-                    id == playerNetId &&
                     AccessTools.Field(candidateType, "character")?.GetValue(candidate)
                         is CharacterModel candidateCharacter)
                 {
-                    character = candidateCharacter;
-                    return true;
+                    result.Add((id, candidateCharacter));
                 }
             }
         }
@@ -2578,157 +3429,213 @@ internal static class MultiplayerSkinSync
             ModLog.Warn("读取联机选角玩家失败：" + exception.GetBaseException().Message);
         }
 
-        return false;
+        return result;
     }
 
-    private static void RememberAdvertisement(SkinChangerNetMessage message)
+    private static long BumpSelectionVersion(ulong playerId)
     {
         lock (Sync)
         {
-            AdvertisedSelections[message.PlayerNetId] = message;
+            return BumpSelectionVersionLocked(playerId);
         }
     }
 
-    private static bool SameAdvertisedSelection(
-        SkinChangerNetMessage left,
-        SkinChangerNetMessage right) =>
-        left.PlayerNetId == right.PlayerNetId &&
-        string.Equals(left.CharacterId, right.CharacterId, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(left.GroupId, right.GroupId, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(left.OptionId, right.OptionId, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(
-            left.SourceOptionManifest,
-            right.SourceOptionManifest,
-            StringComparison.Ordinal);
-
-    private static void SendLocalAdvertisement(bool force = false)
+    private static long BumpSelectionVersionLocked(ulong playerId)
     {
-        if (!force && !SkinService.ShouldSendMultiplayerSkinChanges())
+        var next = ++_selectionVersionSequence;
+        SelectionVersions[playerId] = next;
+        return next;
+    }
+
+    private static bool IsCurrentSelectionVersionLocked(ulong playerId, IReadOnlyDictionary<ulong, long> snapshot) =>
+        SelectionVersions.GetValueOrDefault(playerId) == snapshot.GetValueOrDefault(playerId);
+
+    private static (string CharacterId, string? ExplicitGroupId)[] ExtractLocalCharacterGroups(
+        IEnumerable<Player> players,
+        ulong? filterPlayerId)
+    {
+        return ExtractLocalCharacterGroups(
+            players
+                .Where(player => player?.Character != null)
+                .Select(player => (player.NetId, player.Character)),
+            filterPlayerId);
+    }
+
+    private static (string CharacterId, string? ExplicitGroupId)[] ExtractLocalCharacterGroups(
+        IEnumerable<(ulong PlayerId, CharacterModel Character)> players,
+        ulong? filterPlayerId)
+    {
+        var list = new List<(string CharacterId, string? ExplicitGroupId)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (playerId, character) in players)
+        {
+            if (character == null)
+            {
+                continue;
+            }
+
+            if (filterPlayerId.HasValue && playerId != filterPlayerId.Value)
+            {
+                continue;
+            }
+
+            var characterId = character.Id.Entry;
+            if (!seen.Add(characterId))
+            {
+                continue;
+            }
+
+            var groupId = ContextualSkinControls.FindGroup(characterId, character.GetType().Name)?.Id;
+            list.Add((characterId, groupId));
+        }
+
+        return list.ToArray();
+    }
+
+    private static string[] ExtractTeammateRequiredProviderIds(
+        IReadOnlyList<(ulong PlayerId, CharacterModel Character)> players,
+        ulong localPlayerId)
+    {
+        var providers = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var catalog = SkinService.Catalog;
+        foreach (var (playerId, character) in players)
+        {
+            if (playerId == localPlayerId || character == null)
+            {
+                continue;
+            }
+
+            var groupId = ContextualSkinControls.FindGroup(character.Id.Entry, character.GetType().Name)?.Id ??
+                          character.Id.Entry.ToLowerInvariant();
+            var effectiveOption = ResolveRemoteVisualSelection(playerId, character.Id.Entry, groupId);
+            if (string.IsNullOrWhiteSpace(effectiveOption) ||
+                effectiveOption.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var providerId = SkinService.ResolveRuntimeProviderForSelection(groupId, effectiveOption);
+            if (!string.IsNullOrWhiteSpace(providerId) && seen.Add(providerId))
+            {
+                providers.Add(providerId);
+            }
+            else if (catalog != null &&
+                     catalog.TryGetVisualProviderId(groupId, effectiveOption, out var visualProvider) &&
+                     !string.IsNullOrWhiteSpace(visualProvider) &&
+                     seen.Add(visualProvider))
+            {
+                providers.Add(visualProvider);
+            }
+        }
+
+        return providers.ToArray();
+    }
+
+    private static void EnsureRunCharacterResourcesReadyOnce(
+        IReadOnlyList<(string CharacterId, string? ExplicitGroupId)> localCharacters,
+        string? runIdentity,
+        ulong? localNetId,
+        string loadPath,
+        IReadOnlyList<string>? teammateProviderIds = null)
+    {
+        if (localCharacters.Count == 0)
         {
             return;
         }
 
-        var service = _netService;
-        if (service == null)
-        {
-            return;
-        }
-
-        SkinChangerNetMessage message;
+        var selectionSignature = string.Join(
+            ";",
+            localCharacters.Select(entry =>
+            {
+                var groupId = entry.ExplicitGroupId ?? entry.CharacterId.ToLowerInvariant();
+                return $"{groupId}={SkinService.Config.GetSelection(groupId)}";
+            }));
+        long epoch;
         lock (Sync)
         {
-            if (!AdvertisedSelections.TryGetValue(service.NetId, out message))
+            epoch = _runAppearanceEpoch;
+            var key = $"{loadPath}|{runIdentity ?? "<none>"}|{localNetId?.ToString() ?? "-"}|{epoch}|{selectionSignature}";
+            if (string.Equals(_lastReadinessEnsuredKey, key, StringComparison.Ordinal))
             {
                 return;
             }
+
+            _lastReadinessEnsuredKey = key;
         }
 
-        if (service is INetHostGameService)
+        try
         {
-            RelayFromHost(message, force: force);
+            SkinService.EnsureRunCharacterResourcesReady(
+                localCharacters,
+                runIdentity,
+                localNetId,
+                loadPath,
+                teammateProviderIds);
         }
-        else
+        catch (Exception exception)
         {
-            var hostId = (service as INetClientGameService)?.NetClient?.HostNetId;
-            // The host may not have processed the capability trailer yet (some networking Mods
-            // replace the initial join packet).  Sending the reserved Skin Changer envelope is
-            // safe and lets HandleMessage establish capability from the message itself; gating
-            // this send on IsCapable made every later avatar/transform update disappear on those
-            // connections.
-            if (hostId.HasValue)
-            {
-                service.SendMessage(message);
-            }
+            ModLog.Warn($"读档/入局前同步检查本机角色资源失败（loadPath={loadPath}）：{exception.GetBaseException().Message}");
         }
     }
 
-    private static void BroadcastKnownSelections()
-    {
-        RememberLocalAdvertisement();
-        var service = _netService;
-        if (service is INetHostGameService)
-        {
-            SkinChangerNetMessage[] messages;
-            lock (Sync)
-            {
-                messages = AdvertisedSelections.Values.ToArray();
-            }
-            foreach (var message in messages)
-            {
-                RelayFromHost(message);
-            }
-        }
-        else
-        {
-            SendLocalAdvertisement();
-        }
-    }
-
-    private static void RelayFromHost(
-        SkinChangerNetMessage message,
-        ulong? exceptPeerId = null,
-        bool force = false)
-    {
-        if (!ShouldParticipate())
-        {
-            return;
-        }
-
-        if (!force && message.PlayerNetId == _netService?.NetId &&
-            !SkinService.ShouldSendMultiplayerSkinChanges())
-        {
-            return;
-        }
-
-        if (_netService is not INetHostGameService host)
-        {
-            return;
-        }
-
-        ulong[] peers;
-        lock (Sync)
-        {
-            peers = CapablePeers.ToArray();
-        }
-        foreach (var peerId in peers)
-        {
-            if (peerId != exceptPeerId)
-            {
-                host.SendMessage(message, peerId);
-            }
-        }
-    }
-
-    private static void OnClientDisconnected(ulong peerId, NetErrorInfo _)
+    private static void ArmFirstModelBuildDiagnostic(string? runIdentity, ulong? localNetId, string loadPath)
     {
         lock (Sync)
         {
-            CapablePeers.Remove(peerId);
-            AdvertisedSelections.Remove(peerId);
-            if (AvailableSelections.Remove(peerId))
-            {
-                _runtimeProvidersDirty = true;
-            }
-            foreach (var key in LocalFallbackSelections.Keys
-                         .Where(key => key.PlayerId == peerId)
-                         .ToArray())
-            {
-                LocalFallbackSelections.Remove(key);
-            }
-            foreach (var key in LocalFallbackTransforms.Keys
-                         .Where(key => key.PlayerId == peerId)
-                         .ToArray())
-            {
-                LocalFallbackTransforms.Remove(key);
-            }
-            PendingRefreshes.Remove(peerId);
-            PendingTransformRefreshes.Remove(peerId);
-            PendingIconRefreshes.Remove(peerId);
+            _pendingFirstModelDiagnostic = new PendingFirstModelDiagnostic(runIdentity, localNetId, loadPath);
         }
     }
 
-    private static void OnDisconnected(NetErrorInfo _) =>
-        DetachFromRun(refreshRuntimeProviders: false);
+    internal static void LogFirstModelBuildIfArmed(Creature? creature, NCreatureVisuals? visuals)
+    {
+        if (creature is not { IsPlayer: true, Player: { } ownerPlayer })
+        {
+            return;
+        }
+
+        PendingFirstModelDiagnostic? pending;
+        lock (Sync)
+        {
+            pending = _pendingFirstModelDiagnostic;
+            if (pending == null)
+            {
+                return;
+            }
+
+            if (pending.LocalNetId.HasValue && ownerPlayer.NetId != pending.LocalNetId.Value)
+            {
+                return;
+            }
+
+            _pendingFirstModelDiagnostic = null;
+        }
+
+        try
+        {
+            var characterId = ownerPlayer.Character?.Id.Entry ?? creature.ModelId.Entry;
+            var groupId = ContextualSkinControls.FindGroup(
+                characterId,
+                ownerPlayer.Character?.GetType().Name)?.Id ?? characterId.ToLowerInvariant();
+            var rawOption = SkinService.Config.GetSelection(groupId);
+            var ownership = ResolveCreatureVisualOwnership(creature);
+            var actualProvider = ContextualSkinControls.TryGetManagedCombatVisualProvenance(visuals, out var provenance)
+                ? provenance.ProviderId
+                : ownership.EffectiveBehaviorProviderId;
+            var mountedSource = SkinService.DescribeMountedSceneSourceForGroup(characterId, groupId);
+            var context = FormatCreatureDiagnosticContext(creature, visuals, actualProvider);
+            var fallback = !ownership.EffectiveSelection.Equals(rawOption, StringComparison.OrdinalIgnoreCase);
+            var fallbackReason = fallback ? "selection_mismatch_before_first_model" : "none";
+            ModLog.Info(
+                $"[首次模型构建] {context} runId={FormatRunIdentitySummary(pending.RunIdentity)} " +
+                $"loadPath={pending.LoadPath} group={groupId} rawOption={rawOption} " +
+                $"mountedSource={mountedSource} fallback={fallback} fallbackReason={fallbackReason}");
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("记录首次模型构建诊断失败：" + exception.GetBaseException().Message);
+        }
+    }
 
     private sealed class SelectionScope : IDisposable
     {
@@ -2761,21 +3668,10 @@ internal static class MultiplayerSkinSync
             }
 
             _disposed = true;
-            try { resourceScope.Dispose(); }
-            finally { selectionScope.Dispose(); }
+            try { selectionScope.Dispose(); }
+            finally { resourceScope.Dispose(); }
         }
     }
-}
-
-internal partial class MultiplayerSkinSyncNode : Node
-{
-    public override void _Ready() => MultiplayerSkinSync.AttachToRun();
-
-    public override void _Process(double delta) => MultiplayerSkinSync.Tick(delta);
-
-    public override void _ExitTree() => MultiplayerSkinSync.DetachFromRun(
-        clearCapabilities: false,
-        refreshRuntimeProviders: false);
 }
 
 [HarmonyPatch(typeof(NCharacterSelectScreen), "AfterInitialized")]
@@ -2794,8 +3690,8 @@ internal static class MultiplayerSkinLobbyTickPatch
 [HarmonyPatch(typeof(StartRunLobby), "ChangeCharacter")]
 internal static class MultiplayerLobbyCharacterChangedPatch
 {
-    // The game branches give the third argument different meanings. Every local character
-    // change needs the same skin sync regardless of that argument.
+    // The game branches give the third argument different meanings. Refresh this player's lobby
+    // avatar from this machine's local selection regardless of that argument.
     private static void Postfix(StartRunLobby __instance, ulong playerId)
     {
         try
@@ -2804,8 +3700,7 @@ internal static class MultiplayerLobbyCharacterChangedPatch
         }
         catch (Exception exception)
         {
-            // A cosmetic broadcast must not prevent the original lobby from starting the run.
-            ModLog.Warn("大厅角色改变后的皮肤同步失败，将在进入对局后重试：" + exception.GetBaseException().Message);
+            ModLog.Warn("大厅角色改变后的本机头像刷新失败：" + exception.GetBaseException().Message);
         }
     }
 }
@@ -2813,9 +3708,8 @@ internal static class MultiplayerLobbyCharacterChangedPatch
 [HarmonyPatch(typeof(NRun), nameof(NRun._Process))]
 internal static class MultiplayerSkinRunTickPatch
 {
-    // NRun is the persistent process owner for the live combat/map scene.  Keep this hook even
-    // when the optional sync node is recreated during a scene hand-off, so queued transform and
-    // avatar updates cannot wait on a child _Process callback that no longer exists.
+    // NRun is the persistent process owner for the live combat/map scene. Keep this hook so
+    // single-player maintenance and queued multiplayer local refreshes run consistently.
     private static void Postfix(double delta) => MultiplayerSkinSync.Tick(delta);
 }
 
@@ -2824,10 +3718,6 @@ internal static class MultiplayerSkinLobbyCleanupPatch
 {
     private static void Prefix(bool disconnectSession)
     {
-        // CleanUp(false) is the normal lobby-to-run transition and must retain the remote
-        // providers until the run has built its creatures.  CleanUp(true) only tears down the
-        // lobby transport; the temporary package is intentionally retained until a run ends or
-        // a new multiplayer lobby starts.
         if (disconnectSession)
         {
             MultiplayerSkinSync.ResetConnectionState();
@@ -2835,80 +3725,180 @@ internal static class MultiplayerSkinLobbyCleanupPatch
     }
 }
 
+[HarmonyPatch(typeof(LoadRunLobby), nameof(LoadRunLobby.CleanUp))]
+internal static class MultiplayerSkinLoadLobbyCleanupPatch
+{
+    // Exiting a LoadRunLobby or failing to reconnect must clear any stale pending saved-run handoff,
+    // while intentionally preserving suspended/persisted appearance state untouched.
+    private static void Prefix() => MultiplayerSkinSync.ClearPendingSavedRun("LoadRunLobbyCleanUp");
+}
+
+[HarmonyPatch(typeof(RunManager), nameof(RunManager.SetUpNewMultiplayer))]
+internal static class MultiplayerSkinNewRunBindingPatch
+{
+    // Run after CharacterSkinBundleNewRunBindingPatch (Normal priority) so any local random
+    // character skin has already resolved to a concrete option before teammate snapshots are taken.
+    [HarmonyPriority(Priority.Low)]
+    private static void Postfix(RunManager __instance, RunState state, object[] __args)
+    {
+        try
+        {
+            var lobby = __args.OfType<StartRunLobby>().FirstOrDefault();
+            var service = lobby?.NetService ?? __instance.NetService;
+            if (service?.Type.IsMultiplayer() != true)
+            {
+                return;
+            }
+
+            var startTime = AccessTools.Field(typeof(RunManager), "_startTime")?.GetValue(__instance) as long?;
+            var identity = startTime.HasValue
+                ? MultiplayerSkinSync.TryBuildRunIdentity(
+                    startTime.Value,
+                    state.Rng?.StringSeed,
+                    service.NetId,
+                    state.Players.Select(player => player.NetId))
+                : null;
+            var players = state.Players.Select(player => (player.NetId, player.Character)).ToArray();
+            MultiplayerSkinSync.OnMultiplayerRunStarting(identity, service, players, isSavedRun: false);
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("绑定联机新局身份与队友快照失败：" + exception.GetBaseException().Message);
+        }
+    }
+}
+
+[HarmonyPatch(typeof(RunManager), nameof(RunManager.SetUpSavedMultiplayer))]
+internal static class MultiplayerSkinSavedRunBindingPatch
+{
+    private static void Postfix(RunManager __instance, RunState state, object[] __args, Task? __result)
+    {
+        try
+        {
+            if (__result is { IsFaulted: true } or { IsCanceled: true })
+            {
+                MultiplayerSkinSync.ClearPendingSavedRun("SetUpSavedMultiplayerFailed");
+                return;
+            }
+
+            var lobby = __args.OfType<LoadRunLobby>().FirstOrDefault();
+            var service = lobby?.NetService ?? __instance.NetService;
+            if (service?.Type.IsMultiplayer() != true)
+            {
+                return;
+            }
+
+            var startTime = lobby?.Run?.StartTime ??
+                            (AccessTools.Field(typeof(RunManager), "_startTime")?.GetValue(__instance) as long?);
+            var identity = startTime.HasValue
+                ? MultiplayerSkinSync.TryBuildRunIdentity(
+                    startTime.Value,
+                    state.Rng?.StringSeed,
+                    service.NetId,
+                    state.Players.Select(player => player.NetId))
+                : null;
+            var players = state.Players.Select(player => (player.NetId, player.Character)).ToArray();
+            // Do not consume suspended/persisted state until NGame.LoadRun begins after saved setup succeeds.
+            MultiplayerSkinSync.PreparePendingSavedRun(identity, service, players);
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("登记继续联机存档恢复上下文失败：" + exception.GetBaseException().Message);
+        }
+    }
+}
+
+[HarmonyPatch(typeof(NGame), nameof(NGame.LoadRun))]
+internal static class MultiplayerSkinLoadRunBindingPatch
+{
+    [HarmonyPriority(Priority.First)]
+    private static void Prefix(RunState __0)
+    {
+        try
+        {
+            MultiplayerSkinSync.OnLoadRunEntering(__0);
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("联机读档进房前恢复队友外观失败，不阻止游戏读档：" + exception.GetBaseException().Message);
+        }
+    }
+}
+
+[HarmonyPatch(typeof(SaveManager), nameof(SaveManager.SaveRun))]
+internal static class MultiplayerSkinRunSavePatch
+{
+    private static void Prefix()
+    {
+        try
+        {
+            MultiplayerSkinSync.OnSaveRun();
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("保存联机外观对局记录失败，不阻止游戏存档：" + exception.GetBaseException().Message);
+        }
+    }
+}
+
+[HarmonyPatch]
+internal static class MultiplayerSkinRunEndedPatch
+{
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        if (AccessTools.Method(typeof(RunManager), "OnEnded") is { } onEnded)
+        {
+            yield return onEnded;
+        }
+
+        if (AccessTools.Method(typeof(RunManager), "AbandonInternal") is { } abandonInternal)
+        {
+            yield return abandonInternal;
+        }
+    }
+
+    private static void Prefix(RunManager __instance) => MultiplayerSkinSync.OnRunEndedOrAbandoned(__instance);
+}
+
+[HarmonyPatch(typeof(SaveManager), nameof(SaveManager.DeleteCurrentMultiplayerRun))]
+internal static class MultiplayerSkinDeleteSavedRunPatch
+{
+    private static void Prefix(SaveManager __instance, out SerializableRun? __state)
+    {
+        __state = null;
+        try
+        {
+            __state = MultiplayerSkinSync.CaptureSavedMultiplayerRunForDeletion(__instance);
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("删除联机存档前读取存档身份失败，不阻止游戏删档：" + exception.GetBaseException().Message);
+        }
+    }
+
+    private static void Postfix(SaveManager __instance, SerializableRun? __state)
+    {
+        try
+        {
+            MultiplayerSkinSync.OnSavedMultiplayerRunDeleted(__instance, __state);
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("联机存档删除后清理联机外观记录失败：" + exception.GetBaseException().Message);
+        }
+    }
+}
+
 [HarmonyPatch(typeof(RunManager), nameof(RunManager.CleanUp))]
 internal static class MultiplayerSkinRunCleanupPatch
 {
-    private static void Prefix() => MultiplayerSkinSync.EndMultiplayerRunSession();
-}
-
-[HarmonyPatch(typeof(MessageTypes), nameof(MessageTypes.ToId))]
-internal static class SkinChangerMessageIdWritePatch
-{
-    private static bool Prefix(INetMessage message, ref int __result)
-    {
-        if (message is not SkinChangerNetMessage)
-        {
-            return true;
-        }
-
-        __result = MultiplayerSkinSync.ReservedMessageId;
-        return false;
-    }
-}
-
-[HarmonyPatch(typeof(MessageTypes), nameof(MessageTypes.TryGetMessageType))]
-internal static class SkinChangerMessageIdReadPatch
-{
-    private static bool Prefix(int id, ref Type? type, ref bool __result)
-    {
-        if (id != MultiplayerSkinSync.ReservedMessageId)
-        {
-            return true;
-        }
-
-        type = typeof(SkinChangerNetMessage);
-        __result = true;
-        return false;
-    }
-}
-
-[HarmonyPatch]
-internal static class SkinChangerCapabilityTrailerPatch
-{
-    private static IEnumerable<MethodBase> TargetMethods()
-    {
-        yield return AccessTools.Method(typeof(InitialGameInfoMessage), nameof(InitialGameInfoMessage.Serialize));
-        yield return AccessTools.Method(typeof(ClientLobbyJoinRequestMessage), nameof(ClientLobbyJoinRequestMessage.Serialize));
-        yield return AccessTools.Method(typeof(ClientLoadJoinRequestMessage), nameof(ClientLoadJoinRequestMessage.Serialize));
-        yield return AccessTools.Method(typeof(ClientRejoinRequestMessage), nameof(ClientRejoinRequestMessage.Serialize));
-    }
-
-    private static void Postfix(PacketWriter writer) =>
-        MultiplayerSkinSync.AppendCapabilityTrailer(writer);
-}
-
-[HarmonyPatch]
-internal static class SkinChangerCapabilityReceivePatch
-{
-    private static IEnumerable<MethodBase> TargetMethods()
-    {
-        yield return AccessTools.Method(typeof(NetHostGameService), nameof(NetHostGameService.OnPacketReceived));
-        yield return AccessTools.Method(typeof(NetClientGameService), nameof(NetClientGameService.OnPacketReceived));
-    }
-
-    private static void Prefix(ulong senderId, byte[] packetBytes)
-    {
-        if (MultiplayerSkinSync.TryReadCapabilityTrailer(packetBytes, out var protocolVersion))
-        {
-            MultiplayerSkinSync.MarkPeerCapable(senderId, protocolVersion);
-        }
-    }
+    private static void Prefix(RunManager __instance) => MultiplayerSkinSync.OnRunCleanUp(__instance);
 }
 
 [HarmonyPatch(typeof(NetClientGameService), nameof(NetClientGameService.Initialize))]
 internal static class SkinChangerClientConnectionResetPatch
 {
-    private static void Prefix() => MultiplayerSkinSync.ResetConnectionState(clearOnlineCache: true);
+    private static void Prefix() => MultiplayerSkinSync.ResetConnectionState(refreshRuntimeProviders: true);
 }
 
 [HarmonyPatch]
@@ -2920,15 +3910,59 @@ internal static class SkinChangerHostConnectionResetPatch
         yield return AccessTools.Method(typeof(NetHostGameService), nameof(NetHostGameService.StartENetHost));
     }
 
-    private static void Prefix() => MultiplayerSkinSync.ResetConnectionState(clearOnlineCache: true);
+    private static void Prefix() => MultiplayerSkinSync.ResetConnectionState(refreshRuntimeProviders: true);
 }
 
 [HarmonyPatch(typeof(Creature), nameof(Creature.CreateVisuals))]
 internal static class MultiplayerCreatureVisualScopePatch
 {
     [HarmonyPriority(Priority.First)]
-    private static void Prefix(Creature __instance, out CombatAppearanceBoundary __state) =>
+    private static bool Prefix(
+        Creature __instance,
+        ref NCreatureVisuals? __result,
+        out CombatAppearanceBoundary __state)
+    {
         __state = CombatAppearanceBoundary.Begin(() => MultiplayerSkinSync.BeginCreatureRuntimeScope(__instance));
+        if (CombatAppearanceBoundary.SkipAppearance)
+        {
+            return true;
+        }
+
+        try
+        {
+            var ownership = MultiplayerSkinSync.ResolveCreatureVisualOwnership(__instance);
+            if (!string.IsNullOrWhiteSpace(ownership.EffectiveBehaviorProviderId) &&
+                ManagedSkinModLoader.TryInvokeSelectedCreatureVisualFactoryPrefixes(
+                    ownership.EffectiveBehaviorProviderId,
+                    __instance,
+                    ref __result,
+                    out var shortCircuited) &&
+                shortCircuited && __result != null)
+            {
+                ContextualSkinControls.MarkManagedCombatVisual(
+                    __result,
+                    __instance,
+                    ownership.EffectiveBehaviorProviderId);
+                if (AppearanceDiagnostics.Enabled)
+                {
+                    AppearanceDiagnostics.Log(
+                        "战斗视觉工厂",
+                        MultiplayerSkinSync.FormatCreatureDiagnosticContext(
+                            __instance,
+                            __result,
+                            ownership.EffectiveBehaviorProviderId),
+                        50);
+                }
+                return false;
+            }
+        }
+        catch (Exception error)
+        {
+            CombatAppearanceBoundary.SkipAfterFailure(error);
+        }
+
+        return true;
+    }
 
     [HarmonyPriority(Priority.Last)]
     private static void Postfix(
@@ -2943,7 +3977,8 @@ internal static class MultiplayerCreatureVisualScopePatch
         {
             try
             {
-                if (__state?.HasResourceScope == true)
+                if (__state?.HasResourceScope == true ||
+                    !ContextualSkinControls.IsManagedCombatVisualValidForCreature(__instance, replacement))
                 {
                     ContextualSkinControls.ReplaceCreatedCreatureVisuals(__instance, ref replacement, original);
                 }
@@ -2960,6 +3995,7 @@ internal static class MultiplayerCreatureVisualScopePatch
         }
 
         __result = CombatAppearanceBoundary.FinishVisual(original, replacement);
+        MultiplayerSkinSync.LogFirstModelBuildIfArmed(__instance, __result);
     }
 
     private static Exception? Finalizer(Exception? __exception, CombatAppearanceBoundary? __state)
@@ -2972,8 +4008,8 @@ internal static class MultiplayerCreatureVisualScopePatch
 // Creature.CreateVisuals covers the initial scene construction, but NCreature._Ready then
 // attaches the scene and initializes its Spine/auxiliary nodes. Those nodes may resolve deferred
 // binary resources or run a provider's selected visual finishing code. Keep the same owner scope
-// active for the whole node initialization so a remote player's model cannot fall back to the
-// local player's skin between CreateVisuals and _Ready.
+// active for the whole node initialization so a manually overridden teammate's model cannot fall
+// back to the local player's skin between CreateVisuals and _Ready.
 [HarmonyPatch(typeof(NCreature), nameof(NCreature._Ready))]
 internal static class MultiplayerCreatureReadyScopePatch
 {

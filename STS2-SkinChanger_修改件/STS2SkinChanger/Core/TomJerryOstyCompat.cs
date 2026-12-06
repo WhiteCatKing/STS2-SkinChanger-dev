@@ -1,9 +1,11 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Nodes.Combat;
@@ -36,14 +38,24 @@ internal static class TomJerryOstyCompat
     ];
     private static readonly FieldInfo? RestSiteIndexField =
         AccessTools.Field(typeof(NRestSiteCharacter), "_characterIndex");
+    private static readonly FieldInfo? PlayerCharacterField =
+        AccessTools.Field(typeof(Player), "<Character>k__BackingField");
+    private static readonly FieldInfo? PlayerNetIdField =
+        AccessTools.Field(typeof(Player), "<NetId>k__BackingField");
+    private static readonly FieldInfo? AbstractModelIdField =
+        AccessTools.Field(typeof(AbstractModel), "<Id>k__BackingField");
     private static GDScript? _actorScript;
     private static GDScript[]? _actorDependencies;
     private const string BattleNode = "SkinChangerFencerTom";
     private const string RestNode = "SkinChangerFencerTomRest";
     private const string AuthorBattleNode = "TomJerry_TomRoot";
-    private const string AuthorRestNodePrefix = "TomJerryCampTom_";
-    private static readonly StringName DeathStarted = new("skin_changer_fencer_tom_death_started");
-    private static readonly StringName PendingBattleAttach = new("skin_changer_fencer_tom_pending");
+    internal const string AuthorShopNodePrefix = "TomJerryShop_";
+    internal const string AuthorRestJerryNodePrefix = "TomJerryCampJerry_";
+    internal const string AuthorRestNodePrefix = "TomJerryCampTom_";
+    private static StringName? _deathStarted;
+    private static StringName? _pendingBattleAttach;
+    private static StringName DeathStarted => _deathStarted ??= new("skin_changer_fencer_tom_death_started");
+    private static StringName PendingBattleAttach => _pendingBattleAttach ??= new("skin_changer_fencer_tom_pending");
 
     internal readonly record struct RestSiteLayout(
         float Facing,
@@ -62,39 +74,43 @@ internal static class TomJerryOstyCompat
          id.StartsWith(ProviderId + "::", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// Decides whether Fencer Tom should be bound for an Osty owner:
-    /// - Remote multiplayer owner: follows that player's scoped osty choice, or falls back to their
-    ///   scoped necrobinder choice when osty was omitted (e.g. local client has decoupled osty).
-    /// - Local owner: respects explicit scoped override first, yields to independent impostor/poro
-    ///   choices, uses local osty choice when decoupled, and follows necrobinder when coupled.
+    /// Decides whether Fencer Tom should be bound for an Osty owner (unified across local player
+    /// and teammates):
+    /// - Explicit per-creature manual pet choice wins first (<c>FollowOwner</c> follows this
+    ///   owner's effective body; any other explicit option binds Tom only if it matches Tom).
+    /// - Otherwise, yields to independent impostor/poro choices; when decoupled, follows local
+    ///   osty selection; when coupled (follow-owner), follows this owner's effective body
+    ///   (scoped manual body override if any, else local necrobinder selection).
     /// </summary>
     internal static string? ResolveSelection(
-        string? scopedOsty,
+        string? manualPetSkin,
         string? scopedOwner,
-        bool localOwner,
         bool decoupled,
         string? localOsty,
         string? localOwnerSelection,
         string? localImpostorSkinId,
         string? localProviderVariantId)
     {
-        if (!localOwner)
+        var effectiveOwner = !string.IsNullOrWhiteSpace(scopedOwner) ? scopedOwner : localOwnerSelection;
+        if (!string.IsNullOrWhiteSpace(manualPetSkin))
         {
-            var remote = !string.IsNullOrWhiteSpace(scopedOsty) ? scopedOsty : scopedOwner;
-            return MatchesProvider(remote) ? remote : null;
+            return Ui.OstySkinChoices.IsFollowOwner(manualPetSkin)
+                ? (MatchesProvider(effectiveOwner) ? ProviderId : null)
+                : (MatchesProvider(manualPetSkin) ? manualPetSkin : null);
         }
-
-        if (!string.IsNullOrWhiteSpace(scopedOsty))
-            return MatchesProvider(scopedOsty) ? scopedOsty : null;
 
         if (!string.IsNullOrWhiteSpace(localImpostorSkinId) ||
             !string.IsNullOrWhiteSpace(localProviderVariantId))
+        {
             return null;
+        }
 
         if (decoupled)
+        {
             return MatchesProvider(localOsty) ? localOsty : null;
+        }
 
-        return MatchesProvider(localOwnerSelection) ? ProviderId : null;
+        return MatchesProvider(effectiveOwner) ? ProviderId : null;
     }
 
     internal static RestSiteLayout ComputeRestSiteLayout(int characterIndex, Vector2 parentScale)
@@ -130,7 +146,8 @@ internal static class TomJerryOstyCompat
             CombatAppearanceBoundary.SkipAppearance || CombatAppearanceBoundary.IsFallback(visuals))
             return;
 
-        var selection = ResolveSelectionForOwner(owner);
+        var selection = ResolveSelectionForCompanion(
+            MultiplayerSkinSync.ResolveCompanionSelection(owner, "osty", creature));
         if (selection == null)
             return;
 
@@ -189,7 +206,8 @@ internal static class TomJerryOstyCompat
         GodotObject.IsInstanceValid(character) && character.GetNodeOrNull<Node2D>(RestNode) != null;
 
     internal static string? ResolveRestSiteSelection(Player owner) =>
-        ResolveSelectionForOwner(owner);
+        ResolveSelectionForCompanion(
+            MultiplayerSkinSync.ResolveCompanionSelection(owner, "osty", creature: null));
 
     internal static SkinOption? ResolveTomOption(string selection)
     {
@@ -211,6 +229,161 @@ internal static class TomJerryOstyCompat
     internal static void RemoveRestSiteActor(NRestSiteCharacter character) =>
         RemoveNamedNode(character, RestNode);
 
+    internal static bool EnsureRestSiteActorVisible(NRestSiteCharacter character)
+    {
+        if (!GodotObject.IsInstanceValid(character) ||
+            character.GetNodeOrNull<Node2D>(RestNode) is not { } node)
+        {
+            return false;
+        }
+
+        if (!node.Visible)
+        {
+            node.Visible = true;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Builds a lightweight sentinel <see cref="Player"/> whose <see cref="CharacterModel"/> is
+    /// guaranteed not to match <paramref name="targetCharacter"/>. Used during slot-preserving
+    /// room callback replay so whole-room patches (e.g. TomAndJerry's shop and rest-site loops)
+    /// skip other players without shifting the target player's slot index.
+    /// </summary>
+    internal static Player CreateNonMatchingSentinelPlayer(CharacterModel? targetCharacter)
+    {
+        var useSilent = targetCharacter is Ironclad;
+        CharacterModel sentinelCharacter;
+        try
+        {
+            sentinelCharacter = useSilent ? ModelDb.Character<Silent>() : ModelDb.Character<Ironclad>();
+        }
+        catch
+        {
+            sentinelCharacter = useSilent
+                ? (CharacterModel)RuntimeHelpers.GetUninitializedObject(typeof(Silent))
+                : (CharacterModel)RuntimeHelpers.GetUninitializedObject(typeof(Ironclad));
+            AbstractModelIdField?.SetValue(
+                sentinelCharacter,
+                new ModelId("CHARACTER", useSilent ? "SILENT" : "IRONCLAD"));
+        }
+
+        var sentinelPlayer = (Player)RuntimeHelpers.GetUninitializedObject(typeof(Player));
+        PlayerCharacterField?.SetValue(sentinelPlayer, sentinelCharacter);
+        PlayerNetIdField?.SetValue(sentinelPlayer, 0UL);
+        return sentinelPlayer;
+    }
+
+    internal sealed class OutgoingShopActorGuard(Node actor, string originalName)
+    {
+        private bool _settled;
+
+        internal void Commit()
+        {
+            if (_settled)
+            {
+                return;
+            }
+
+            _settled = true;
+            if (!GodotObject.IsInstanceValid(actor))
+            {
+                return;
+            }
+
+            actor.GetParent()?.RemoveChild(actor);
+            actor.QueueFree();
+        }
+
+        internal void Rollback()
+        {
+            if (_settled)
+            {
+                return;
+            }
+
+            _settled = true;
+            if (GodotObject.IsInstanceValid(actor))
+            {
+                actor.Name = originalName;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Temporarily isolates an existing <c>TomJerryShop_&lt;slotIndex&gt;</c> node before a shop
+    /// slot swap so replaying the same slot creates a fresh actor (instead of reusing a node owned
+    /// by the outgoing visual), and switching away from TomAndJerry cleans up ONLY this slot.
+    /// Other players' <c>TomJerryShop_&lt;other&gt;</c> nodes are never inspected or touched.
+    /// </summary>
+    internal static OutgoingShopActorGuard? TryIsolateOutgoingShopActor(Node? parent, int slotIndex)
+    {
+        if (slotIndex < 0 || parent == null || !GodotObject.IsInstanceValid(parent))
+        {
+            return null;
+        }
+
+        var expectedName = AuthorShopNodePrefix + slotIndex;
+        if (parent.GetNodeOrNull<Node>(expectedName) is not { } existing ||
+            !GodotObject.IsInstanceValid(existing))
+        {
+            return null;
+        }
+
+        existing.Name = expectedName + "__SkinChangerPrevious";
+        return new OutgoingShopActorGuard(existing, expectedName);
+    }
+
+    /// <summary>
+    /// Cleans up any author-created TomAndJerry rest-site actor nodes belonging strictly to
+    /// <paramref name="slotIndex"/> under <paramref name="container"/> (<c>Character_&lt;slot+1&gt;</c>),
+    /// never touching any other player's slot container or actor.
+    /// </summary>
+    internal static void CleanupRestSiteSlotActors(Node? container, int slotIndex)
+    {
+        if (slotIndex < 0 || container == null || !GodotObject.IsInstanceValid(container))
+        {
+            return;
+        }
+
+        RemoveNamedNode(container, AuthorRestJerryNodePrefix + slotIndex);
+        RemoveNamedNode(container, AuthorRestNodePrefix + slotIndex);
+    }
+
+    internal static bool RemoveAuthorRestTomActors(NRestSiteCharacter character)
+    {
+        if (!GodotObject.IsInstanceValid(character) || character.GetParent() is not { } container ||
+            !GodotObject.IsInstanceValid(container))
+        {
+            return false;
+        }
+
+        List<Node>? toRemove = null;
+        foreach (var child in container.GetChildren())
+        {
+            if (child != null && GodotObject.IsInstanceValid(child) &&
+                child.Name.ToString().StartsWith(AuthorRestNodePrefix, StringComparison.Ordinal))
+            {
+                toRemove ??= [];
+                toRemove.Add(child);
+            }
+        }
+
+        if (toRemove == null)
+        {
+            return false;
+        }
+
+        foreach (var node in toRemove)
+        {
+            container.RemoveChild(node);
+            node.QueueFree();
+        }
+
+        return true;
+    }
+
     internal static void DeduplicateRestSiteRoom(NRestSiteRoom room)
     {
         if (!GodotObject.IsInstanceValid(room) || room.Characters == null)
@@ -218,21 +391,42 @@ internal static class TomJerryOstyCompat
 
         foreach (var character in room.Characters)
         {
-            if (GodotObject.IsInstanceValid(character) && HasAuthorRestTom(character))
+            if (!GodotObject.IsInstanceValid(character))
+                continue;
+
+            if (character.Player is { } owner && owner.Character is Necrobinder)
+            {
+                if (ResolveRestSiteSelection(owner) != null)
+                {
+                    if (HasAuthorRestTom(character))
+                        RestSiteCompanionCoordinator.ReleaseTomToAuthor(character);
+                }
+                else if (RemoveAuthorRestTomActors(character))
+                {
+                    RestSiteCompanionCoordinator.ReconcileAfterAuthorTomRemoval(character, owner);
+                }
+
+                continue;
+            }
+
+            if (HasAuthorRestTom(character))
                 RestSiteCompanionCoordinator.ReleaseTomToAuthor(character);
         }
     }
 
-    private static string? ResolveSelectionForOwner(Player owner) =>
-        ResolveSelection(
-            scopedOsty: MultiplayerSkinSync.GetScopedSelection("osty"),
-            scopedOwner: ResolveVisualProvider("necrobinder", MultiplayerSkinSync.GetScopedSelection("necrobinder")),
-            localOwner: LocalContext.IsMe(owner),
-            decoupled: SkinService.Config.CompanionSelectionDecoupled,
-            localOsty: SkinService.Config.GetSelection("osty"),
-            localOwnerSelection: ResolveVisualProvider("necrobinder", SkinService.Config.GetSelection("necrobinder")),
-            localImpostorSkinId: SkinService.Config.CompanionImpostorSkinId,
-            localProviderVariantId: SkinService.Config.CompanionProviderVariantId);
+    internal static string? ResolveSelectionForCompanion(ResolvedCompanionSelection resolved) =>
+        resolved.Mode switch
+        {
+            CompanionSelectionMode.FollowOwner =>
+                MatchesProvider(ResolveVisualProvider("necrobinder", resolved.OwnerEffectiveSelection))
+                    ? ProviderId
+                    : null,
+            CompanionSelectionMode.IndependentOption =>
+                MatchesProvider(resolved.ResourceOptionId)
+                    ? resolved.ResourceOptionId
+                    : null,
+            _ => null
+        };
 
     private static string? ResolveVisualProvider(string groupId, string? selection)
     {

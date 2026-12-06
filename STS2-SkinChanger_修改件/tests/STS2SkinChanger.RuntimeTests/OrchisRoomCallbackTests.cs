@@ -228,15 +228,27 @@ internal static class OrchisRoomCallbackTests
                 _nativeScaleRequest = null;
                 refresh.Invoke(null, [room]);
 
-                Require(!_includedOstyInLayout,
-                    "The generic formation must exclude Osty for local and remote owners.");
-                Require(Positions[_ostyNode] == Positions[owner] + new Vector2(130f, -12f),
-                    "After either owner moves, Osty must be placed at the game's summon offset.");
-                var retargetsScale = hasPendingScale;
-                (float Health, double Duration)? expectedScale = retargetsScale ? (80f, 0d) : null;
-                Require(_killedScaleTween == retargetsScale &&
-                        _nativeScaleRequest == expectedScale,
-                    "Only a pending health tween should be replaced at the new position.");
+                if (_localOsty)
+                {
+                    Require(!_includedOstyInLayout,
+                        "The generic formation must exclude local Osty.");
+                    Require(Positions[_ostyNode] == Positions[owner] + new Vector2(130f, -12f),
+                        "After the local owner moves, local Osty must be placed at the game's summon offset.");
+                    var retargetsScale = hasPendingScale;
+                    (float Health, double Duration)? expectedScale = retargetsScale ? (80f, 0d) : null;
+                    Require(_killedScaleTween == retargetsScale &&
+                            _nativeScaleRequest == expectedScale,
+                        "Only a pending health tween on local Osty should be replaced at the new position.");
+                }
+                else
+                {
+                    Require(_includedOstyInLayout,
+                        "Remote teammate Osty must remain in PositionPlayersAndPets for vanilla compact slot placement.");
+                    Require(Positions[_ostyNode] == Vector2.Zero,
+                        "Remote teammate Osty must not be relocated by GetOstyOffsetFromPlayer.");
+                    Require(!_killedScaleTween && _nativeScaleRequest == null,
+                        "Remote teammate Osty must not kill or retarget a scale tween via RestoreOstyPlacement.");
+                }
             }
         }
         finally

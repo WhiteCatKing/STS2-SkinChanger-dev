@@ -708,18 +708,79 @@
     ]
   },
   {
-    "id": "multiplayer-shared-osty-follow-owner",
-    "title": "联机“双方都有”模式匹配队友本体且映射缺省 osty 时沿用主人配套外观（如小红帽魄罗/剑客汤姆），保持观察端手选、明确原版、原版模式与未安装回退优先级且不泄漏本机随从配置",
-    "since": "1.0.43.37",
+    "id": "multiplayer-local-only-sync-removal-and-fixes",
+    "title": "拆除联机皮肤同步改为纯本机显示与局内手选覆盖、保留旧版 254 包只收空处理器兼容、补齐嵌套作用域遮罩与本机换皮队友刷新，并修复商店/火堆规范场景路径租约、战斗奥斯提层序及多选集本体提供者激活",
+    "since": "1.0.43.40",
     "symbols": [
-      "MultiplayerSkinSync.HasIndependentRemoteOsty",
-      "MultiplayerSkinSync.ShouldRemoteOstyFollowMatchedOwner",
-      "MultiplayerSkinSync.ResolveRemoteOstyFollowOption",
+      "LegacySkinSyncCompat.EnsureRegistered",
+      "LegacySkinSyncMessageTypePatch.Postfix",
+      "MultiplayerSkinSync.HasIndependentOsty",
+      "MultiplayerSkinSync.OnLocalSelectionsChanged",
       "MultiplayerSkinSync.BeginCreatureSelectionScope",
-      "MultiplayerSkinSync.GetSelectionForCreature",
-      "SkinCatalog.ResolveCompanionOptionForOwner"
+      "RemoteRoomSceneLease.DecideSceneLease",
+      "RedHoodCompanionCompat.AllowRoomActorForPlayer",
+      "CharacterAppearanceRuntime.EnsureOstyBehindOwner",
+      "CharacterAppearanceAddCreaturePatch.Postfix",
+      "SkinCatalog.IsCompanionOnlyProviderSelection"
     ],
     "tests": [
+      { "suite": "Runtime", "name": "MultiplayerSharedOstyFollowTests", "args": "" },
+      { "suite": "Runtime", "name": "MultiplayerAppearanceIdentityTests", "args": "" }
+    ]
+  },
+  {
+    "id": "multiplayer-sync-removal-review-fixes",
+    "title": "拆除同步 1.0.43.40 复核及回归补齐：保存退出按对局身份保留队友手选并在进首个新大厅/开新局/结局/放弃时清空（恢复校验移出同步锁）、规范场景仅证实原包才复用、商店与火堆针对 TomAndJerry 保留真实槽位身份并按 _runState.Players/原槽位隔离与清理、换肤即时成功撤销旧重试队列且第三方独立随从接管与消失目标不空转重试、小红帽火堆延迟 HideSpines 后恢复已挂载独立魄罗显隐并保持 PoroRestSkin 与原版奥斯提隐藏",
+    "since": "1.0.43.41",
+    "symbols": [
+      "MultiplayerSkinSync.OnRunCleanUp",
+      "MultiplayerSkinSync.OnMultiplayerRunStarting",
+      "MultiplayerSkinSync.AttachToLobby",
+      "SkinService.IsProvenBaseGameScene",
+      "GlobalResourceWrites.IsVerifiedOriginal",
+      "ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviorForTarget",
+      "MerchantRuntimeAppearance.ReplayMerchantRoomBehaviorForPlayer",
+      "MerchantRuntimeAppearance.ReplayInitialMerchantRoomPlayerBehaviors",
+      "RoomPlayerAppearance.ReplayRestSiteRoomBehaviorForPlayer",
+      "TomJerryOstyCompat.CreateNonMatchingSentinelPlayer",
+      "TomJerryOstyCompat.TryIsolateOutgoingShopActor",
+      "TomJerryOstyCompat.CleanupRestSiteSlotActors",
+      "CharacterAppearanceRuntime.ClassifyRestSiteRefreshResult",
+      "CharacterAppearanceRuntime.IsCreatureOwnedByIndependentSummonMod",
+      "CharacterAppearanceRuntime.TryFilterPendingCombatRetryCreatures",
+      "MultiplayerSkinSync.ApplyLocalSelectionRefreshTargets",
+      "RedHoodCompanionCompat.ShouldSuppressAuthorRestPoro",
+      "RedHoodCompanionCompat.ReconcileAuthorRestPoro",
+      "RedHoodCompanionCompat.AfterRestSiteDecorate",
+      "PoroVariantBridge.EnsureRestSiteActorVisible",
+      "TomJerryOstyCompat.EnsureRestSiteActorVisible"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "MultiplayerAppearanceIdentityTests", "args": "" },
+      { "suite": "Runtime", "name": "MultiplayerSharedOstyFollowTests", "args": "" },
+      { "suite": "Runtime", "name": "SingleplayerCompanionPreviewAndRestTests", "args": "" }
+    ]
+  },
+  {
+    "id": "multiplayer-combat-cross-contamination-isolation",
+    "title": "双开战斗串皮两处根因修复：临时作用域资源恢复（RestoreTemporaryResourceOverlay）与全局激活/框架同步分离（支持 A→B/B→A/B 内嵌 A 与异常退出且独立随从不提权整包），以及战斗视觉工厂 Prefix 剥离隔离、外层未剥离回调归属门控、目标+提供者视觉溯源校验与统一随从归属解析",
+    "since": "1.0.43.41",
+    "symbols": [
+      "SkinService.GetGlobalVisualSelections",
+      "SkinService.GetGlobalDisplayedSelection",
+      "SkinService.RestoreTemporaryResourceOverlay",
+      "MultiplayerSkinSync.ResolveCreatureVisualOwnership",
+      "MultiplayerSkinSync.DoesProviderOwnCreatureVisual",
+      "MultiplayerSkinSync.DoesProviderAssemblyOwnCreatureVisual",
+      "ManagedSkinModLoader.CanReplayVisualFactoryPrefix",
+      "ManagedSkinModLoader.TryInvokeSelectedCreatureVisualFactoryPrefixes",
+      "ManagedSkinModLoader.EnsureCombatVisualOwnershipGates",
+      "MultiplayerSkinSync.IsMultiplayerSession",
+      "ContextualSkinControls.MarkManagedCombatVisual",
+      "ContextualSkinControls.IsManagedCombatVisualValidForCreature"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "SwitchResourceLifetimeTests", "args": "--test-switch-resource-lifetime" },
       { "suite": "Runtime", "name": "MultiplayerSharedOstyFollowTests", "args": "" }
     ]
   },
@@ -797,6 +858,142 @@
     ],
     "tests": [
       { "suite": "Runtime", "name": "SingleplayerCompanionPreviewAndRestTests", "args": "" }
+    ]
+  },
+  {
+    "id": "multiplayer-teammate-snapshot-companion-persistence",
+    "title": "联机两条新规则与队友外观按席位落盘：队友本体入局快照与本机换皮隔离（仅刷新本机与己方随从、保留双提供者激活与显式基底事务）、队友随从按 (NetId, GroupId) 整局保留并统一各兼容入口消费（不回读本机随从开关）、独立落盘记录（按 profile+localNetId 隔离、.tmp 原子替换与 .bak 备份、SaveRun 写入、NGame.LoadRun 首房预载前恢复、LoadRunLobby/重连失败不消费、新 StartRunLobby 清理本席位、包卸载单条降级）",
+    "since": "1.0.43.42",
+    "symbols": [
+      "MultiplayerRunAppearanceState",
+      "MultiplayerRunAppearanceStore.BuildSeatFileName",
+      "MultiplayerRunAppearanceStore.LoadMatching",
+      "MultiplayerRunAppearanceStore.Save",
+      "MultiplayerRunAppearanceStore.Delete",
+      "MultiplayerSkinSync.ResolveCompanionSelection",
+      "MultiplayerSkinSync.IsTeammatePlayer",
+      "MultiplayerSkinSync.PreparePendingSavedRun",
+      "MultiplayerSkinSync.OnLoadRunEntering",
+      "MultiplayerSkinSync.OnSaveRun",
+      "MultiplayerSkinLoadRunBindingPatch",
+      "MultiplayerSkinRunSavePatch",
+      "MultiplayerSkinLoadLobbyCleanupPatch",
+      "SkinService.TryBuildSessionCharacterSelectionWithBaseline",
+      "TomJerryOstyCompat.ResolveSelectionForCompanion",
+      "BlueWitchHandCompat.HandSelectionSource",
+      "RestSiteCompanionCoordinator.RefreshActiveRestSiteForPlayer",
+      "OrchisSkinFixCompat.AllowsOsty"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "MultiplayerAppearanceIdentityTests", "args": "" },
+      { "suite": "Runtime", "name": "MultiplayerSharedOstyFollowTests", "args": "" }
+    ]
+  },
+  {
+    "id": "signature-lib-card-compat",
+    "title": "异画库（SignatureLib）双层兼容：切换器原版与普通卡面包压制外部覆盖、按节点作用域同步与延时补录异画目录、显式全原版意图持久化及缺成员整体降级",
+    "since": "1.0.43.42",
+    "symbols": [
+      "SignatureCardPresentation.EvaluateArbitration",
+      "SignatureCardPresentation.TryBindAssembly",
+      "SignatureCardPresentation.SynchronizeCardNode",
+      "SkinCatalog.ReplaceExternalCardSignatureOptions",
+      "SkinService.RefreshExternalCardSignatures",
+      "SkinService.ResolveCardVisualDecision"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "SignatureCardCompatTests", "args": "" }
+    ]
+  },
+  {
+    "id": "run-load-resource-readiness-and-teammate-portraits",
+    "title": "读档/新局本机与队友首房角色资源收窄同步就绪（单机已就绪仅记诊断）及队友头像统一取图、Prefix/Postfix 隔离重放与经确认归属版本化锁",
+    "since": "1.0.43.44",
+    "symbols": [
+      "SkinService.EnsureRunCharacterResourcesReady",
+      "MultiplayerSkinSync.OnLoadRunEntering",
+      "MultiplayerSkinSync.LogFirstModelBuildIfArmed",
+      "CharacterStripPortraits.ReplayRunIconOutline",
+      "ContextualSkinControls.ResolveMultiplayerPlayerPortrait",
+      "ContextualSkinControls.ApplyResolvedMultiplayerPortrait",
+      "ManualTeammatePortrait.Set"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "RunLoadReadinessAndPortraitTests", "args": "--test-run-load-and-portraits" }
+    ]
+  },
+  {
+    "id": "teammate-osty-placement-and-inspect-signature-switch",
+    "title": "联机战斗队友奥斯提保留原版紧凑站位且维持层序，检视大图 FollowExternal 让路 %Portrait 与轻量同步并按仲裁隐藏/恢复异画库切换箭头",
+    "since": "1.0.43.45",
+    "symbols": [
+      "CharacterAppearanceRuntime.IsLocalPlayerOsty",
+      "CharacterAppearanceRuntime.RefreshPlayerAndPetLayout",
+      "CharacterAppearanceRuntime.RestoreOstyPlacement",
+      "SignatureCardPresentation.ShouldYieldPortraitToExternalSignature",
+      "CardSkinControls.ApplySelectedPortraitToNode",
+      "CardSkinControls.RefreshInspectScreenAfterExternalCatalogChange",
+      "CardInspectSkinControls.SyncSignatureSwitchVisibility"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "OstyPlacementAndInspectSignatureTests", "args": "--test-osty-placement-and-inspect-signature" }
+    ]
+  },
+  {
+    "id": "merchant-room-local-slot-ownership-gate",
+    "title": "联机真商店房间对仅绘制本机首槽位的房间表现后置（NRun.SetCurrentRoom）安装外层归属门控，按目标槽位玩家有效角色本体外观放行或拦截并保留单机、火堆、假商人及未确认用途回调原路径",
+    "since": "1.0.43.46",
+    "symbols": [
+      "ManagedSkinModLoader.EnsureMerchantRoomLocalSlotOwnershipGates",
+      "ManagedSkinModLoader.TargetsLocalMerchantPlayerVisualOnly",
+      "ManagedSkinModLoader.ShouldBlockUnownedMerchantRoomLocalSlotCallback",
+      "MultiplayerSkinSync.DoesProviderAssemblyOwnPlayerCharacterAppearance"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "MerchantRoomLocalSlotOwnershipGateTests", "args": "--test-merchant-room-ownership-gate" }
+    ]
+  },
+  {
+    "id": "companion-revive-ownership-gate",
+    "title": "战斗视觉归属门控覆盖 NCreature.StartReviveAnim，独立/解耦随从（队友与本机）复活时拦截非归属提供者回调保持随从可见，放行跟随主人与玩家本体复活，不破坏 IsCompanionRevealPresentationPatch 重放且单机正常路径零影响",
+    "since": "1.0.43.47",
+    "symbols": [
+      "ManagedSkinModLoader.EnsureCombatVisualOwnershipGates",
+      "ManagedSkinModLoader.ShouldBlockUnownedCombatVisualCallback",
+      "ManagedSkinModLoader.ReplaySelectedCompanionReveal",
+      "ManagedSkinModLoader.IsCompanionRevealPresentationPatch",
+      "MultiplayerSkinSync.DoesProviderAssemblyOwnCreatureVisual"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "CompanionReviveOwnershipGateTests", "args": "--test-companion-revive-ownership-gate" }
+    ]
+  },
+  {
+    "id": "companion-hit-shake-offset-and-inline-wrapper-rebuild",
+    "title": "战斗视觉门控与商店房间门控安装后重建受影响目标的 Harmony 包装消除 .NET Release JIT 内联旁路，门控覆盖 NCreature.AnimShake / SetAnimationTrigger / GetOstyOffsetFromPlayer 并对主人 _Ready 重放加独立随从跨节点护栏",
+    "since": "1.0.43.48",
+    "symbols": [
+      "ManagedSkinModLoader.EnsureCombatVisualOwnershipGates",
+      "ManagedSkinModLoader.EnsureMerchantRoomLocalSlotOwnershipGates",
+      "ManagedSkinModLoader.RebuildPatchedTargetWrappers",
+      "ManagedSkinModLoader.IsCallbackInstalledOnTarget",
+      "CharacterAppearanceRuntime.CaptureIndependentCompanionGuards",
+      "CharacterAppearanceRuntime.RestoreIndependentCompanionGuards"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "CompanionCombatHitAndInlineGateTests", "args": "--test-companion-hit-and-inline-gate" }
+    ]
+  },
+  {
+    "id": "inspect-signature-switch-click-and-setcard-sync",
+    "title": "检视大图 SetCard 后置晚于 SignatureLib 同步 %SignatureSwitch 显隐，仅 FollowExternal 放行箭头，分类挑定普通卡包或外部异画时打开瞬间即收起，并清理 !ExternalEnabled 与换卡残留 Meta",
+    "since": "1.0.43.49",
+    "symbols": [
+      "CardInspectSkinControls.SyncSignatureSwitchVisibility",
+      "CardInspectSkinSetCardPatch"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "InspectSignatureSwitchClickTests", "args": "--test-inspect-signature-switch-click" }
     ]
   }
 ]

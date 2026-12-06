@@ -164,10 +164,10 @@ internal static class OrchisSkinFixCompat
     internal static bool AllowsText() => Allows(Body);
 
     private static bool AllowCreatureVisuals(Creature __0) =>
-        __0.Monster is Osty ? Allows(OstyGroup, __0.PetOwner) : AllowCreatureBody(__0);
+        __0.Monster is Osty ? AllowsOsty(__0) : AllowCreatureBody(__0);
 
     private static bool AllowOstyNode(NCreature __0) =>
-        __0.Entity.Monster is not Osty || Allows(OstyGroup, __0.Entity.PetOwner);
+        __0.Entity.Monster is not Osty || AllowsOsty(__0.Entity);
 
     private static bool AllowOstyScale(NCreature __0, ref bool __result)
     {
@@ -229,7 +229,11 @@ internal static class OrchisSkinFixCompat
     private static bool FilterRestSiteSkeleton(string __0, ref Resource? __result)
     {
         var group = RestSkeletonGroup(__0);
-        if (_restSitePlayer == null || group == null || Allows(group, _restSitePlayer)) return true;
+        if (_restSitePlayer == null || group == null) return true;
+        var allowed = group == OstyGroup
+            ? AllowsRestSiteOsty(_restSitePlayer)
+            : Allows(group, _restSitePlayer);
+        if (allowed) return true;
         __result = null;
         return false;
     }
@@ -237,10 +241,73 @@ internal static class OrchisSkinFixCompat
     internal static string? RestSkeletonGroup(string path) => path switch
     {
         RestBodyPath => Body,
-        // The companion is part of the authored room composition, just like the merchant actor.
-        RestOstyPath => Body,
+        RestOstyPath => OstyGroup,
         _ => null
     };
+
+    internal static bool AllowsRestSiteOsty(Player owner)
+    {
+        var catalog = SkinService.Catalog;
+        if (catalog == null) return true;
+
+        if (!FrameworkModelPreview.IsPreviewPlayer(owner))
+        {
+            if (MultiplayerSkinSync.IsTeammatePlayer(owner))
+            {
+                return AllowsResolvedOsty(
+                    catalog,
+                    MultiplayerSkinSync.ResolveCompanionSelection(owner, OstyGroup));
+            }
+
+            var config = SkinService.Config;
+            var hasImpostor = !string.IsNullOrEmpty(config.CompanionImpostorSkinId);
+            var hasProviderVariant = !string.IsNullOrEmpty(config.CompanionProviderVariantId);
+            if (config.CompanionSelectionDecoupled || hasImpostor || hasProviderVariant)
+            {
+                return !hasImpostor && !hasProviderVariant && Allows(OstyGroup, owner);
+            }
+        }
+
+        // Preserve local coupled behavior (including headless fixtures whose synthetic Player
+        // leaves Character.Id unset and dispatches through SkinService.GetDisplayedSelection).
+        return Allows(Body, owner);
+    }
+
+    private static bool AllowsResolvedOsty(SkinCatalog catalog, ResolvedCompanionSelection resolved)
+    {
+        if (resolved.Mode is CompanionSelectionMode.GameDefault or
+            CompanionSelectionMode.ProviderVariant or
+            CompanionSelectionMode.IndependentMod)
+        {
+            return false;
+        }
+
+        var providerId = !string.IsNullOrWhiteSpace(resolved.EffectiveProviderId)
+            ? resolved.EffectiveProviderId
+            : catalog.ResolveVisualProviderId(resolved.ResourceOptionId);
+        if (resolved.FollowsOwnerBody &&
+            (string.IsNullOrWhiteSpace(providerId) ||
+             providerId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase)))
+        {
+            providerId = catalog.ResolveVisualProviderId(resolved.OwnerEffectiveSelection);
+        }
+
+        return !string.IsNullOrWhiteSpace(providerId) && OwnsAppearance(providerId, deferredToImpostor: false);
+    }
+
+    private static bool AllowsOsty(Creature osty)
+    {
+        if (osty.PetOwner is { } owner && MultiplayerSkinSync.IsTeammatePlayer(owner))
+        {
+            var catalog = SkinService.Catalog;
+            if (catalog == null) return true;
+            return AllowsResolvedOsty(
+                catalog,
+                MultiplayerSkinSync.ResolveCompanionSelection(owner, OstyGroup, osty));
+        }
+
+        return Allows(OstyGroup, osty.PetOwner);
+    }
 
     private static bool Allows(string group, Player? player = null)
     {

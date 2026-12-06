@@ -56,8 +56,6 @@ internal static partial class ContextualSkinControls
     private static readonly Dictionary<ulong, Action> RefreshActions = [];
     private static readonly ConditionalWeakTable<Control, CharacterBackgroundHostLayout>
         CharacterBackgroundHostLayouts = new();
-    private static readonly HashSet<string> LoggedMissingMultiplayerIcons =
-        new(StringComparer.OrdinalIgnoreCase);
     private static bool _refreshingMonsterDisplay;
     private static readonly ReloadingReferenceCache<Font> GameFontCache = new();
 
@@ -251,7 +249,6 @@ internal static partial class ContextualSkinControls
             group?.Id ?? character.Id.Entry.ToLowerInvariant(),
             group?.DisplayName ?? character.Title.GetFormattedText(),
             () => Populate(selector, group));
-        RefreshMultiplayerSkinModeButtons(screen);
         if (group != null)
         {
             // 游戏的 SelectCharacter 每次点击都会清空 AnimatedBg 并重新实例化原版背景，
@@ -425,14 +422,12 @@ internal static partial class ContextualSkinControls
         if (existing != null)
         {
             AttachCharacterSelectorDragging(screen, infoPanel, existing);
-            EnsureMultiplayerSkinModePanel(screen, infoPanel);
             return existing;
         }
 
         var selector = BuildSelector();
         screen.AddChild(selector);
         AttachCharacterSelectorDragging(screen, infoPanel, selector);
-        EnsureMultiplayerSkinModePanel(screen, infoPanel);
         ModLocalization.Bind(selector, () => RefreshLocalizedText(selector));
         return selector;
     }
@@ -484,151 +479,6 @@ internal static partial class ContextualSkinControls
         selector.OffsetRight = placement.OffsetRight;
         selector.OffsetBottom = placement.OffsetBottom;
         selector.ZIndex = placement.Host == CharacterSelectorHost.Screen ? 20 : 0;
-    }
-
-    private const string MultiplayerSkinModePanelName = "MultiplayerSkinModePanel";
-    private const string MultiplayerSkinModeMeta = "sts2_skin_mode";
-
-    // Three mutually exclusive choices replaced the old send/receive checkboxes. Exactly one is
-    // always active, so a player can never end up with a configuration where nothing works and
-    // does not have to reason about two independent directions.
-    private static void EnsureMultiplayerSkinModePanel(
-        Control screen,
-        Control infoPanel)
-    {
-        var panel = infoPanel.GetNodeOrNull<VBoxContainer>(MultiplayerSkinModePanelName);
-        if (!IsMultiplayerCharacterSelect(screen))
-        {
-            if (panel != null)
-            {
-                panel.Visible = false;
-            }
-            return;
-        }
-
-        if (panel == null)
-        {
-            panel = new VBoxContainer
-            {
-                Name = MultiplayerSkinModePanelName,
-                AnchorLeft = 0.5f,
-                AnchorTop = 0f,
-                AnchorRight = 0.5f,
-                AnchorBottom = 0f,
-                OffsetLeft = -260f,
-                OffsetTop = -212f,
-                OffsetRight = 260f,
-                OffsetBottom = -92f,
-                Alignment = BoxContainer.AlignmentMode.Begin
-            };
-            panel.AddThemeConstantOverride("separation", 2);
-            AddMultiplayerSkinModeRow(panel, ModText.MultiplayerSkinModeVanilla, MultiplayerSkinMode.Vanilla);
-            AddMultiplayerSkinModeRow(panel, ModText.MultiplayerSkinModeShared, MultiplayerSkinMode.Shared);
-            AddMultiplayerSkinModeRow(panel, ModText.MultiplayerSkinModeMine, MultiplayerSkinMode.Mine);
-            infoPanel.AddChild(panel);
-        }
-
-        panel.Visible = true;
-        SyncMultiplayerSkinModeButtons(panel);
-    }
-
-    private static void AddMultiplayerSkinModeRow(
-        VBoxContainer panel,
-        ModText text,
-        MultiplayerSkinMode mode)
-    {
-        var toggle = new CheckButton
-        {
-            Name = "MultiplayerSkinMode" + mode,
-            CustomMinimumSize = new Vector2(0f, 36f),
-            Alignment = HorizontalAlignment.Center,
-            MouseDefaultCursorShape = Control.CursorShape.PointingHand,
-            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
-        };
-        toggle.SetMeta(MultiplayerSkinModeMeta, (int)mode);
-        toggle.AddThemeColorOverride("font_color", new Color("fff6e2"));
-        toggle.AddThemeColorOverride("font_hover_color", Colors.White);
-        toggle.AddThemeColorOverride("font_pressed_color", new Color("efc850"));
-        toggle.AddThemeColorOverride("font_outline_color", new Color("332f27"));
-        toggle.AddThemeConstantOverride("outline_size", 3);
-        toggle.AddThemeFontSizeOverride("font_size", 18);
-        // The game theme draws a big white box for a toggled button; these rows are a radio group,
-        // so only the little round indicator should change when one of them is active.
-        foreach (var state in new[] { "normal", "hover", "pressed", "hover_pressed", "focus", "disabled" })
-        {
-            toggle.AddThemeStyleboxOverride(state, new StyleBoxEmpty());
-        }
-        toggle.AddThemeConstantOverride("icon_max_width", 26);
-        if (GameFont != null)
-        {
-            toggle.AddThemeFontOverride("font", GameFont);
-        }
-
-        toggle.Toggled += pressed => OnMultiplayerSkinModeToggled(toggle, mode, pressed);
-        panel.AddChild(toggle);
-        ModLocalization.Bind(toggle, () =>
-        {
-            toggle.Text = ModLocalization.Get(text);
-            toggle.TooltipText = ModLocalization.Get(DescribeMode(text));
-        });
-    }
-
-    private static ModText DescribeMode(ModText text) => text switch
-    {
-        ModText.MultiplayerSkinModeVanilla => ModText.MultiplayerSkinModeVanillaHint,
-        ModText.MultiplayerSkinModeShared => ModText.MultiplayerSkinModeSharedHint,
-        _ => ModText.MultiplayerSkinModeMineHint
-    };
-
-    private static void OnMultiplayerSkinModeToggled(
-        CheckButton toggle,
-        MultiplayerSkinMode mode,
-        bool pressed)
-    {
-        if (toggle.GetParent() is not VBoxContainer panel)
-        {
-            return;
-        }
-
-        if (!pressed)
-        {
-            // The active choice can not be switched off, otherwise the player would end up with
-            // no mode selected at all.
-            toggle.SetPressedNoSignal(SkinService.GetMultiplayerSkinMode() == mode);
-            return;
-        }
-
-        SkinService.SetMultiplayerSkinMode(mode);
-        SyncMultiplayerSkinModeButtons(panel);
-    }
-
-    private static void SyncMultiplayerSkinModeButtons(VBoxContainer panel)
-    {
-        if (!GodotObject.IsInstanceValid(panel))
-        {
-            return;
-        }
-
-        var active = (int)SkinService.GetMultiplayerSkinMode();
-        foreach (var toggle in panel.GetChildren().OfType<CheckButton>())
-        {
-            toggle.SetPressedNoSignal(toggle.GetMeta(MultiplayerSkinModeMeta, active).AsInt32() == active);
-        }
-    }
-
-    private static void RefreshMultiplayerSkinModeButtons(Control screen)
-    {
-        var panel = screen.GetNodeOrNull<VBoxContainer>("InfoPanel/" + MultiplayerSkinModePanelName);
-        if (panel == null)
-        {
-            return;
-        }
-
-        panel.Visible = IsMultiplayerCharacterSelect(screen);
-        if (panel.Visible)
-        {
-            SyncMultiplayerSkinModeButtons(panel);
-        }
     }
 
     private static HBoxContainer EnsureMonsterSelector(NBestiary screen)
@@ -815,14 +665,6 @@ internal static partial class ContextualSkinControls
         {
             selector.Visible = false;
         }
-
-        var modePanel = screen.GetNodeOrNull<Control>(
-            $"InfoPanel/{MultiplayerSkinModePanelName}");
-        if (modePanel != null)
-        {
-            modePanel.Visible = false;
-        }
-
     }
 
     internal static bool ShouldIgnoreBackgroundMute(NMuteInBackgroundHandler handler, int notification)
@@ -3320,6 +3162,70 @@ internal static partial class ContextualSkinControls
     [GeneratedRegex("[^a-zA-Z0-9]")]
     private static partial Regex NonAlphanumericRegex();
 
+    internal sealed record CombatVisualProvenance(Creature? TargetCreature, string ProviderId);
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NCreatureVisuals, CombatVisualProvenance>
+        ManagedCombatVisualOwners = new();
+
+    internal static void MarkManagedCombatVisual(
+        NCreatureVisuals? visuals,
+        Creature? targetCreature,
+        string? providerId)
+    {
+        if (visuals == null)
+        {
+            return;
+        }
+
+        if (GodotObject.IsInstanceValid(visuals))
+        {
+            visuals.SetMeta(ManagedCombatSceneMeta, true);
+        }
+
+        if (!string.IsNullOrWhiteSpace(providerId))
+        {
+            var behaviorId = ManagedSkinModLoader.ResolveBehaviorProviderId(providerId);
+            ManagedCombatVisualOwners.AddOrUpdate(visuals, new CombatVisualProvenance(targetCreature, behaviorId));
+        }
+    }
+
+    internal static bool TryGetManagedCombatVisualProvenance(
+        NCreatureVisuals? visuals,
+        out CombatVisualProvenance provenance)
+    {
+        if (visuals != null && ManagedCombatVisualOwners.TryGetValue(visuals, out provenance!))
+        {
+            return true;
+        }
+
+        provenance = null!;
+        return false;
+    }
+
+    internal static bool IsManagedCombatVisualValidForCreature(
+        Creature? creature,
+        NCreatureVisuals? visuals)
+    {
+        if (visuals == null)
+        {
+            return false;
+        }
+
+        if (!ManagedCombatVisualOwners.TryGetValue(visuals, out var provenance))
+        {
+            return true;
+        }
+
+        if (provenance.TargetCreature != null && creature != null &&
+            !ReferenceEquals(provenance.TargetCreature, creature))
+        {
+            return false;
+        }
+
+        return creature == null ||
+               MultiplayerSkinSync.DoesProviderOwnCreatureVisual(provenance.ProviderId, creature);
+    }
+
     internal static void ReplaceCreatedVisuals(
         string modelId,
         string? modelTypeName,
@@ -3343,8 +3249,10 @@ internal static partial class ContextualSkinControls
 
         // The independent Osty mod builds the summon's whole body in NCreature._Ready from the node
         // that is already there. Replacing it here deletes that sprite, which is why the summon fell
-        // back to the vanilla body whenever its own skin was selected.
-        if (OstyImpostorCompat.OwnsSummonBody(group.Id))
+        // back to the vanilla body whenever its own skin was selected. Local companion ownership does
+        // not apply when an explicit teammate/per-creature scope owns this companion group.
+        if (MultiplayerSkinSync.GetScopedSelections()?.ContainsKey(group.Id) != true &&
+            OstyImpostorCompat.OwnsSummonBody(group.Id))
         {
             return;
         }
@@ -3425,7 +3333,28 @@ internal static partial class ContextualSkinControls
         Creature creature,
         ref NCreatureVisuals? result, NCreatureVisuals retainedVisuals)
     {
-        if (result == null || MultiplayerSkinSync.GetScopedSelections() == null)
+        if (result == null)
+        {
+            return;
+        }
+
+        var provenanceMismatch = !IsManagedCombatVisualValidForCreature(creature, result);
+        if (provenanceMismatch)
+        {
+            var actualProvider = TryGetManagedCombatVisualProvenance(result, out var provenance)
+                ? provenance.ProviderId
+                : "<unknown>";
+            if (GodotObject.IsInstanceValid(result) && result.HasMeta(ManagedCombatSceneMeta))
+            {
+                result.RemoveMeta(ManagedCombatSceneMeta);
+            }
+            ManagedCombatVisualOwners.Remove(result);
+            ModLog.Warn(
+                "[战斗归属] 拒绝归属不匹配的已管理视觉并回退至目标安全场景：" +
+                MultiplayerSkinSync.FormatCreatureDiagnosticContext(creature, result, actualProvider));
+        }
+
+        if (!provenanceMismatch && MultiplayerSkinSync.GetScopedSelections() == null)
         {
             return;
         }
@@ -3844,14 +3773,61 @@ internal static partial class ContextualSkinControls
         }
     }
 
+    internal enum PortraitSlotKind
+    {
+        RunIcon,
+        RunIconOutline,
+        LobbyIcon
+    }
+
+    internal sealed record ResolvedPlayerPortrait(
+        Texture2D? Texture,
+        string Source,
+        bool ConfirmedOwnership,
+        string GroupId,
+        string SelectedOption,
+        string? BehaviorProviderId);
+
+    internal static Func<string, System.Reflection.Assembly?>? TryResolveProviderAssemblyForPortraitTests;
+
+    [ThreadStatic]
+    private static bool _resolvingScopedPortrait;
+
     internal static void ReplaceCharacterTexture(
         CharacterModel character,
         string resourcePath,
         ref Texture2D result)
     {
-        if (CombatAppearanceBoundary.SkipAppearance) return;
+        if (CombatAppearanceBoundary.SkipAppearance || _resolvingScopedPortrait) return;
         try
         {
+            var isScoped = MultiplayerSkinSync.GetScopedSelections() != null;
+            var slotKind = resourcePath.Contains("outline", StringComparison.OrdinalIgnoreCase)
+                ? PortraitSlotKind.RunIconOutline
+                : PortraitSlotKind.RunIcon;
+            if (isScoped && !resourcePath.Contains("map_marker", StringComparison.OrdinalIgnoreCase))
+            {
+                _resolvingScopedPortrait = true;
+                try
+                {
+                    var scopedPortrait = ResolveScopedCharacterPortrait(
+                        character,
+                        slotKind,
+                        resourcePath,
+                        result,
+                        isScopedOrTeammate: true);
+                    if (scopedPortrait.Texture != null)
+                    {
+                        result = scopedPortrait.Texture;
+                    }
+                    return;
+                }
+                finally
+                {
+                    _resolvingScopedPortrait = false;
+                }
+            }
+
             var group = FindGroup(character.Id.Entry);
 
             // A settings-driven variant ships its own per-variant portrait; the pack's own code would have
@@ -3885,6 +3861,270 @@ internal static partial class ContextualSkinControls
         catch (Exception exception)
         {
             CombatAppearanceBoundary.Warn("头像", exception);
+        }
+    }
+
+    internal static ResolvedPlayerPortrait ResolveScopedCharacterPortrait(
+        CharacterModel character,
+        PortraitSlotKind slotKind,
+        string? canonicalResourcePath = null,
+        Texture2D? fallbackTexture = null,
+        bool isScopedOrTeammate = false)
+    {
+        var group = FindGroup(character.Id.Entry, character.GetType().Name) ??
+                    FindGroup(character.Id.Entry);
+        var groupId = group?.Id ?? character.Id.Entry.ToLowerInvariant();
+        var selectedOption = SkinService.GetDisplayedSelection(groupId);
+        var behaviorProviderId = ResolvePortraitBehaviorProviderId(groupId, selectedOption);
+        var resourcePath = canonicalResourcePath ?? CanonicalImagePath(
+            slotKind == PortraitSlotKind.RunIconOutline
+                ? $"ui/top_panel/character_icon_{character.Id.Entry.ToLowerInvariant()}_outline.png"
+                : $"ui/top_panel/character_icon_{character.Id.Entry.ToLowerInvariant()}.png");
+
+        if (!resourcePath.Contains("map_marker", StringComparison.OrdinalIgnoreCase))
+        {
+            var variantKind = slotKind == PortraitSlotKind.RunIconOutline ? "run_outline" : "run";
+            var authored = TyphlosPresentation.Load(
+                groupId,
+                variantKind == "run_outline" ? "character_icon_fool_outline.png" : "character_icon_fool.png");
+            if ((authored ?? VariantPortraits.Resolve(groupId, variantKind, 1)) is { } variantPortrait)
+            {
+                return new ResolvedPlayerPortrait(
+                    variantPortrait,
+                    authored != null ? "variant_authored" : "variant_portrait",
+                    ConfirmedOwnership: true,
+                    groupId,
+                    selectedOption,
+                    behaviorProviderId);
+            }
+        }
+
+        if (group != null &&
+            SkinService.SelectedSkinProvidesResource(group.Id, resourcePath) &&
+            !SkinService.ShouldDeferCharacterIconResourceToExternalRuntime(group.Id, resourcePath))
+        {
+            try
+            {
+                if (SkinService.GetOrLoadCharacterIconResource(group.Id, resourcePath) is Texture2D pckTexture)
+                {
+                    return new ResolvedPlayerPortrait(
+                        pckTexture,
+                        "selected_pck",
+                        ConfirmedOwnership: true,
+                        groupId,
+                        selectedOption,
+                        behaviorProviderId);
+                }
+            }
+            catch
+            {
+                // Missing optional top-panel icon / outline falls through safely.
+            }
+        }
+
+        if (selectedOption.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+        {
+            var baseTexture = SkinService.TryGetOrLoadBaseCharacterIconResource<Texture2D>(groupId, resourcePath);
+            if (baseTexture != null)
+            {
+                return new ResolvedPlayerPortrait(
+                    baseTexture,
+                    "explicit_base_vanilla",
+                    ConfirmedOwnership: true,
+                    groupId,
+                    selectedOption,
+                    BehaviorProviderId: null);
+            }
+
+            if (fallbackTexture != null)
+            {
+                return new ResolvedPlayerPortrait(
+                    fallbackTexture,
+                    isScopedOrTeammate ? "explicit_base_unverified" : "unscoped_passthrough",
+                    ConfirmedOwnership: false,
+                    groupId,
+                    selectedOption,
+                    BehaviorProviderId: null);
+            }
+
+            return new ResolvedPlayerPortrait(
+                null,
+                "none",
+                ConfirmedOwnership: false,
+                groupId,
+                selectedOption,
+                BehaviorProviderId: null);
+        }
+
+        if (!string.IsNullOrWhiteSpace(behaviorProviderId))
+        {
+            var assembly = TryResolvePortraitAssembly(behaviorProviderId);
+            var getterName = slotKind == PortraitSlotKind.RunIconOutline
+                ? "get_IconOutlineTexture"
+                : "get_IconTexture";
+            if (assembly != null && CharacterStripPortraits.HasTextureGetterCallbacks(assembly, getterName))
+            {
+                var baselineTex =
+                    SkinService.TryGetOrLoadBaseCharacterIconResource<Texture2D>(groupId, resourcePath);
+                var replayed = ReplayPortraitCallback(
+                    groupId,
+                    resourcePath,
+                    assembly,
+                    character,
+                    slotKind,
+                    baselineTex);
+                if (replayed != null && !ReferenceEquals(replayed, baselineTex))
+                {
+                    return new ResolvedPlayerPortrait(
+                        replayed,
+                        "provider_callback",
+                        ConfirmedOwnership: true,
+                        groupId,
+                        selectedOption,
+                        behaviorProviderId);
+                }
+            }
+        }
+
+        if (isScopedOrTeammate || slotKind == PortraitSlotKind.LobbyIcon)
+        {
+            var verifiedVanilla = SkinService.TryGetOrLoadBaseCharacterIconResource<Texture2D>(groupId, resourcePath);
+            if (verifiedVanilla != null)
+            {
+                return new ResolvedPlayerPortrait(
+                    verifiedVanilla,
+                    "verified_vanilla",
+                    ConfirmedOwnership: false,
+                    groupId,
+                    selectedOption,
+                    behaviorProviderId);
+            }
+        }
+
+        return new ResolvedPlayerPortrait(
+            fallbackTexture,
+            fallbackTexture != null
+                ? (isScopedOrTeammate ? "fallback_unverified" : "unscoped_passthrough")
+                : "none",
+            ConfirmedOwnership: false,
+            groupId,
+            selectedOption,
+            behaviorProviderId);
+    }
+
+    internal static ResolvedPlayerPortrait ResolveMultiplayerPlayerPortrait(
+        ulong playerNetId,
+        CharacterModel character,
+        PortraitSlotKind slotKind)
+    {
+        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(playerNetId, character);
+        var isTeammate = MultiplayerSkinSync.IsTeammateNetId(playerNetId);
+        var previousGuard = _resolvingScopedPortrait;
+        _resolvingScopedPortrait = true;
+        try
+        {
+            var resolved = ResolveScopedCharacterPortrait(
+                character,
+                slotKind,
+                canonicalResourcePath: null,
+                fallbackTexture: null,
+                isScopedOrTeammate: isTeammate || scope != null);
+            if (resolved.Texture != null)
+            {
+                return resolved;
+            }
+
+            if (isTeammate)
+            {
+                return resolved;
+            }
+
+            _resolvingScopedPortrait = false;
+            Texture2D? localFallback = slotKind switch
+            {
+                PortraitSlotKind.RunIconOutline => character.IconOutlineTexture,
+                PortraitSlotKind.LobbyIcon => ResolveRunPortrait(character) ?? character.IconTexture,
+                _ => character.IconTexture
+            };
+            return resolved with
+            {
+                Texture = localFallback,
+                Source = localFallback != null ? "local_unscoped_fallback" : "none",
+                ConfirmedOwnership = false
+            };
+        }
+        finally
+        {
+            _resolvingScopedPortrait = previousGuard;
+        }
+    }
+
+    private static string? ResolvePortraitBehaviorProviderId(string groupId, string selectedOption)
+    {
+        if (selectedOption.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var resolved = SkinService.ResolveRuntimeProviderForSelection(groupId, selectedOption);
+        if (!string.IsNullOrWhiteSpace(resolved))
+        {
+            return ManagedSkinModLoader.ResolveBehaviorProviderId(resolved);
+        }
+
+        return TryResolveProviderAssemblyForPortraitTests != null
+            ? ManagedSkinModLoader.ResolveBehaviorProviderId(selectedOption)
+            : null;
+    }
+
+    private static System.Reflection.Assembly? TryResolvePortraitAssembly(string behaviorProviderId)
+    {
+        if (TryResolveProviderAssemblyForPortraitTests is { } testResolver &&
+            testResolver(behaviorProviderId) is { } testAssembly)
+        {
+            return testAssembly;
+        }
+
+        var assembly = ManagedSkinModLoader.GetActiveProviderAssembly(behaviorProviderId);
+        if (assembly == null &&
+            ManagedSkinModLoader.TryGetProviderAssemblyForInspection(behaviorProviderId, out var inspected))
+        {
+            assembly = inspected;
+        }
+
+        return assembly;
+    }
+
+    private static Texture2D? ReplayPortraitCallback(
+        string groupId,
+        string resourcePath,
+        System.Reflection.Assembly assembly,
+        CharacterModel character,
+        PortraitSlotKind slotKind,
+        Texture2D? baseline)
+    {
+        Texture2D? Execute() => slotKind == PortraitSlotKind.RunIconOutline
+            ? CharacterStripPortraits.ReplayRunIconOutline(assembly, character, baseline)
+            : CharacterStripPortraits.ReplayRunIcon(assembly, character, baseline);
+
+        if (SkinService.Catalog == null)
+        {
+            return Execute();
+        }
+
+        try
+        {
+            return SkinService.WithCharacterRuntimeResources(
+                groupId,
+                Array.Empty<string>(),
+                _ => Execute(),
+                includeProviderDependencies: true,
+                nativeFallbackCheckPaths: [resourcePath]);
+        }
+        catch (Exception) when (SkinService.TryLoadBaseCharacterIconResourceForTests != null ||
+                                TryResolveProviderAssemblyForPortraitTests != null)
+        {
+            return Execute();
         }
     }
 
@@ -4055,6 +4295,75 @@ internal static partial class ContextualSkinControls
         }
     }
 
+    internal static void ApplyResolvedMultiplayerPortrait(
+        TextureRect icon,
+        ulong playerNetId,
+        ResolvedPlayerPortrait resolved,
+        CharacterModel? character = null,
+        PortraitSlotKind slotKind = PortraitSlotKind.RunIcon)
+    {
+        if (resolved.ConfirmedOwnership)
+        {
+            ManualTeammatePortrait.Set(icon, playerNetId, resolved.Texture, confirmedOwnership: true, resolved.Source);
+            return;
+        }
+
+        var hadPreviousLock = ManualTeammatePortrait.Clear(icon, out var previousLockedTexture);
+        if (resolved.Texture == null)
+        {
+            return;
+        }
+
+        if (resolved.Source == "verified_vanilla")
+        {
+            var currentTexture = icon.Texture;
+            var canApplyFallback = currentTexture == null ||
+                                   !GodotObject.IsInstanceValid(currentTexture) ||
+                                   (hadPreviousLock && ReferenceEquals(currentTexture, previousLockedTexture)) ||
+                                   IsCurrentTextureFromUnscopedLocalCharacter(playerNetId, character, slotKind, currentTexture);
+            if (canApplyFallback)
+            {
+                icon.Texture = resolved.Texture;
+            }
+            return;
+        }
+
+        icon.Texture = resolved.Texture;
+    }
+
+    private static bool IsCurrentTextureFromUnscopedLocalCharacter(
+        ulong playerNetId,
+        CharacterModel? character,
+        PortraitSlotKind slotKind,
+        Texture2D? currentTexture)
+    {
+        if (character == null || currentTexture == null || !MultiplayerSkinSync.IsTeammateNetId(playerNetId))
+        {
+            return false;
+        }
+
+        var previousGuard = _resolvingScopedPortrait;
+        _resolvingScopedPortrait = false;
+        using var localMask = MultiplayerSkinSync.LocalPlayerNetId is { } localId
+            ? MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(localId, character)
+            : null;
+        try
+        {
+            var localTexture = slotKind == PortraitSlotKind.RunIconOutline
+                ? character.IconOutlineTexture
+                : character.IconTexture;
+            return localTexture != null && ReferenceEquals(currentTexture, localTexture);
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            _resolvingScopedPortrait = previousGuard;
+        }
+    }
+
     private static bool RefreshMultiplayerPlayerStateIcon(NMultiplayerPlayerState state)
     {
         // Prefer the game's already-resolved private field.  During a scene hand-off the
@@ -4073,61 +4382,10 @@ internal static partial class ContextualSkinControls
             return false;
         }
 
-        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, character);
-        ManualTeammatePortrait.Set(icon, player,
-            TryLoadManagedCharacterIconTexture(character) ?? character.IconTexture);
-        return true;
-    }
-
-    private static Texture2D? TryLoadManagedCharacterIconTexture(CharacterModel character)
-    {
-        var group = FindGroup(character.Id.Entry, character.GetType().Name) ??
-                    FindGroup(character.Id.Entry);
-        var path = CanonicalImagePath(
-            "ui/top_panel/character_icon_" + character.Id.Entry.ToLowerInvariant() + ".png");
-        if (group == null ||
-            !SkinService.SelectedSkinProvidesResource(group.Id, path) ||
-            SkinService.ShouldDeferCharacterIconResourceToExternalRuntime(group.Id, path))
-        {
-            return null;
-        }
-
-        try
-        {
-            var resource = SkinService.GetOrLoadCharacterIconResource(group.Id, path);
-            if (resource is Texture2D texture)
-            {
-                return texture;
-            }
-
-            LogMissingMultiplayerIcon(group.Id, path, $"资源类型={resource.GetType().Name}");
-            return null;
-        }
-        catch (Exception exception)
-        {
-            // Some skins intentionally omit a separate top-panel icon.  In that case the
-            // game's current IconTexture (and any provider-specific presentation) is the
-            // correct fallback; do not turn a missing optional icon into a lobby error.
-            LogMissingMultiplayerIcon(group.Id, path, exception.GetBaseException().Message);
-            return null;
-        }
-    }
-
-    private static void LogMissingMultiplayerIcon(string groupId, string path, string detail)
-    {
-        var selection = MultiplayerSkinSync.GetScopedSelection(groupId);
-        if (selection == null || !selection.StartsWith("__online_", StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        var key = groupId + "\n" + selection + "\n" + path;
-        if (LoggedMissingMultiplayerIcons.Add(key))
-        {
-            ModLog.Warn(
-                $"联机皮肤头像未能从安全资源包加载：分组={groupId}，选项={selection}，" +
-                $"路径={path}，原因={detail}。 ");
-        }
+        var resolved = ResolveMultiplayerPlayerPortrait(player.NetId, character, PortraitSlotKind.RunIcon);
+        ApplyResolvedMultiplayerPortrait(icon, player.NetId, resolved, character, PortraitSlotKind.RunIcon);
+        LogResolvedPortraitIfInteresting("HUD", player.NetId, resolved, icon);
+        return resolved.Texture != null;
     }
 
     private static bool RefreshRemoteLobbyPlayerIcon(NRemoteLobbyPlayer node)
@@ -4138,7 +4396,6 @@ internal static partial class ContextualSkinControls
         if (character == null)
             return false;
 
-        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(node.PlayerId, character);
         var icon = AccessTools.Field(typeof(NRemoteLobbyPlayer), "_characterIcon")
                        ?.GetValue(node) as TextureRect ??
                    node.GetNodeOrNull<TextureRect>("%CharacterIcon");
@@ -4150,8 +4407,10 @@ internal static partial class ContextualSkinControls
         // Keep an explicit assignment instead of invoking RefreshVisuals.  RefreshVisuals is
         // also called by the game's lobby callbacks; invoking it here caused a synchronous
         // re-entry loop while the room was being created.
-        icon.Texture = TryLoadManagedCharacterIconTexture(character) ?? ResolveRunPortrait(character) ?? character.IconTexture;
-        return true;
+        var resolved = ResolveMultiplayerPlayerPortrait(node.PlayerId, character, PortraitSlotKind.LobbyIcon);
+        ApplyResolvedMultiplayerPortrait(icon, node.PlayerId, resolved, character, PortraitSlotKind.LobbyIcon);
+        LogResolvedPortraitIfInteresting("Lobby", node.PlayerId, resolved, icon);
+        return resolved.Texture != null;
     }
 
     internal static void RefreshMultiplayerVoteIcons(NMultiplayerVoteContainer container) =>
@@ -4190,13 +4449,32 @@ internal static partial class ContextualSkinControls
                     continue;
                 }
 
-                using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, player.Character);
-                ManualTeammatePortrait.Set(node, player,
-                    TryLoadManagedCharacterIconTexture(player.Character) ?? player.Character.IconTexture);
+                var iconResolved = ResolveMultiplayerPlayerPortrait(
+                    player.NetId,
+                    player.Character,
+                    PortraitSlotKind.RunIcon);
+                ApplyResolvedMultiplayerPortrait(
+                    node,
+                    player.NetId,
+                    iconResolved,
+                    player.Character,
+                    PortraitSlotKind.RunIcon);
+                LogResolvedPortraitIfInteresting("VoteIcon", player.NetId, iconResolved, node);
+
                 var outline = node.GetNodeOrNull<TextureRect>("Outline");
                 if (outline != null && GodotObject.IsInstanceValid(outline))
                 {
-                    outline.Texture = player.Character.IconOutlineTexture;
+                    var outlineResolved = ResolveMultiplayerPlayerPortrait(
+                        player.NetId,
+                        player.Character,
+                        PortraitSlotKind.RunIconOutline);
+                    ApplyResolvedMultiplayerPortrait(
+                        outline,
+                        player.NetId,
+                        outlineResolved,
+                        player.Character,
+                        PortraitSlotKind.RunIconOutline);
+                    LogResolvedPortraitIfInteresting("VoteOutline", player.NetId, outlineResolved, outline);
                 }
                 refreshed++;
             }
@@ -4207,6 +4485,33 @@ internal static partial class ContextualSkinControls
         }
 
         return refreshed;
+    }
+
+    private static void LogResolvedPortraitIfInteresting(
+        string slot,
+        ulong playerNetId,
+        ResolvedPlayerPortrait resolved,
+        TextureRect control)
+    {
+        if (!MultiplayerSkinSync.IsTeammateNetId(playerNetId) && !AppearanceDiagnostics.Enabled)
+        {
+            return;
+        }
+
+        string controlName;
+        try
+        {
+            controlName = control.Name.ToString();
+        }
+        catch
+        {
+            controlName = control.GetType().Name;
+        }
+
+        ModLog.Info(
+            $"[头像解析] slot={slot} playerNetId={playerNetId} group={resolved.GroupId} " +
+            $"selectedOption={resolved.SelectedOption} provider={resolved.BehaviorProviderId ?? "<none>"} " +
+            $"source={resolved.Source} confirmed={resolved.ConfirmedOwnership} control={controlName}。");
     }
 
     internal static void ReplaceCharacterMapMarker(
