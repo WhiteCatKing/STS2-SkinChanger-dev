@@ -4,6 +4,8 @@ When reporting a bug, please attach your game log and the exact list of mods and
 
 Game logs are stored as godot*.log for that session under %APPDATA%\SlayTheSpire2\logs\. If the game crashed, please also include the diagnostic files under %APPDATA%\SlayTheSpire2\Gurio.SkinChanger\diagnostics\.
 
+If you are a mod author: this mod's folder includes the Skin Changer compatibility guide (English: FOR_MOD_AUTHORS.md, Chinese: 皮肤切换器兼容指南_给Mod作者.md), which explains how Skin Changer detects, takes over, and isolates skins. You can hand it to your AI to check compatibility.
+
 ## Update Notes
 
 ### 1.0.44 (Unreleased)
@@ -11,6 +13,21 @@ Game logs are stored as godot*.log for that session under %APPDATA%\SlayTheSpire
 #### New
 - Added a spinning dice badge in the top-right corner of the main menu stacked neatly below the patch notes button and other mod badges; hovering pauses it to show credits, and clicking spins it and opens this panel.
 - Added a bilingual (Chinese/English) update notes panel on the main menu with bug-report guidance, quick buttons for copying the email and opening the logs folder, and full recent release notes.
+- Multiplayer no longer syncs skins: everyone sees all players according to their own local settings, and the "Vanilla / Shared only / Show my skin to teammates" options were removed. You can still change a teammate's skin, position, and size mid-run on your own machine only, and players on old and new versions can play together.
+- Added support for SignatureLib: card categories and individual cards can follow SignatureLib, with alternate art shown properly in the Card Library and the inspect view. When Skin Changer picks the art for a card, the SignatureLib arrows in the inspect view are hidden automatically.
+- Added support for the Solovey Ironclad skin across character select, combat, shops, the Fake Merchant, rest sites, and in-shop switching, without overwriting the author's own settings.
+
+#### Changes
+- Skins and companions picked for a teammate in multiplayer are kept after Save & Quit and Continue.
+- Teammate portraits in multiplayer (top-left, vote icons, and outlines) follow the skin you picked for that teammate.
+- Teammates' Osty now stands next to its owner the same way as in vanilla.
+- The Osty preview on character select now uses the bone hand inside the character skin pack when set to "Follow character skin".
+
+#### Fixes
+- Fixed some skins showing only their name with a vanilla model after continuing a saved run.
+- A skin picked for a teammate is no longer drawn on your own character, and shops no longer show two overlapping looks.
+- When Osty has its own look, the owner's skin no longer hides it on revive or hit, so Osty no longer turns invisible after reviving.
+- Fixed Jerry with a separately chosen Poro showing as a bone hand at rest sites, and Red Hood with vanilla Osty turning back into Poro at rest sites.
 
 ### 1.0.43 (2026-12-02)
 

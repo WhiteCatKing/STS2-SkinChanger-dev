@@ -75,6 +75,15 @@
 - **原版完整性自检跨帧续约按逐帧轮询记录**（`Core/VanillaIntegritySelfCheck.cs`）：预算用完后经一次性 `ProcessFrame` 续约，回调用 `DeferredDispatch.RunTrackedPoll(..., enqueueFrameOverride: CurrentFrame())`，不能用 `WrapCallback`，否则跨 50 帧以上的合法自检会误报连续重入。门禁：`VanillaIntegritySelfCheckTests`。
 - **追加工坊订阅热登记时转移已验证的运行时缓存**（`Core/SkinService.Workshop.cs`、`Core/SkinService.RuntimeSafety.cs`）：新目录发布前先转出暂存所有权，按选择、源文件签名、根资源集合逐项核对后，把 `PreparedRuntimeOverlays` 与 `RelicBundles` 记到新目录名下；验源失败按未命中处理，不重建已热的遗物图集。
 
+1.0.43.40～.49 新增（2026-12-06，拆除联机同步之后）：
+- **联机只按本机显示**：不再收发皮肤同步。每台机器按本机玩家自己的设置显示所有人；观察端给队友的手选（本体 `ManualSelections`、随从 `ManualCompanionSelections`）整局保留，按席位落盘（`MultiplayerRunAppearanceState`）。旧版本发来的消息由 `LegacySkinSyncCompat` 只收不处理。**不要再加任何联机收发**。凡是要按"某个玩家"取外观的地方，都先进入该玩家的选择作用域（`BeginPlayerSelectionScope` / `BeginPlayerSelectionScopeForCharacter`），不能直接读本机配置。门禁 `multiplayer-local-only-sync-removal-and-fixes`、`multiplayer-sync-removal-review-fixes`、`multiplayer-teammate-snapshot-companion-persistence`。
+- **皮肤回调按目标归属执行**：一套皮肤的代码可能在"本机不是这套、只是给队友选了这套"时处于激活状态，奥斯提也可能和主人分开选外观。作者回调作用到的目标（生物、房间槽位）不归这套皮肤时，必须拦截。战斗类走 `EnsureCombatVisualOwnershipGates`（`CreateVisuals`、`_Ready`、`StartReviveAnim`、`AnimShake`、`SetAnimationTrigger`、`GetOstyOffsetFromPlayer`）；商店本机槽位类走 `EnsureMerchantRoomLocalSlotOwnershipGates`。要新增被门控的目标方法，就加进这两处，不要另起一套。门禁 `merchant-room-local-slot-ownership-gate`、`companion-revive-ownership-gate`、`companion-hit-shake-offset-and-inline-wrapper-rebuild`。
+- **给第三方回调本身打补丁后，必须重建目标包装**：作者的短补丁方法会被 .NET Release JIT 内联进 Harmony 生成的目标包装里，只给回调加前置会被绕过。凡是对第三方 Harmony 回调加门控，都要随后调用 `RebuildPatchedTargetWrappers` 重建已挂这个回调的目标方法。
+- **重放主人 `_Ready` 期间保护独立随从**：`ReplaySelectedCreatureNodeReady` 外层的 `CaptureIndependentCompanionGuards` / `RestoreIndependentCompanionGuards` 不能删。
+- **读档先确认资源就绪**：`OnLoadRunEntering` 在进第一个房间前，调用 `EnsureRunCharacterResourcesReadyOnce`，只针对本机角色和队友需要的提供者，逐个激活。不要改回批量激活，也不要在单机正常读档时多做事。门禁 `run-load-resource-readiness-and-teammate-portraits`。
+- **队友头像**：只有确认是那套皮肤自己的头像时，才锁住（`ConfirmedOwnership`）；`verified_vanilla` 不算确认，不能挡回作者自己写入的头像。
+- **异画库箭头**：检视大图里的 `%SignatureSwitch`，只有仲裁结果是 `FollowExternal` 时才可见；判断放在 `NInspectCardScreen.SetCard` 后置（`Priority.Last`），要排在 SignatureLib 自己的后置之后。不要再加别的地方去改这个箭头的显隐。门禁 `inspect-signature-switch-click-and-setcard-sync`。
+
 ## 改完必须做
 
 1. 正式版和测试版**两种引用都构建一次**，都要 0 错误（`AnyCPU`）：
@@ -87,6 +96,8 @@
 5. 动到受保护角色（十字军、贞德、选人背景）或共享加载入口时，加跑 `tools/check-protected-characters.ps1`（真实包回归）。
 6. 改了运行时取数据的路径，要有"用真实目录构建 → 运行时命中"的端到端用例（11-20 卡面缓存就是离线全绿、实机全挂）。
 7. 画面、点击、加载顺序相关的改动，交付时附实机测试步骤（含预期结果），由维护者在游戏里确认后再提交。
+8. 新增的 RuntimeTests 要同时满足**单独运行**（`--test-xxx`）和**完整无参运行**都通过，不能依赖同进程里先跑过的测试留下的静态状态。需要静态构造先执行的，就在测试里显式调用 `RuntimeHelpers.RunClassConstructor`。注册时三处都要加：`Program.cs` 单独入口、`Gate.Run` 行、`tests/required-fixes.json` 条目。
+9. 玩家能看到的改动，同步补进两份公告的「1.0.44（未发布）」（或当时的未发布版本）；影响其他 Mod 作者接入方式的改动，同步更新随包发布的兼容指南（`STS2_Work/workshop_content_1.0.20/` 下的 `FOR_MOD_AUTHORS.md` 和 `皮肤切换器兼容指南_给Mod作者.md`）。
 
 ## 碰到这些要停下来问维护者，不要自己决定
 
