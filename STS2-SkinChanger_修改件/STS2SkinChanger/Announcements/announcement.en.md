@@ -8,7 +8,7 @@ If you are a mod author: this mod's folder includes the Skin Changer compatibili
 
 ## Update Notes
 
-### 1.0.44 (Unreleased)
+### 1.0.44 (2026-12-06)
 
 #### New
 - Added a spinning dice badge in the top-right corner of the main menu stacked neatly below the patch notes button and other mod badges; hovering pauses it to show credits, and clicking spins it and opens this panel.

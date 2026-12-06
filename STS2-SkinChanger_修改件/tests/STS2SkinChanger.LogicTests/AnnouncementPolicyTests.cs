@@ -132,9 +132,9 @@ internal static class AnnouncementPolicyTests
                 $"第 {i} 个版本的中英条目数应一致且非空（zh={zhBullets}, en={enBullets}）。");
         }
 
-        // 2. 标签顺序跟文件顺序一致（最新在前），并只剥离日期括号保留「未发布 / Unreleased」。
-        string[] expectedZhTabs = ["1.0.44（未发布）", "1.0.43", "1.0.42", "1.0.41"];
-        string[] expectedEnTabs = ["1.0.44 (Unreleased)", "1.0.43", "1.0.42", "1.0.41"];
+        // 2. 标签顺序跟文件顺序一致（最新在前），版本标签剥离日期括号。
+        string[] expectedZhTabs = ["1.0.44", "1.0.43", "1.0.42", "1.0.41"];
+        string[] expectedEnTabs = ["1.0.44", "1.0.43", "1.0.42", "1.0.41"];
         Require(
             zhPages.Versions.Select(v => v.TabLabel).SequenceEqual(expectedZhTabs),
             "中文版本标签顺序或文案不符合预期：" + string.Join(", ", zhPages.Versions.Select(v => v.TabLabel)));
@@ -142,6 +142,8 @@ internal static class AnnouncementPolicyTests
             enPages.Versions.Select(v => v.TabLabel).SequenceEqual(expectedEnTabs),
             "英文版本标签顺序或文案不符合预期：" + string.Join(", ", enPages.Versions.Select(v => v.TabLabel)));
         Require(
+            zhPages.Versions[0].Heading == "1.0.44（2026-12-06）" &&
+            enPages.Versions[0].Heading == "1.0.44 (2026-12-06)" &&
             zhPages.Versions[1].Heading == "1.0.43（2026-12-02）" &&
             enPages.Versions[1].Heading == "1.0.43 (2026-12-02)",
             "版本正文完整标题必须保留发布日期。");
