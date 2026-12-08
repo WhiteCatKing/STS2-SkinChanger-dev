@@ -31,7 +31,7 @@ internal static class FrameworkModelPreview
         if (container == null || selector is not Control control) return false;
         var groupId = ContextualSkinControls.FindGroup(character.Id.Entry, character.GetType().Name)?.Id;
         var identity = groupId == null ? (CharacterAppearanceIdentity?)null : SkinService.CaptureCharacterAppearance(groupId);
-        var scenePath = groupId != null
+        var scenePath = groupId != null && SkinService.Catalog?.HasModCharacterSkins(groupId) != true
             ? ContextualSkinControls.CanonicalScenePath("creature_visuals/" + character.Id.Entry.ToLowerInvariant())
             : (string)AccessTools.PropertyGetter(typeof(CharacterModel), "VisualsPath").Invoke(character, null)!;
         FrameworkPreviewSurface? staged = null;

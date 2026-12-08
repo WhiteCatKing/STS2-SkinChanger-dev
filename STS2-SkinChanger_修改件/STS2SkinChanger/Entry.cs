@@ -17,7 +17,7 @@ public static class Entry
     // Four-part versions are kept out of the game's manifest version field because older
     // loaders only accept three-part SemanticVersion values. This marker is embedded in the
     // assembly and printed at startup so an internal deployment can be identified unambiguously.
-    public const string InternalTestVersion = "1.0.44.0";
+    public const string InternalTestVersion = "1.0.44.4";
 
     public static bool IsSelfModId(string? modId) =>
         modId != null &&
@@ -29,9 +29,10 @@ public static class Entry
         MlmLauncherUiCompat.Install();
         MlmEarlyLoadOrderGuard.Check();
         var assembly = typeof(Entry).Assembly;
+        var fileVersion = assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version;
         ModLog.Info(
             $"内测版本 {InternalTestVersion}；程序集={assembly.GetName().Name} " +
-            $"{assembly.GetName().Version}；路径={assembly.Location}");
+            $"{assembly.GetName().Version}；文件版本={fileVersion}；路径={assembly.Location}");
         ModPrivateDependencyResolver.Install(ModLog.Info);
         MlmAssemblyContextCompat.Install();
         StartupWatchdog.Begin();

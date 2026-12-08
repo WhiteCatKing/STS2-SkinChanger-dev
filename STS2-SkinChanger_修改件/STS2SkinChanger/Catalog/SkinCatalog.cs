@@ -153,6 +153,7 @@ internal sealed partial class SkinCatalog : IDisposable
         _baselineIndexes = baselineIndexes;
         _cosmeticIndexes = cosmeticIndexes;
         _groups = groups.ToList();
+        _modCharacterSkins = ScanModCharacterSkins(mods);
         _characterAppearanceGroupIds = baselineIndexes
             .SelectMany(index => index.Assets.Keys)
             .Select(TryGetUnambiguousCharacterGroup)
@@ -857,6 +858,8 @@ internal sealed partial class SkinCatalog : IDisposable
             .Where(mod => !string.Equals(mod.ResourceNamespaceId, "CznStyleUI", StringComparison.OrdinalIgnoreCase))
             .ToList();
         var providers = new List<SkinProviderProbe>();
+        var modCharacterProviderIds = ScanModCharacterSkins(modList)
+            .Select(skin => skin.ProviderId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var importedToSource = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var baselineIndexes = new List<PckResourceIndex>();
         try
@@ -920,6 +923,12 @@ internal sealed partial class SkinCatalog : IDisposable
                 }
 
                 var visualGroups = 0;
+                if (modCharacterProviderIds.Contains(mod.Id))
+                {
+                    providers.Add(new SkinProviderProbe(mod.Id, mod.RootPath, 1, 0, 0, 0, 0, false,
+                        mod.ResourceNamespaceId));
+                    continue;
+                }
                 var cardAssets = 0;
                 var cardPresentations = 0;
                 var managedScriptCount = 0;
@@ -2378,10 +2387,10 @@ internal sealed partial class SkinCatalog : IDisposable
     {
         var group = Groups.FirstOrDefault(candidate =>
             candidate.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase));
-        return group != null && CharacterSkinCompositionPolicy.CanComposeCharacterGroup(
+        return group != null && (CharacterSkinCompositionPolicy.CanComposeCharacterGroup(
             _characterAppearanceGroupIds.Contains(group.Id),
             group.Options.Any(IsCharacterAppearanceOption),
-            group.Options.Any(option => option.IsRuntimeProvider));
+            group.Options.Any(option => option.IsRuntimeProvider)) || HasModCharacterSkins(group.Id));
     }
 
     public bool IsFullRuntimeProviderFullySelected(
@@ -10458,6 +10467,7 @@ internal sealed record SkinModDescriptor(
     bool HasDll = false,
     string? ManifestId = null)
 {
+    public IReadOnlyList<string>? Dependencies { get; init; }
     public string ResourceNamespaceId => ManifestId ?? Id;
 }
 

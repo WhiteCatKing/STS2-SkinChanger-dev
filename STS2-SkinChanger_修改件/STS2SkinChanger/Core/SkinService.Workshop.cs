@@ -76,6 +76,7 @@ internal static partial class SkinService
             lock (Sync)
             {
                 if (!ReferenceEquals(Catalog, baseline) || !WorkshopSourcesUnchanged()) return WorkshopLoadReason.ChangedFiles;
+                foreach (var character in ModelDb.AllCharacters) staged.BindModCharacterSkins(character);
                 staged.SynchronizeCharacterSkinCompositions(Config.CharacterSkinCompositions);
                 var previousConfig = Config;
                 var nextConfig = Config.CloneForBundleTransaction();

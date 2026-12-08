@@ -348,7 +348,8 @@ partial class SkinService
         string groupId,
         string effectiveOption)
     {
-        if (effectiveOption.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
+        if (effectiveOption.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) ||
+            catalog.GetModCharacterSkin(groupId, effectiveOption) != null)
         {
             return null;
         }

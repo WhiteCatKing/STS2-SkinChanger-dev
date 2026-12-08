@@ -1197,7 +1197,11 @@ internal static partial class SkinService
                             : null,
                         ManagedSkinModLoader.ShouldTreatAsGameplayBaseline(mod, loadedMods),
                         mod.path,
-                        mod.manifest.hasDll))
+                        mod.manifest.hasDll)
+                    {
+                        Dependencies = ManagedSkinModLoader.ReadDependencyIds(
+                            mod.manifest.dependencies?.Select(dependency => dependency.id))
+                    })
                     .Select(IndependentFoolSkinContract.Normalize)
                     .ToArray();
 
@@ -1516,6 +1520,7 @@ internal static partial class SkinService
             var preparedRelicBundles = 0;
             foreach (var character in ModelDb.AllCharacters)
             {
+                catalog.BindModCharacterSkins(character);
                 var groupId = character.Id.Entry.ToLowerInvariant();
                 var group = catalog.Groups.FirstOrDefault(candidate =>
                     candidate.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase));
@@ -4847,6 +4852,7 @@ internal static partial class SkinService
     {
         lock (Sync)
         {
+            if (UsesModCharacterNativeVisuals(groupId)) return false;
             var option = FindVisualOption(groupId, GetVisualSelection(groupId));
             return CharacterCombatSceneInstantiationPolicy.ShouldOwnCanonicalSceneInstantiation(
                 option == null || option.Id.Equals(
@@ -4871,6 +4877,11 @@ internal static partial class SkinService
     {
         lock (Sync)
         {
+            if (UsesModCharacterNativeVisuals(groupId))
+            {
+                visuals = null!;
+                return false;
+            }
             var option = FindVisualOption(groupId, GetVisualSelection(groupId));
             var hasManagedCombatScene = option?.FrameworkContract?
                                             .CharacterResources.ContainsKey("CombatVisual") == true ||
@@ -5900,7 +5911,8 @@ internal static partial class SkinService
             // whose pack was promoted for this scene, so its CreateVisuals postfix has to run here
             // even when another group (the summon) picks a different pack. Otherwise Orchis kept the
             // vanilla head flame on the player model.
-            var allowed = catalog?.IsRuntimeProviderOption(groupId, selection) == true;
+            var allowed = catalog?.IsRuntimeProviderOption(groupId, selection) == true &&
+                          catalog.GetModCharacterSkin(groupId, selection) == null;
             providerId = allowed ? catalog!.ResolveVisualProviderId(selection) : null;
         }
 
@@ -10519,6 +10531,16 @@ internal static partial class SkinService
         if (CharacterIconCache.TryGetValue(key, out var cached) && GodotObject.IsInstanceValid(cached))
         {
             return cached;
+        }
+
+        if (Catalog.HasModCharacterSkins(groupId) && (selection == SkinCatalog.BaseOptionId ||
+            Catalog.GetModCharacterSkin(groupId, selection) is not null))
+        {
+            var looseIcon = locked ? null : Catalog.GetModCharacterSkin(groupId, selection)?.IconPath;
+            if (looseIcon == null) return null;
+            var texture = LoadModCharacterTexture(looseIcon);
+            if (texture != null) CharacterIconCache[key] = texture;
+            return texture;
         }
 
         var id = characterId.ToLowerInvariant();

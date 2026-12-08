@@ -4392,7 +4392,15 @@ internal static class ManagedSkinModLoader
     public static void ApplySelectedVisualPostfix(
         string providerId,
         object model,
-        ref NCreatureVisuals visuals)
+        ref NCreatureVisuals visuals) =>
+        ApplyVisualPostfix(providerId, model, ref visuals, allowedCallbacks: null);
+
+    internal static void ApplyModCharacterVisualPostfix(
+        ModCharacterSkin skin, CharacterModel model, ref NCreatureVisuals visuals) =>
+        ApplyVisualPostfix(skin.ProviderId, model, ref visuals, skin.VisualCallbacks);
+
+    private static void ApplyVisualPostfix(
+        string providerId, object model, ref NCreatureVisuals visuals, IReadOnlySet<string>? allowedCallbacks)
     {
         if (!ProviderAssemblies.TryGetValue(providerId, out var provider) ||
             !GodotObject.IsInstanceValid(visuals))
@@ -4417,6 +4425,9 @@ internal static class ManagedSkinModLoader
             foreach (var postfix in postfixes.Where(candidate =>
                          candidate.TargetType.IsInstanceOfType(model)))
             {
+                if (allowedCallbacks != null &&
+                    !allowedCallbacks.Contains(postfix.Method.DeclaringType?.FullName + "." + postfix.Method.Name))
+                    continue;
                 InvokeVisualPostfix(provider, postfix, model, ref visuals);
             }
         }
@@ -6604,8 +6615,14 @@ internal static class ManagedSkinModLoader
                 requiredByAnotherMod,
                 exposesSelectableCosmetics),
             mod.path,
-            manifest.hasDll);
+            manifest.hasDll)
+        {
+            Dependencies = ReadDependencyIds(manifest.dependencies?.Select(dependency => dependency.id))
+        };
     }
+
+    internal static string[]? ReadDependencyIds(IEnumerable<string?>? ids) =>
+        ids?.OfType<string>().Where(id => !string.IsNullOrWhiteSpace(id)).ToArray();
 
     public static bool ShouldTreatAsGameplayBaseline(Mod mod, IEnumerable<Mod> mods)
     {

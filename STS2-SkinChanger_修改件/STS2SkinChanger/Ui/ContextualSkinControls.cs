@@ -200,6 +200,7 @@ internal static partial class ContextualSkinControls
 
     public static void ShowCharacter(Control screen, CharacterModel character)
     {
+        SkinService.BindModCharacterSkins(character);
         CharacterSelectScreenAccess.EnsureHost(screen);
         OstyModelPreviewControls.BindCharacter(screen, character.Id.Entry);
         if (!OstyModelPreviewControls.IsAllowed(screen))
@@ -2016,10 +2017,14 @@ internal static partial class ContextualSkinControls
         RestoreCharacterBackgroundHostLayout(screen);
         RestoreCharacterInfoText(screen, character);
 
-        if (ShouldSkipExternalRuntimeRedirect(groupId))
+        var rebuiltModCharacter = TryRebuildModCharacterDisplay(screen, character, groupId);
+        if (rebuiltModCharacter || ShouldSkipExternalRuntimeRedirect(groupId))
         {
-            RebuildRuntimeProviderCharacterDisplay(screen, character);
-            ReplaySelectedCharacterPresentation(screen, character, groupId);
+            if (!rebuiltModCharacter)
+            {
+                RebuildRuntimeProviderCharacterDisplay(screen, character);
+                ReplaySelectedCharacterPresentation(screen, character, groupId);
+            }
             RefreshLocalLobbyAvatar(screen);
             if (!CharacterModelPreviewControls.BindNow(screen, character))
                 throw new AppearanceResourceUnavailableException("角色预览尚未就绪，停止提交不完整外观。");
@@ -3242,7 +3247,8 @@ internal static partial class ContextualSkinControls
         }
 
         var group = FindGroup(modelId, modelTypeName);
-        if (group == null || ShouldSkipExternalRuntimeRedirect(group.Id))
+        if (group == null || ShouldSkipExternalRuntimeRedirect(group.Id) ||
+            SkinService.UsesModCharacterNativeVisuals(group.Id))
         {
             return;
         }
@@ -3402,6 +3408,12 @@ internal static partial class ContextualSkinControls
     {
         if (visuals == null) return;
         var result = visuals;
+        if (creature.Player?.Character is { } character &&
+            FindGroup(character.Id.Entry, character.GetType().Name) is { } group &&
+            MultiplayerSkinSync.GetScopedSelection(group.Id) != null)
+        {
+            SkinService.TryApplyModCharacterVisualPostfix(group.Id, character, ref result);
+        }
         ApplySelectedProviderVisualPostfix(
             creature.ModelId.Entry,
             creature.Player?.Character.GetType().Name ?? creature.Monster?.GetType().Name,
@@ -4766,6 +4778,7 @@ internal static class CharacterVisualResultPatch
         var candidate = original;
         try
         {
+            SkinService.BindModCharacterSkins(__instance);
             var group = ContextualSkinControls.FindGroup(
                 __instance.Id.Entry,
                 __instance.GetType().Name);
@@ -4789,6 +4802,10 @@ internal static class CharacterVisualResultPatch
                 }
             }
 
+            if (group != null && SkinService.TryApplyModCharacterVisualPostfix(group.Id, __instance, ref candidate))
+            {
+                return;
+            }
             var canonicalPath = ContextualSkinControls.CanonicalScenePath(
                 "creature_visuals/" + __instance.Id.Entry.ToLowerInvariant());
             // A provider can resolve its own sub-variant by patching CharacterModel.VisualsPath.

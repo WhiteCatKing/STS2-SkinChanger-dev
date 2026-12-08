@@ -1368,6 +1368,8 @@ internal static class MerchantRuntimeAppearance
         error = null;
         if (MultiplayerMerchantPlayerVisualIsolationPatch.RequiresNativeCharacterCreation([player]))
         {
+            if (ModCharacterRoomAppearance.TryRefreshMerchant(player, groupId, out refreshedVisual))
+                return true;
             error = "custom character merchant visuals remain owned by their native provider";
             return false;
         }

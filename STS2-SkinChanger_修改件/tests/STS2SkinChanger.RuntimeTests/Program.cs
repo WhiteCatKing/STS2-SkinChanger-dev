@@ -858,6 +858,24 @@ if (args.Length == 1 && args[0] == "--test-appearance-revival-random-exclusion")
     return;
 }
 
+if (args.Length == 1 && args[0] == "--test-mod-character-skins")
+{
+    ModCharacterSkinFixtures.ModCharacterSkinTests.Run();
+    return;
+}
+
+if (args.Length == 3 && args[0] == "--audit-mod-character-skin")
+{
+    ModCharacterSkinFixtures.ModCharacterSkinTests.Audit(args[1], args[2]);
+    return;
+}
+
+if (args.Length == 3 && args[0] == "--audit-ljhcx-embedded-bridges")
+{
+    LjhcxSkinCompatTests.AuditEmbeddedBridges(args[1], args[2]);
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--test-random-character-skins")
 {
     RandomCharacterSkinTests.Run();
@@ -1103,6 +1121,7 @@ Gate.Run("ManagedCardPortraitTests", () => ManagedCardPortraitTests.Run());
 Gate.Run("RandomCharacterSkinTests", () => RandomCharacterSkinTests.Run());
 Gate.Run("PresentationNodeOwnershipTests", () => PresentationNodeOwnershipTests.Run());
 Gate.Run("AppearanceRevivalTests", () => AppearanceRevivalTests.Run());
+Gate.Run("ModCharacterSkinTests", ModCharacterSkinFixtures.ModCharacterSkinTests.Run);
 Gate.Run("RandomSkinExclusionTests", () => RandomSkinExclusionTests.Run());
 Gate.Run("RenderedPreviewFramingTests", () => RenderedPreviewFramingTests.Run());
 Gate.Run("FrameworkSelectorCycleTests", () => FrameworkSelectorCycleTests.Run());
@@ -1165,12 +1184,12 @@ Gate.Run("LoadOrderSafetyTests", () => LoadOrderSafetyTests.Run());
 Gate.Run("LoadOrderRiskNoticeTests", () => LoadOrderRiskNoticeTests.Run());
 Gate.Run("EntryPatchIsolationTests", () => EntryPatchIsolationTests.Run());
 var declaredVersion = Version.Parse(Entry.InternalTestVersion);
-var expectedAssemblyVersion = new Version(
-    declaredVersion.Major, declaredVersion.Minor, declaredVersion.Build,
-    Math.Max(0, declaredVersion.Revision));
-if (typeof(Entry).Assembly.GetName().Version != expectedAssemblyVersion)
+var skinChangerAssembly = typeof(Entry).Assembly;
+var expectedApiVersion = new Version(declaredVersion.Major, declaredVersion.Minor, declaredVersion.Build, 0);
+if (skinChangerAssembly.GetName().Version != expectedApiVersion ||
+    skinChangerAssembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version != Entry.InternalTestVersion)
 {
-    throw new InvalidOperationException("启动日志的内测版本必须与实际程序集版本一致，避免误报旧部署版本。");
+    throw new InvalidOperationException("程序集必须保留公开接口版本，文件版本必须与启动日志的内测版本一致。");
 }
 
 var managedModListPatchType = typeof(Entry).Assembly.GetType(

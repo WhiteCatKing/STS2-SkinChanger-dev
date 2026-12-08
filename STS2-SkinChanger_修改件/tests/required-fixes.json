@@ -1007,5 +1007,15 @@
     "tests": [
       { "suite": "Runtime", "name": "MultiplayerConfigMigrationTests", "args": "--test-multiplayer-config-migration" }
     ]
+  },
+  {
+    "id": "mod-character-skin-binding",
+    "title": "将独立 DLL 皮肤绑定到实际角色 ID，已有分组优先，默认选项移除皮肤路由",
+    "since": "1.0.44.1",
+    "symbols": ["SkinCatalog.BindModCharacterSkins", "SkinService.GetSelectedModCharacterSkin"],
+    "tests": [
+      { "suite": "Runtime", "name": "ModCharacterSkinTests", "args": "--test-mod-character-skins" },
+      { "suite": "Runtime", "name": "LjhcxSkinCompatTests", "args": "--audit-ljhcx-embedded-bridges", "requiresExternalPack": true }
+    ]
   }
 ]

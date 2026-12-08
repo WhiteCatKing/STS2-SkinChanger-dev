@@ -4,7 +4,9 @@ using System.Text.Json;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Characters;
+using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using STS2SkinChanger;
 using STS2SkinChanger.Catalog;
@@ -22,6 +24,54 @@ internal static class LjhcxSkinCompatTests
     }
 
     private static bool SkipLog() => false;
+
+    internal static void AuditEmbeddedBridges(string soloveyDll, string seoYoonDll)
+    {
+        var changer = typeof(Entry).Assembly;
+        Require(changer.GetName().Version == new Version(1, 0, 44, 0),
+            "当前两款作者 DLL 只接受程序集版本 1.0.44.0。");
+        Audit(soloveyDll, "SoloveyIroncladSkin", "ironclad", builtInRegistration: true);
+        Audit(seoYoonDll, "SeoYoonSilentSkin", "silent", builtInRegistration: false);
+
+        void Audit(string path, string manifest, string group, bool builtInRegistration)
+        {
+            var bridge = Assembly.LoadFrom(Path.GetFullPath(path))
+                .GetType("LJHcX.SkinChangerIntegration.SkinChangerBridge", throwOnError: true)!;
+            var skinType = bridge.GetNestedType("Skin", BindingFlags.NonPublic)!;
+            var skin = Activator.CreateInstance(skinType, nonPublic: true)!;
+            void Set(string property, object value) => skinType.GetProperty(property)!.SetValue(skin, value);
+            Set("ManifestId", manifest);
+            Set("GroupId", group);
+            Set("OwnsCharacter", (Func<CharacterModel, bool>)(_ => true));
+            Set("IsEnabledInAuthorSettings", (Func<bool, bool>)(_ => true));
+            Set("UsesBuiltInRegistration", builtInRegistration);
+            Set("RefreshSelectionScreen", (Action<Control>)(_ => { }));
+            Set("AttachCombat", (Action<NCreature>)(_ => { }));
+            if (!builtInRegistration)
+            {
+                Set("SelectionPortrait", (Func<Texture2D, Texture2D>)(texture => texture));
+                Set("PlayerPortrait", (Func<Texture2D, Texture2D>)(texture => texture));
+                Set("AddPreview", (Action<NCreatureVisuals>)(_ => { }));
+                Set("AttachShop", (Action<Node, Player, float>)((_, _, _) => { }));
+            }
+
+            var connectionType = bridge.GetNestedType("Connection", BindingFlags.NonPublic)!;
+            var connection = connectionType.GetConstructor(
+                BindingFlags.Instance | BindingFlags.NonPublic, null, [typeof(Assembly), skinType], null)!
+                .Invoke([changer, skin]);
+            try
+            {
+                AccessTools.DeclaredMethod(connectionType, "Install").Invoke(connection, null);
+                var rebuild = AccessTools.DeclaredMethod(typeof(ContextualSkinControls), "RebuildCharacterDisplay");
+                Require(Harmony.GetPatchInfo(rebuild)?.Postfixes.Any(patch =>
+                    patch.owner == manifest + ".embedded-skin-changer" &&
+                    patch.PatchMethod.Name == "AfterSelectionRebuild") == true,
+                    $"实际作者包 {manifest} 应能挂上选角背景刷新回调。");
+            }
+            finally { AccessTools.DeclaredMethod(connectionType, "Rollback").Invoke(connection, null); }
+            Console.WriteLine($"{manifest}: embedded selection and appearance hooks installed.");
+        }
+    }
 
     internal static void Run()
     {

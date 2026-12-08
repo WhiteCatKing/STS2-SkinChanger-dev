@@ -10,6 +10,22 @@ If you are a mod author: this mod's folder includes the Skin Changer compatibili
 
 ### 1.0.44 (2026-12-06)
 
+#### 1.0.44.4 (test build)
+
+- Fixed the scene used when restoring a modded character's default body in combat. The Hornet skin now plays its hit reaction and displays its idle model at shops and rest sites.
+
+#### 1.0.44.3 (test build)
+
+- Verified the standalone bridge for Solovey and Seo Yoon. It handles compatibility checks for existing skins and keeps their original presentation callbacks.
+
+#### 1.0.44.2 (test build)
+
+- Restored the embedded Solovey and Seo Yoon integrations. Standalone skins for modded characters use their own character groups, with existing groups taking precedence.
+
+#### 1.0.44.1 (test build)
+
+- Compatible standalone DLL skins for modded characters such as Hornet appear in that character's own dropdown. Selecting Game Default restores the character's original model, background, and selection icon.
+
 #### New
 - Added a spinning dice badge in the top-right corner of the main menu stacked neatly below the patch notes button and other mod badges; hovering pauses it to show credits, and clicking spins it and opens this panel.
 - Added a bilingual (Chinese/English) update notes panel on the main menu with bug-report guidance, quick buttons for copying the email and opening the logs folder, and full recent release notes.

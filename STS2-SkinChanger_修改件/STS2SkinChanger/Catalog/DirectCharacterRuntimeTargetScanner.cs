@@ -293,6 +293,25 @@ internal static class DirectCharacterRuntimeTargetScanner
         }
     }
 
+    internal static IEnumerable<string> ReadStrings(MetadataReader reader, byte[]? il)
+    {
+        if (il == null) yield break;
+        for (var offset = 0; offset < il.Length;)
+        {
+            var first = il[offset++];
+            var value = first == 0xfe && offset < il.Length ? (ushort)(0xfe00 | il[offset++]) : first;
+            if (!OpCodesByValue.TryGetValue(value, out var opCode)) yield break;
+            var size = GetOperandSize(opCode.OperandType, il, offset);
+            if (size < 0 || size > il.Length - offset) yield break;
+            if (opCode == OpCodes.Ldstr)
+            {
+                var token = BinaryPrimitives.ReadInt32LittleEndian(il.AsSpan(offset, size));
+                yield return reader.GetUserString(MetadataTokens.UserStringHandle(token & 0x00ffffff));
+            }
+            offset += size;
+        }
+    }
+
     private static int GetOperandSize(OperandType operandType, byte[] il, int offset) => operandType switch
     {
         OperandType.InlineNone => 0,
