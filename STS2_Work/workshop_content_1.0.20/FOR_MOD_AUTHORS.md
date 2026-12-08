@@ -106,6 +106,12 @@ After recognizing SignatureLib registrations, Skin Changer lists available signa
 
 ## 5. Skins with code (DLL)
 
+### Standalone cosmetics for modded characters
+
+A DLL-only cosmetic pack can appear in a modded character's dropdown. Set `affects_gameplay` and `has_pck` to `false`, and declare the character's content mod in `dependencies`. Use a static Harmony postfix for `CharacterModel.CreateVisuals` that explicitly checks the target's full type name, or the dependency ID when it owns one character and that ID appears in the type name. You can also target the concrete character type directly if it declares the patched method. Keep visual edits inside the returned `__result` node so a fresh model restores the character's default appearance.
+
+For optional loose selection art, put the PNGs in `assets` and reference their filenames in the DLL. Only an unambiguous filename containing `portrait` can replace the native scene's unique `CharArt` texture slot. Use a filename ending in `_icon_small.png` for the unlocked selection icon. Skin Changer invokes the matched visual postfix on demand. Initializers, screen-wide patches and timers are outside this integration.
+
 ### 5.1 Lifecycle
 
 An ordinary managed skin's initializer usually runs when its behavior first activates. The loader can reuse captured patches on reactivation. Startup can stagger activation, and screens narrow the set of active providers. Framework declarations and per-card providers may follow separate paths. Register settings at initialization and attach or clean up visuals in the target object's own lifecycle. Manage your own ordinary event subscriptions and delayed work when patches are disabled.
