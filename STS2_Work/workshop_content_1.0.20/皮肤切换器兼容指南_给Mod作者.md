@@ -110,7 +110,7 @@
 
 只带 DLL 的皮肤包可以进入新角色自己的下拉框。将 `affects_gameplay` 和 `has_pck` 设为 `false`，并在 `dependencies` 里声明角色内容包。为 `CharacterModel.CreateVisuals` 写静态 Harmony 后置，明确检查角色类型全名。内容包只有一个角色、且类型全名包含内容包 ID 时，也可以检查该 ID。若具体角色类型自己声明了该方法，也可以直接绑定该类型。让后置只改返回的 `__result` 节点，切回默认时，新建模型就会恢复角色原样。
 
-选人立绘和头像可作为独立 PNG 放在 `assets`，文件名须在 DLL 中被引用。立绘文件名应包含 `portrait`，且角色原背景场景里须有唯一的 `CharArt` 贴图节点。未锁定头像使用唯一以 `_icon_small.png` 结尾的文件。切换器按目标玩家的选项调用对应的模型后置；同样条件下，也把每次 `NCreature.SetAnimationTrigger` 转发给包内对该方法的静态后置（参数只能是 `NCreature __instance` 和原方法的 `string trigger`），受击、攻击、施法和死亡（`"Dead"`）都经由这里，不必另补 `StartDeathAnim`。后置找不到自己的节点时应直接返回。商店和火堆会借用模型后置新增的唯一一个顶层节点作待机外观。这套接入只执行上述两类后置，不调用包初始化、全界面补丁或定时器。
+选人立绘和头像可作为独立 PNG 放在 `assets`，文件名须在 DLL 中被引用。立绘文件名应包含 `portrait`，且角色原背景场景里须有唯一的 `CharArt` 贴图节点。未锁定头像使用唯一以 `_icon_small.png` 结尾的文件。切换器按目标玩家的选项调用对应的模型后置；同样条件下，也把每次 `NCreature.SetAnimationTrigger` 转发给包内对该方法的静态后置（参数只能是 `NCreature __instance` 和原方法的 `string trigger`），只转发游戏实际发出的 trigger（受击、攻击、施法等）。游戏只在原生 Spine 模型死亡时才发出 `"Dead"`；模型不是原生 Spine（例如 `Sprite2D`）的新角色收不到它，要做死亡动画请先和我们约定入口。后置找不到自己的节点时应直接返回。商店和火堆会借用模型后置在战斗模型上新增的、唯一一个未设置 Godot `Owner` 的 `Node2D` 根节点作待机外观（辅助节点请放在它下面）；找到的不是恰好一个时不借用，房间保留原样。这套接入只执行上述两类后置，不调用包初始化、全界面补丁或定时器。
 
 ### 5.1 生命周期
 
