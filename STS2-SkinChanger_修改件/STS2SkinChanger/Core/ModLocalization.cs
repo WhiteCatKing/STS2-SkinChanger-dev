@@ -121,7 +121,9 @@ internal enum ModText
     LoadOrderRiskWithManagerMessage,
     LoadOrderWithManagerMessage,
     LoadOrderRiskFirstInstallMessage,
-    EventTextOnlySuffix
+    EventTextOnlySuffix,
+    SettingsShowPauseAppearanceEntry,
+    SettingsShowPauseBackgroundEntry
 }
 
 internal static partial class ModLocalization
@@ -1066,6 +1068,22 @@ internal static partial class ModLocalization
             ["tur"] = "“Arka plan”ı göster"
         };
 
+    private static readonly IReadOnlyDictionary<string, string> SettingsShowPauseAppearanceEntryTexts =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["eng"] = "Show “Appearance” in pause menu",
+            ["zhs"] = "暂停菜单显示『外观』入口",
+            ["zht"] = "暫停選單顯示『外觀』入口"
+        };
+
+    private static readonly IReadOnlyDictionary<string, string> SettingsShowPauseBackgroundEntryTexts =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["eng"] = "Show “Background” in pause menu",
+            ["zhs"] = "暂停菜单显示『背景』入口",
+            ["zht"] = "暫停選單顯示『背景』入口"
+        };
+
     private static readonly IReadOnlyDictionary<string, string> CardSkinSelectorDragHintTexts =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -1402,6 +1420,12 @@ internal static partial class ModLocalization
             ? LoadOrderRiskFirstInstallMessageTexts.GetValueOrDefault(CurrentLanguage, LoadOrderRiskFirstInstallMessageTexts["eng"])
         : text == ModText.EventTextOnlySuffix
             ? EventTextOnlySuffixTexts.GetValueOrDefault(CurrentLanguage, EventTextOnlySuffixTexts["eng"])
+        : text == ModText.SettingsShowPauseAppearanceEntry
+            ? SettingsShowPauseAppearanceEntryTexts.GetValueOrDefault(
+                CurrentLanguage, SettingsShowPauseAppearanceEntryTexts["eng"])
+        : text == ModText.SettingsShowPauseBackgroundEntry
+            ? SettingsShowPauseBackgroundEntryTexts.GetValueOrDefault(
+                CurrentLanguage, SettingsShowPauseBackgroundEntryTexts["eng"])
         : text == ModText.RandomCharacterSkin ? "⁇" + RandomCharacterSkinTexts[CurrentLanguage] :
         text == ModText.CompanionFollowOwner
             ? "↷" + CompanionFollowOwnerTexts.GetValueOrDefault(CurrentLanguage, CompanionFollowOwnerTexts["eng"]) :

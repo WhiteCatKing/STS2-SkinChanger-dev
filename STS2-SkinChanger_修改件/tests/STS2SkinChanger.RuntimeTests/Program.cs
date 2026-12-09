@@ -87,6 +87,13 @@ if (args is ["--test-inspect-signature-switch-click"])
     return;
 }
 
+if (args is ["--test-settings-screen-entry-toggles"])
+{
+    try { SettingsScreenEntryTogglesTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
 if (args is ["--test-relic-bundle-residency"])
 {
     try { RelicBundleResidencyTests.Run(); }

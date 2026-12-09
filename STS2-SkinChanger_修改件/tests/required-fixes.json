@@ -1017,5 +1017,18 @@
       { "suite": "Runtime", "name": "ModCharacterSkinTests", "args": "--test-mod-character-skins" },
       { "suite": "Runtime", "name": "LjhcxSkinCompatTests", "args": "--audit-ljhcx-embedded-bridges", "requiresExternalPack": true }
     ]
+  },
+  {
+    "id": "settings-screen-pause-entry-toggles",
+    "title": "在游戏设置（General）页末尾复用原生勾选行模板追加暂停菜单「外观」「背景」入口开关，支持与 SkinService、图鉴「其他」及暂停菜单三处双向同步、防重复注入与缺失模板隔离",
+    "since": "1.0.44.6",
+    "symbols": [
+      "SettingsScreenEntryToggles.Attach",
+      "SettingsScreenEntryTickbox",
+      "SettingsScreenEntryTogglesPatch"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "SettingsScreenEntryTogglesTests", "args": "--test-settings-screen-entry-toggles" }
+    ]
   }
 ]

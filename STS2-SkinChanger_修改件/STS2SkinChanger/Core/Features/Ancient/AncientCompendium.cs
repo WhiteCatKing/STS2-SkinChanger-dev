@@ -659,6 +659,10 @@ internal partial class AncientCompendiumScreen : NSubmenu
         ConfigurePreviewResolution();
         _previewViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Always;
         SkinService.InitializeAncientSkinCategories();
+        if (GodotObject.IsInstanceValid(_inRunEntryToggle))
+        {
+            _inRunEntryToggle.SetPressedNoSignal(SkinService.ShouldShowInRunAppearanceEntry());
+        }
         RefreshAncientPriorityHeader();
         RefreshAncients();
     }
