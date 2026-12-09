@@ -66,6 +66,20 @@ if (args is ["--test-multiplayer-config-migration"])
     return;
 }
 
+if (args is ["--test-ancient-startup-priority"])
+{
+    try { AncientStartupPriorityTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
+if (args is ["--test-blitz-merchant-ownership"])
+{
+    try { BlitzMerchantOwnershipOverlayTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
 if (args is ["--test-inspect-signature-switch-click"])
 {
     try { InspectSignatureSwitchClickTests.Run(); }
@@ -201,6 +215,12 @@ if (args.Length == 5 && args[0] == "--audit-global-write-packs")
 if (args.Length == 6 && args[0] == "--inspect-global-write-overlay")
 {
     GlobalWritePackAudit.InspectOverlay(args[1], args[2], args[3], args[4], args[5]);
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--test-ancient-runtime-images")
+{
+    AncientRuntimeImageTests.Run();
     return;
 }
 
@@ -1985,6 +2005,9 @@ Gate.Run("MerchantRoomLocalSlotOwnershipGateTests", () => MerchantRoomLocalSlotO
 Gate.Run("CompanionReviveOwnershipGateTests", () => CompanionReviveOwnershipGateTests.Run());
 Gate.Run("CompanionCombatHitAndInlineGateTests", () => CompanionCombatHitAndInlineGateTests.Run());
 Gate.Run("InspectSignatureSwitchClickTests", () => InspectSignatureSwitchClickTests.Run());
+Gate.Run("AncientStartupPriorityTests", () => AncientStartupPriorityTests.Run());
+Gate.Run("BlitzMerchantOwnershipOverlayTests", () => BlitzMerchantOwnershipOverlayTests.Run());
+Gate.Run("AncientRuntimeImageTests", () => AncientRuntimeImageTests.Run());
 Console.WriteLine("Skin Changer runtime patch target tests passed.");
 Gate.Run("RequiredLibraryVisualGuardTests", () => RequiredLibraryVisualGuardTests.Run(args));
 Gate.Run("WorkshopTests", () => WorkshopTests.Run());

@@ -37,7 +37,6 @@ internal static partial class SkinService
             return false;
 
         ManagedSkinModLoader.ApplyModCharacterVisualPostfix(skin, character, ref visuals);
-        if (skin.ProviderId == HornetLooseSkin.ProviderId) HornetLooseSkin.ReportClips(visuals);
         return true;
     }
 

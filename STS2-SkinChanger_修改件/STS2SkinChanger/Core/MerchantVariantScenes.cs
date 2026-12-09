@@ -41,22 +41,28 @@ internal static class MerchantVariantScenes
                 throw new InvalidOperationException("极速商店缺少必要视觉节点：" + name);
     }
 
+    internal static bool IsSelectionSupported(string groupId, bool blitz, out Assembly? providerAssembly)
+    {
+        var provider = SkinService.GetSelectedRuntimeProvider(groupId);
+        providerAssembly = null;
+        if (provider != null)
+        {
+            providerAssembly = ManagedSkinModLoader.GetActiveProviderAssembly(provider);
+            if (providerAssembly == null && ManagedSkinModLoader.TryGetProviderAssemblyForInspection(provider, out var inspected))
+                providerAssembly = inspected; // Scoped node helper only; never run a global initializer or PatchAll.
+        }
+        var option = SkinService.Catalog?.Groups.FirstOrDefault(g => g.Id == groupId)?.Options
+            .FirstOrDefault(o => o.Id == SkinService.GetDisplayedSelection(groupId));
+        return option?.IsMerchantVariantFallback != true &&
+               (!blitz || SkinService.SelectedSkinProvidesResource(groupId, NativeBlitzBody) ||
+                (providerAssembly != null && HasBlitzContract(providerAssembly)));
+    }
+
     internal static Node Instantiate(string groupId, string scenePath)
     {
         var blitz = scenePath == MerchantRuntimeAppearance.BlitzMerchantRoomScenePath;
         var fake = groupId == MerchantRuntimeAppearance.FakeMerchantGroupId;
-        var provider = SkinService.GetSelectedRuntimeProvider(groupId);
-        Assembly? assembly = null;
-        if (provider != null)
-        {
-            assembly = ManagedSkinModLoader.GetActiveProviderAssembly(provider);
-            if (assembly == null && ManagedSkinModLoader.TryGetProviderAssemblyForInspection(provider, out var inspected))
-                assembly = inspected; // Scoped node helper only; never run a global initializer or PatchAll.
-        }
-        var option = SkinService.Catalog?.Groups.FirstOrDefault(g => g.Id == groupId)?.Options
-            .FirstOrDefault(o => o.Id == SkinService.GetDisplayedSelection(groupId));
-        var supported = option?.IsMerchantVariantFallback != true && (!blitz || SkinService.SelectedSkinProvidesResource(groupId, NativeBlitzBody) ||
-            (assembly != null && HasBlitzContract(assembly)));
+        var supported = IsSelectionSupported(groupId, blitz, out var assembly);
         try
         {
             return SkinService.InstantiateMerchantVariantScene(groupId, scenePath, !supported, (node, usesSkin) =>

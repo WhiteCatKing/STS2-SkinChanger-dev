@@ -4399,6 +4399,64 @@ internal static class ManagedSkinModLoader
         ModCharacterSkin skin, CharacterModel model, ref NCreatureVisuals visuals) =>
         ApplyVisualPostfix(skin.ProviderId, model, ref visuals, skin.VisualCallbacks);
 
+    private static readonly Dictionary<string, MethodInfo[]> ModCharacterCreatureCallbacks =
+        new(StringComparer.Ordinal);
+
+    // A Mod-character skin is not initialised, so its own NCreature patches never run. Replay the
+    // pack's static postfixes on the same NCreature method for the creature whose selection is
+    // this skin. The callbacks find their own nodes and return when the model is the default one.
+    internal static void ReplayModCharacterCreaturePostfixes(
+        ModCharacterSkin skin, MethodInfo original, NCreature creature, object?[] originalArguments)
+    {
+        if (!ProviderAssemblies.TryGetValue(skin.ProviderId, out var provider)) return;
+        var key = skin.ProviderId + ":" + original.Name;
+        if (!ModCharacterCreatureCallbacks.TryGetValue(key, out var callbacks))
+        {
+            var assembly = GetOrLoadProviderAssembly(provider);
+            if (assembly == null) return;
+            var originalParameters = original.GetParameters();
+            callbacks = GetLoadableTypes(assembly)
+                .Where(type => PatchesMethod(type, typeof(NCreature), original.Name))
+                .SelectMany(type => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                .Where(method => IsPostfixMethod(method) && method.GetParameters().All(parameter =>
+                    parameter.Name == "__instance" && parameter.ParameterType.IsAssignableFrom(typeof(NCreature)) ||
+                    originalParameters.Any(source => source.Name == parameter.Name &&
+                                                     parameter.ParameterType.IsAssignableFrom(source.ParameterType))))
+                .OrderBy(method => method.MetadataToken)
+                .ToArray();
+            ModCharacterCreatureCallbacks[key] = callbacks;
+            if (callbacks.Length > 0)
+                ModLog.Info($"已登记 {provider.Name} 的 {original.Name} 回调：" +
+                            string.Join("、", callbacks.Select(method => method.DeclaringType?.FullName + "." + method.Name)) + "。");
+        }
+
+        var names = original.GetParameters().Select(parameter => parameter.Name).ToArray();
+        foreach (var callback in callbacks)
+        {
+            var arguments = callback.GetParameters().Select(parameter => parameter.Name == "__instance"
+                ? creature
+                : originalArguments[Array.IndexOf(names, parameter.Name)]).ToArray();
+            try
+            {
+                callback.Invoke(null, arguments);
+            }
+            catch (Exception exception)
+            {
+                if (FailedVisualPostfixes.Add(key + ":" + callback.MetadataToken))
+                    ModLog.Warn($"{provider.Name} 的 {callback.DeclaringType?.FullName}.{callback.Name} 执行失败：" +
+                                exception.GetBaseException().Message);
+            }
+        }
+    }
+
+    private static bool PatchesMethod(Type patchType, Type targetType, string methodName) =>
+        patchType.CustomAttributes
+            .Where(attribute => attribute.AttributeType.FullName == "HarmonyLib.HarmonyPatch")
+            .SelectMany(attribute => attribute.ConstructorArguments)
+            .Select(argument => argument.Value)
+            .ToArray() is var values &&
+        values.Contains(targetType) && values.Contains(methodName);
+
     private static void ApplyVisualPostfix(
         string providerId, object model, ref NCreatureVisuals visuals, IReadOnlySet<string>? allowedCallbacks)
     {

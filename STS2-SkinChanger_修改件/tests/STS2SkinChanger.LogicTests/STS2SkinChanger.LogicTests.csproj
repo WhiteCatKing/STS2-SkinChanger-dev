@@ -120,6 +120,8 @@
              Link="FrameworkSkinContractScanner.cs" />
     <Compile Include="../../STS2SkinChanger/Catalog/SkinPackagePaths.cs"
              Link="SkinPackagePaths.cs" />
+    <Compile Include="../../STS2SkinChanger/Catalog/AncientRuntimeImagePolicy.cs"
+             Link="AncientRuntimeImagePolicy.cs" />
     <Compile Include="../../STS2SkinChanger/Catalog/DirectCharacterRuntimeTargetScanner.cs"
              Link="DirectCharacterRuntimeTargetScanner.cs" />
     <Compile Include="../../STS2SkinChanger/Catalog/ProviderInstanceIdentityPolicy.cs"

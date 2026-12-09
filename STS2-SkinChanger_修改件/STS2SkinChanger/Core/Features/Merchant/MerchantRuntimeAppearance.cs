@@ -24,6 +24,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
+using STS2SkinChanger.Catalog;
 using STS2SkinChanger.Core;
 
 using STS2SkinChanger.Core.Features;
@@ -542,10 +543,56 @@ internal static class MerchantRuntimeAppearance
     internal static bool TryClaimInitialMerchantRoom(NMerchantRoom room) =>
         InitialMerchantRooms.TryAdd(room, new object());
 
+    private static readonly string[] SharedMerchantHandResourcePaths =
+    [
+        "res://scenes/merchant/merchant_inventory.tscn",
+        "res://animations/backgrounds/merchant_room/hand/merchant_hand_skel_data.tres",
+        "res://animations/backgrounds/merchant_room/hand/merchanthand.skel",
+        "res://animations/backgrounds/merchant_room/hand/merchanthand.atlas",
+        "res://animations/backgrounds/merchant_room/hand/merchanthand.png"
+    ];
+
+    internal static bool OrdinaryMerchantOverridesSharedHand() =>
+        SkinService.GetSelectedRuntimeProvider(GroupId) != null ||
+        SharedMerchantHandResourcePaths.Any(path => SkinService.SelectedSkinProvidesResource(GroupId, path));
+
+    internal static bool ShouldRefreshInitialMerchantRoom(NMerchantRoom room)
+    {
+        if (IsMerchantPreviewRoot(room))
+        {
+            return false;
+        }
+
+        if (!MerchantVariantScenes.IsBlitz(room))
+        {
+            return SkinService.GetSelectedRuntimeProvider(GroupId) != null;
+        }
+
+        var blitzSupported = MerchantVariantScenes.IsSelectionSupported(
+            MerchantVariantScenes.BlitzEntryId,
+            blitz: true,
+            out _);
+        if (blitzSupported && SkinService.GetSelectedRuntimeProvider(MerchantVariantScenes.BlitzEntryId) != null)
+        {
+            return true;
+        }
+
+        var blitzEffectiveSelection = blitzSupported
+            ? SkinService.GetDisplayedSelection(MerchantVariantScenes.BlitzEntryId)
+            : SkinCatalog.BaseOptionId;
+        var ordinaryEffectiveHandSelection = OrdinaryMerchantOverridesSharedHand()
+            ? SkinService.GetDisplayedSelection(GroupId)
+            : SkinCatalog.BaseOptionId;
+
+        return !string.Equals(
+            blitzEffectiveSelection,
+            ordinaryEffectiveHandSelection,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static void QueueInitialMerchantAppearance(NMerchantRoom room)
     {
-        if (IsMerchantPreviewRoot(room) || SkinService.GetSelectedRuntimeProvider(GetMerchantGroupId(room)) == null ||
-            !TryClaimInitialMerchantRoom(room)) return;
+        if (!ShouldRefreshInitialMerchantRoom(room) || !TryClaimInitialMerchantRoom(room)) return;
 
         // Child Ready runs before the room's Ready. Its skin prefix can transform a cached
         // vanilla skeleton before the current selection's resources are ever instantiated.
@@ -558,7 +605,11 @@ internal static class MerchantRuntimeAppearance
     {
         if (!GodotObject.IsInstanceValid(room) || !room.IsInsideTree() ||
             !ReferenceEquals(NMerchantRoom.Instance, room) ||
-            SkinService.GetSelectedRuntimeProvider(GetMerchantGroupId(room)) == null) return;
+            !ShouldRefreshInitialMerchantRoom(room)) return;
+        if (MerchantVariantScenes.IsBlitz(room))
+        {
+            SkinService.InvalidateRuntimeResourceCache(MerchantVariantScenes.BlitzEntryId);
+        }
         if (TryRefreshMerchant(out var error))
             ModLog.Info("[商人] 新房间已按当前选择重建商人外观，保留商品与购买状态。");
         else
@@ -1195,39 +1246,219 @@ internal static class MerchantRuntimeAppearance
     private static bool TryRefreshBlitzMerchant(NMerchantRoom room, out string? error)
     {
         error = null;
+        var merchantButtonField = ResolveMerchantButtonField(room);
+        if (merchantButtonField == null || MerchantHandField == null)
+        {
+            error = "merchant visual fields unavailable";
+            return false;
+        }
+
+        var inventory = room.Inventory;
+        if (inventory == null || !GodotObject.IsInstanceValid(inventory) || inventory.Inventory == null)
+        {
+            error = "极速商店商品模型尚未初始化。";
+            return false;
+        }
+
+        var liveButton = room.MerchantButton;
+        var liveButtonParent = liveButton != null && GodotObject.IsInstanceValid(liveButton)
+            ? liveButton.GetParent()
+            : null;
+        if (liveButton == null || !GodotObject.IsInstanceValid(liveButton) || liveButtonParent == null)
+        {
+            error = "merchant button is unavailable";
+            return false;
+        }
+
+        var originalHandFieldValue = MerchantHandField.GetValue(inventory);
+        var liveHand = GodotObject.IsInstanceValid(inventory.MerchantHand)
+            ? inventory.MerchantHand
+            : FindMerchantHand(inventory);
+        var liveHandContainer = liveHand != null && GodotObject.IsInstanceValid(liveHand)
+            ? liveHand.GetParent() as Node2D
+            : null;
+        var liveHandParent = liveHandContainer != null && GodotObject.IsInstanceValid(liveHandContainer)
+            ? liveHandContainer.GetParent()
+            : null;
+        if (liveHand == null || !GodotObject.IsInstanceValid(liveHand) ||
+            liveHandContainer == null || !GodotObject.IsInstanceValid(liveHandContainer) ||
+            liveHandParent == null)
+        {
+            error = "当前商店库存缺少 MerchantHand 节点";
+            return false;
+        }
+
+        var merchantModel = inventory.Inventory;
+        var originalButtonFieldValue = merchantButtonField.GetValue(room);
+        var originalButtonName = liveButton.Name;
+        var originalButtonIndex = liveButton.GetIndex();
+        var originalHandName = liveHandContainer.Name;
+        var originalHandIndex = liveHandContainer.GetIndex();
+
+        Node? sceneTemplate = null;
         NMerchantButton? replacement = null;
         NMerchantButton? previous = null;
-        var swapped = false;
+        Node2D? replacementHandContainer = null;
+        Node2D? previousHandContainer = null;
+        NMerchantHand? previousHand = null;
+        var buttonSwapped = false;
+        var handSwapped = false;
+        var committed = false;
         try
         {
-            replacement = InstantiateMerchantButton(room: room);
+            var selectedProvider = SkinService.GetSelectedFullRuntimeProvider(MerchantVariantScenes.BlitzEntryId);
+            if (selectedProvider != null)
+            {
+                EnsureSelectedMerchantProviderActive(MerchantVariantScenes.BlitzEntryId, selectedProvider);
+            }
+
+            sceneTemplate = MerchantVariantScenes.Instantiate(
+                MerchantVariantScenes.BlitzEntryId,
+                BlitzMerchantRoomScenePath);
+            var templateButton = sceneTemplate.GetNodeOrNull<NMerchantButton>("SceneContainer/MerchantButton") ??
+                                 sceneTemplate.FindChild(
+                                     "MerchantButton",
+                                     recursive: true,
+                                     owned: false) as NMerchantButton ??
+                                 throw new InvalidOperationException(
+                                     $"原生商人场景缺少 SceneContainer/MerchantButton：{BlitzMerchantRoomScenePath}");
+            if (!merchantButtonField.FieldType.IsInstanceOfType(templateButton))
+            {
+                throw new InvalidOperationException("商人按钮与原生场景类型不匹配，未修改商店。");
+            }
+
+            var templateInventory = sceneTemplate.GetNodeOrNull<NMerchantInventory>("Inventory") ??
+                                    sceneTemplate.FindChild(
+                                        "Inventory",
+                                        recursive: true,
+                                        owned: false) as NMerchantInventory ??
+                                    throw new InvalidOperationException("极速商店场景缺少 Inventory 节点");
+            var templateHandContainer = templateInventory.GetNodeOrNull<Node2D>("MerchantHandContainer") ??
+                                        FindMerchantHand(templateInventory)?.GetParent() as Node2D ??
+                                        throw new InvalidOperationException("极速商店库存场景缺少 MerchantHandContainer 节点");
+            if (FindMerchantHand(templateHandContainer) == null)
+            {
+                throw new InvalidOperationException("极速商店库存场景缺少 MerchantHand 节点");
+            }
+
+            replacement = templateButton;
+            replacement.GetParent()?.RemoveChild(replacement);
+            SetOwnerRecursive(replacement, replacement);
+
+            replacementHandContainer = templateHandContainer;
+            replacementHandContainer.GetParent()?.RemoveChild(replacementHandContainer);
+
             ReplaceMerchantButton(room, replacement, out previous);
-            swapped = true;
+            buttonSwapped = true;
+            ReplaceMerchantHand(
+                inventory,
+                replacementHandContainer,
+                out previousHandContainer,
+                out previousHand);
+            handSwapped = true;
+
             // Setup uses the existing six entries and choice count. Exiting the old button
             // runs its native Teardown, removing its PurchaseCompleted subscriptions.
-            MerchantVariantScenes.BindBlitzInventory(replacement, room.Inventory.Inventory ??
-                throw new InvalidOperationException("极速商店商品模型尚未初始化。"));
-            previous.GetParent()?.RemoveChild(previous);
-            previous.QueueFree();
+            MerchantVariantScenes.BindBlitzInventory(replacement, merchantModel);
+
+            committed = true;
             replacement = null;
+            replacementHandContainer = null;
+            buttonSwapped = false;
+            handSwapped = false;
+
+            try
+            {
+                if (previous != null && GodotObject.IsInstanceValid(previous))
+                {
+                    previous.GetParent()?.RemoveChild(previous);
+                    previous.QueueFree();
+                }
+
+                if (previousHandContainer != null && GodotObject.IsInstanceValid(previousHandContainer))
+                {
+                    previousHandContainer.GetParent()?.RemoveChild(previousHandContainer);
+                    previousHandContainer.QueueFree();
+                }
+            }
+            catch (Exception cleanupException)
+            {
+                ModLog.Warn("极速商人已切换，但清理旧节点时出现异常：" + cleanupException.GetBaseException().Message);
+            }
+
             return true;
         }
-        catch (Exception exception)
+        catch (Exception exception) when (!committed)
         {
-            if (replacement != null && GodotObject.IsInstanceValid(replacement))
+            try
             {
-                replacement.GetParent()?.RemoveChild(replacement);
-                replacement.Free();
-                replacement = null;
+                if (handSwapped)
+                {
+                    if (replacementHandContainer != null && GodotObject.IsInstanceValid(replacementHandContainer))
+                    {
+                        replacementHandContainer.GetParent()?.RemoveChild(replacementHandContainer);
+                        replacementHandContainer.Free();
+                        replacementHandContainer = null;
+                    }
+
+                    if (previousHandContainer != null && GodotObject.IsInstanceValid(previousHandContainer))
+                    {
+                        previousHandContainer.Name = originalHandName;
+                        if (ReferenceEquals(previousHandContainer.GetParent(), liveHandParent))
+                        {
+                            liveHandParent.MoveChild(previousHandContainer, originalHandIndex);
+                        }
+                    }
+
+                    MerchantHandField.SetValue(inventory, originalHandFieldValue);
+                }
+
+                if (buttonSwapped)
+                {
+                    if (replacement != null && GodotObject.IsInstanceValid(replacement))
+                    {
+                        replacement.GetParent()?.RemoveChild(replacement);
+                        replacement.Free();
+                        replacement = null;
+                    }
+
+                    if (previous != null && GodotObject.IsInstanceValid(previous))
+                    {
+                        previous.Name = originalButtonName;
+                        if (ReferenceEquals(previous.GetParent(), liveButtonParent))
+                        {
+                            liveButtonParent.MoveChild(previous, originalButtonIndex);
+                        }
+                    }
+
+                    merchantButtonField.SetValue(room, originalButtonFieldValue);
+                }
             }
-            if (swapped && previous != null)
+            catch (Exception rollbackException)
             {
-                ResolveMerchantButtonField(room)!.SetValue(room, previous);
-                previous.Name = previous.Name.ToString().Replace("__SkinChangerPrevious", "", StringComparison.Ordinal);
+                ModLog.Error("回滚极速商人外观失败：" + rollbackException);
             }
+
             error = exception.GetBaseException().Message;
             ModLog.Warn("极速商人切换失败，保留原商店及商品状态：" + error);
             return false;
+        }
+        finally
+        {
+            if (replacement != null && GodotObject.IsInstanceValid(replacement))
+            {
+                replacement.Free();
+            }
+
+            if (replacementHandContainer != null && GodotObject.IsInstanceValid(replacementHandContainer))
+            {
+                replacementHandContainer.Free();
+            }
+
+            if (sceneTemplate != null && GodotObject.IsInstanceValid(sceneTemplate))
+            {
+                sceneTemplate.Free();
+            }
         }
     }
 
@@ -1960,6 +2191,7 @@ internal static class MerchantRuntimeAppearance
             if (targetOwner is NFakeMerchant) targetField.SetValue(targetOwner, previous);
             if (replacement.GetParent() != null) replacement.GetParent().RemoveChild(replacement);
             previous.Name = originalName;
+            if (ReferenceEquals(previous.GetParent(), parent)) parent.MoveChild(previous, index);
             targetField.SetValue(targetOwner, previous);
             throw;
         }
@@ -2192,13 +2424,17 @@ internal static class MerchantRuntimeAppearance
         out Node2D previousContainer,
         out NMerchantHand previousHand)
     {
-        previousHand = inventory.MerchantHand;
-        if (!GodotObject.IsInstanceValid(previousHand))
+        if (MerchantHandField == null)
         {
-            previousHand = FindMerchantHand(inventory) ??
-                           throw new InvalidOperationException("当前商店库存缺少 MerchantHand 节点");
-            MerchantHandField!.SetValue(inventory, previousHand);
+            throw new InvalidOperationException("merchant hand field unavailable");
         }
+
+        var originalFieldValue = MerchantHandField.GetValue(inventory);
+        var currentHand = inventory.MerchantHand;
+        previousHand = GodotObject.IsInstanceValid(currentHand)
+            ? currentHand
+            : FindMerchantHand(inventory) ??
+              throw new InvalidOperationException("当前商店库存缺少 MerchantHand 节点");
 
         previousContainer = previousHand.GetParent() as Node2D ??
                             throw new InvalidOperationException("当前 MerchantHand 没有容器节点");
@@ -2206,22 +2442,44 @@ internal static class MerchantRuntimeAppearance
                      throw new InvalidOperationException("merchant hand has no parent");
         var index = previousContainer.GetIndex();
         var originalName = previousContainer.Name;
-        CopyCanvasItemVisualState(previousContainer, replacementContainer);
-
-        SetOwnerRecursive(replacementContainer, replacementContainer);
         var replacementHand = FindMerchantHand(replacementContainer) ??
                               throw new InvalidOperationException("替换后的商人手部缺少 MerchantHand 节点");
-        previousContainer.Name = originalName + "__SkinChangerPrevious";
-        replacementContainer.Name = originalName;
-        parent.AddChild(replacementContainer);
-        parent.MoveChild(replacementContainer, index);
-        if (!GodotObject.IsInstanceValid(replacementHand) ||
-            !replacementHand.IsInsideTree())
-        {
-            throw new InvalidOperationException("MerchantHand 在场景初始化后失效");
-        }
+        CopyCanvasItemVisualState(previousContainer, replacementContainer);
+        SetOwnerRecursive(replacementContainer, replacementContainer);
 
-        MerchantHandField!.SetValue(inventory, replacementHand);
+        try
+        {
+            previousContainer.Name = originalName + "__SkinChangerPrevious";
+            replacementContainer.Name = originalName;
+            parent.AddChild(replacementContainer);
+            parent.MoveChild(replacementContainer, index);
+            if (!GodotObject.IsInstanceValid(replacementHand) ||
+                !replacementHand.IsInsideTree())
+            {
+                throw new InvalidOperationException("MerchantHand 在场景初始化后失效");
+            }
+
+            MerchantHandField.SetValue(inventory, replacementHand);
+        }
+        catch
+        {
+            if (GodotObject.IsInstanceValid(replacementContainer) && replacementContainer.GetParent() != null)
+            {
+                replacementContainer.GetParent().RemoveChild(replacementContainer);
+            }
+
+            if (GodotObject.IsInstanceValid(previousContainer))
+            {
+                previousContainer.Name = originalName;
+                if (ReferenceEquals(previousContainer.GetParent(), parent))
+                {
+                    parent.MoveChild(previousContainer, index);
+                }
+            }
+
+            MerchantHandField.SetValue(inventory, originalFieldValue);
+            throw;
+        }
     }
 
     private static NMerchantHand? FindMerchantHand(Node root) =>
@@ -2436,7 +2694,8 @@ internal static class MerchantRoomPlayerAppearancePatch
         // of the merchant group draws the merchant from its own images. Only the merchant's figure
         // and hand follow this group's selection; the room and the shop interface stay as the
         // author drew them.
-        PartTakeoverVisualScope.Reconcile(__instance, MerchantRuntimeAppearance.GroupId);
+        if (!MerchantVariantScenes.IsBlitz(__instance))
+            PartTakeoverVisualScope.Reconcile(__instance, MerchantRuntimeAppearance.GroupId);
     }
 }
 

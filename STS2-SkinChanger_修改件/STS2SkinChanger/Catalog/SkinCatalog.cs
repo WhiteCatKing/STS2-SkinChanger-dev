@@ -3055,6 +3055,15 @@ internal sealed partial class SkinCatalog : IDisposable
 
     public string? FindGroupIdForResourcePath(string resourcePath)
     {
+        if (Core.MerchantVariantScenes.HasBlitz &&
+            IsBlitzMerchantOwnedRoot(resourcePath) &&
+            Groups.Any(group => group.Id.Equals(
+                Core.MerchantVariantScenes.BlitzEntryId,
+                StringComparison.OrdinalIgnoreCase)))
+        {
+            return Core.MerchantVariantScenes.BlitzEntryId;
+        }
+
         if (_resourceGroupIds.TryGetValue(NormalizeTakeoverPath(resourcePath), out var assignedGroupId))
         {
             return assignedGroupId;
@@ -3239,10 +3248,61 @@ internal sealed partial class SkinCatalog : IDisposable
             // an already promoted pack cannot be unloaded, so the correction overlay is the only
             // thing that keeps its canonical paths from shadowing the current selection.
             .Distinct(StringComparer.OrdinalIgnoreCase);
+        // 极速商人与普通商人之间仅重挂一侧时，不刷回另一侧独占的规范根基线及其关联文件，
+        // 避免单侧部分重挂把对侧手部或极速商店顶回原版。
+        HashSet<string>? suppressedMerchantBaselineFiles = null;
+        if (Core.MerchantVariantScenes.HasBlitz && onlyGroups != null)
+        {
+            var hasMerchant = onlyGroups.Contains("merchant");
+            var hasBlitz = onlyGroups.Contains(Core.MerchantVariantScenes.BlitzEntryId);
+            if (hasMerchant != hasBlitz)
+            {
+                var includedMerchantId = hasBlitz ? Core.MerchantVariantScenes.BlitzEntryId : "merchant";
+                var partnerMerchantId = hasBlitz ? "merchant" : Core.MerchantVariantScenes.BlitzEntryId;
+                var includedMerchantRoots = (Groups.FirstOrDefault(group =>
+                        group.Id.Equals(includedMerchantId, StringComparison.OrdinalIgnoreCase))?.Options ?? [])
+                    .SelectMany(option => option.Assets.Keys)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var partnerRoots = (Groups.FirstOrDefault(group =>
+                        group.Id.Equals(partnerMerchantId, StringComparison.OrdinalIgnoreCase))?.Options ?? [])
+                    .SelectMany(option => option.Assets.Keys)
+                    .Where(root => !includedMerchantRoots.Contains(root))
+                    .Distinct(StringComparer.OrdinalIgnoreCase);
+                suppressedMerchantBaselineFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var root in partnerRoots)
+                {
+                    var baseline = ResolveBaseline(root);
+                    if (baseline == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (var baselineFile in baseline.Files)
+                    {
+                        var mapped = MapAssetFilePath(root, baseline.SourcePath, baselineFile.Path);
+                        suppressedMerchantBaselineFiles.Add(mapped);
+                        var mappedTakeover = NormalizeTakeoverPath(mapped);
+                        if (!mappedTakeover.Equals(mapped, StringComparison.OrdinalIgnoreCase))
+                        {
+                            suppressedMerchantBaselineFiles.Add(mappedTakeover);
+                        }
+                    }
+                }
+            }
+        }
+
         foreach (var providerId in relevantFullRuntimeProviders)
         {
+            var suppressMerchantPartner = suppressedMerchantBaselineFiles is { Count: > 0 } &&
+                                          _fullRuntimeProviderGroups.TryGetValue(providerId, out var providerGroups) &&
+                                          providerGroups.All(IsMerchantAppearanceGroup);
             foreach (var file in CollectFullRuntimeProviderBaselineOverlay(providerId))
             {
+                if (suppressMerchantPartner && suppressedMerchantBaselineFiles!.Contains(file.Key))
+                {
+                    continue;
+                }
+
                 files[file.Key] = file.Value;
             }
         }
@@ -3428,6 +3488,43 @@ internal sealed partial class SkinCatalog : IDisposable
                 }
 
                 files[file.Key] = file.Value;
+            }
+        }
+
+        // 窄入口：仅当测试版存在且当前包含已选中的非运行时 blitz_merchant 选项时，
+        // 以它实际持有的极速骨架 .tres/.res 根补全跨根依赖与导入载荷，不改变其它分组行为。
+        if (Core.MerchantVariantScenes.HasBlitz &&
+            includedGroups.FirstOrDefault(group =>
+                group.Id.Equals(Core.MerchantVariantScenes.BlitzEntryId, StringComparison.OrdinalIgnoreCase)) is { } blitzGroup &&
+            selections.TryGetValue(blitzGroup.Id, out var selectedBlitzId) &&
+            blitzGroup.Options.FirstOrDefault(option =>
+                option.Id.Equals(selectedBlitzId, StringComparison.OrdinalIgnoreCase)) is { IsRuntimeProvider: false } nonRuntimeBlitz &&
+            !ProviderUsesInstanceAnimation(nonRuntimeBlitz.EffectiveProviderId))
+        {
+            var blitzSkeletonRoots = nonRuntimeBlitz.Assets
+                .Where(pair => pair.Value.SourcePath.EndsWith(".tres", StringComparison.OrdinalIgnoreCase) ||
+                               pair.Value.SourcePath.EndsWith(".res", StringComparison.OrdinalIgnoreCase))
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+            if (blitzSkeletonRoots.Count > 0)
+            {
+                var skeletonOption = nonRuntimeBlitz with { Assets = blitzSkeletonRoots };
+                foreach (var file in CollectSelectedProviderOverlayDependencies(
+                             skeletonOption,
+                             includeRuntimePackage: false))
+                {
+                    if (GetIsolatedRelicProviderPaths(skeletonOption).Contains(
+                            NormalizeTakeoverPath(file.Key)))
+                    {
+                        continue;
+                    }
+
+                    if (!ShouldMountProviderDependency(skeletonOption, file.Key, selectableProviderFiles))
+                    {
+                        continue;
+                    }
+
+                    files[file.Key] = file.Value;
+                }
             }
         }
 
@@ -9240,13 +9337,12 @@ internal sealed partial class SkinCatalog : IDisposable
                 .GroupBy(image => image.GroupId, StringComparer.OrdinalIgnoreCase);
             foreach (var groupImages in imagesByGroup)
             {
-                var images = groupImages
-                    .OrderByDescending(image =>
-                        image.Name.Equals("default", StringComparison.OrdinalIgnoreCase))
-                    .ThenBy(image => image.Name, StringComparer.CurrentCultureIgnoreCase)
-                    .ThenBy(image => image.RelativePath, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-                for (var index = 0; index < images.Length; index++)
+                var images = AncientRuntimeImagePolicy.OrderGroupImages(
+                    groupImages,
+                    image => image.Name,
+                    image => image.RelativePath,
+                    image => image.PixelArea);
+                for (var index = 0; index < images.Count; index++)
                 {
                     var image = images[index];
                     // Keep the original provider ID for the preferred/only image so selections
@@ -9255,9 +9351,12 @@ internal sealed partial class SkinCatalog : IDisposable
                     var optionId = index == 0
                         ? mod.Id
                         : $"{mod.Id}:image:{image.RelativePath.ToLowerInvariant()}";
-                    var optionName = images.Length == 1
-                        ? mod.Name
-                        : $"{mod.Name} · {image.Name.Replace('_', ' ')}";
+                    var optionName = AncientRuntimeImagePolicy.BuildOptionDisplayName(
+                        mod.Name,
+                        image,
+                        images,
+                        candidate => candidate.Name,
+                        candidate => candidate.RelativePath);
                     AddRuntimeProviderOption(
                         image.GroupId,
                         optionId,
@@ -9324,11 +9423,25 @@ internal sealed partial class SkinCatalog : IDisposable
                     continue;
                 }
 
+                var hasDimensions = AncientRuntimeImagePolicy.TryReadImageHeaderSize(
+                    path,
+                    out var width,
+                    out var height);
+                if (!AncientRuntimeImagePolicy.IsEligibleIllustrationSize(
+                        width,
+                        height,
+                        hasDimensions))
+                {
+                    continue;
+                }
+
                 images.Add(new RuntimeAncientImage(
                     groupId.ToLowerInvariant(),
                     path,
                     relativePath,
-                    name));
+                    name,
+                    width,
+                    height));
             }
 
             var discovered = images
@@ -10509,7 +10622,12 @@ internal sealed record RuntimeAncientImage(
     string GroupId,
     string Path,
     string RelativePath,
-    string Name);
+    string Name,
+    int Width = 0,
+    int Height = 0)
+{
+    public long PixelArea => Width > 0 && Height > 0 ? (long)Width * Height : 0L;
+}
 
 internal sealed record RuntimeAncientImageCacheEntry(
     DateTime RootWriteTimeUtc,

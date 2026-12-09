@@ -10,28 +10,31 @@ internal static partial class SkinService
 
     public static void InitializeAncientSkinCategories()
     {
-        if (Catalog == null) return;
-        try
+        lock (Sync)
         {
-            var ancientGroupIds = ModelDb.AllAncients
-                .Select(a => a.Id.Entry.ToLowerInvariant())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Where(id => Catalog.Groups.Any(g => g.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-
-            if (ancientGroupIds.Count == 0) return;
-
-            var regions = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+            if (Catalog == null) return;
+            try
             {
-                [AncientRegionKey] = ancientGroupIds
-            };
+                var ancientGroupIds = ModelDb.AllAncients
+                    .Select(a => a.Id.Entry.ToLowerInvariant())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Where(id => Catalog.Groups.Any(g => g.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
 
-            ChangeAncientPriorityConfiguration(() =>
-                Config.AncientSkinPriorities.Register(regions, Config.Selections));
-        }
-        catch (Exception ex)
-        {
-            ModLog.Warn("初始化先古优先级失败：" + ex.GetBaseException().Message);
+                if (ancientGroupIds.Count == 0) return;
+
+                var regions = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [AncientRegionKey] = ancientGroupIds
+                };
+
+                ChangeAncientPriorityConfiguration(() =>
+                    Config.AncientSkinPriorities.Register(regions, Config.Selections));
+            }
+            catch (Exception ex)
+            {
+                ModLog.Warn("初始化先古优先级失败：" + ex.GetBaseException().Message);
+            }
         }
     }
 

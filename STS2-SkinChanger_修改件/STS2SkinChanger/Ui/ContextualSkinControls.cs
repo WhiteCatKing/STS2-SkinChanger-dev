@@ -3623,7 +3623,10 @@ internal static partial class ContextualSkinControls
 
         try
         {
-            result = SkinService.GetOrLoadRuntimeScene(groupId, resourcePath);
+            result = groupId.Equals(MerchantVariantScenes.BlitzEntryId, StringComparison.OrdinalIgnoreCase) &&
+                     !MerchantVariantScenes.IsSelectionSupported(groupId, blitz: true, out _)
+                ? SkinService.GetOrLoadRuntimeSceneForSelection(groupId, SkinCatalog.BaseOptionId, resourcePath)
+                : SkinService.GetOrLoadRuntimeScene(groupId, resourcePath);
         }
         catch (Exception exception)
         {

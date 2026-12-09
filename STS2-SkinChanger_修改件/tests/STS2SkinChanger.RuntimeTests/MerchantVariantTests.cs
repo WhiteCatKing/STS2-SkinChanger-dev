@@ -38,8 +38,17 @@ internal static class MerchantVariantTests
         {
             Require(catalog.Groups.Single(g => g.Id == "merchant").Options.Single(o => o.Id == "Merchant2CuteII").Assets.Keys
                 .Any(path => path.Contains("customs/merchant2cute_ii/blitz_merchant/top/blitz_merchant_top_skel_data.tres")),
-                "Private Blitz skeleton must be owned by the selected merchant even when fake merchant chooses another package.");
-            foreach (var id in new[] { "merchant", "fake_merchant_monster" })
+                "Private Blitz skeleton must remain on the merchant option even when fake merchant chooses another package.");
+            if (MerchantVariantScenes.HasBlitz)
+            {
+                Require(catalog.Groups.Single(g => g.Id == MerchantVariantScenes.BlitzEntryId).Options.Single(o => o.Id == "Merchant2CuteII").Assets.Keys
+                    .All(path => !path.Contains("merchanthand", StringComparison.OrdinalIgnoreCase)),
+                    "Blitz merchant group must not own shared ordinary merchant hand assets.");
+            }
+            var expectedFamilies = MerchantVariantScenes.HasBlitz
+                ? new[] { "merchant", "fake_merchant_monster", MerchantVariantScenes.BlitzEntryId }
+                : new[] { "merchant", "fake_merchant_monster" };
+            foreach (var id in expectedFamilies)
                 foreach (var descriptor in descriptors)
                     Require(catalog.Groups.Single(g => g.Id == id).Options.Any(o => o.Id == descriptor.Id), "Merchant package missing from family: " + descriptor.Id + "/" + id);
         }
@@ -58,7 +67,8 @@ internal static class MerchantVariantTests
         if (MerchantVariantScenes.HasBlitz)
         {
             var entry = entries.Cast<object>().Single(e => (string)e.GetType().GetProperty("Id")!.GetValue(e)! == MerchantVariantScenes.BlitzEntryId);
-            Require((string)entry.GetType().GetProperty("GroupLookupId")!.GetValue(entry)! == "merchant", "Blitz preview must share package choices with ordinary merchant.");
+            Require((string)entry.GetType().GetProperty("GroupLookupId")!.GetValue(entry)! == MerchantVariantScenes.BlitzEntryId,
+                "Blitz preview must look up its own independent blitz_merchant group.");
         }
         _root = Fake<Control>();
         var harmony = new Harmony("sc.tests.merchant-variants");

@@ -1275,6 +1275,7 @@ internal static partial class SkinService
                     GetVisualSelections());
                 InitializeMonsterSkinCategoriesAfterModels();
                 InitializeEventSkinCategoriesAfterModels();
+                InitializeAncientSkinCategories();
                 var entries = BuildCardCatalogEntries(ModelDb.AllCards);
                 RegisterCardArtPacks(entries);
 
@@ -4768,6 +4769,70 @@ internal static partial class SkinService
                throw new InvalidOperationException($"独立皮肤资源不是场景：{scenePath}");
     }
 
+    internal static PackedScene GetOrLoadRuntimeSceneForSelection(string groupId, string selection, string scenePath)
+    {
+        lock (Sync)
+        {
+            var resourcePaths = RuntimeSceneResourcePaths(groupId, scenePath, selection);
+            return WithRuntimeResourcesForSelection(
+                       groupId,
+                       selection,
+                       resourcePaths,
+                       resources => resources.GetValueOrDefault(scenePath) as PackedScene ??
+                           throw new InvalidOperationException($"独立皮肤资源不是场景：{scenePath}"),
+                       includeProviderDependencies: selection != SkinCatalog.BaseOptionId,
+                       takeOverCanonicalPaths: false,
+                       attemptPaths: effective => RuntimeSceneResourcePaths(groupId, scenePath, effective));
+        }
+    }
+
+    private sealed record MerchantVariantInstantiationScope(
+        string GroupId,
+        string Selection,
+        IReadOnlyDictionary<string, Resource> Resources);
+
+    private static readonly Stack<MerchantVariantInstantiationScope> ActiveMerchantVariantInstantiations = new();
+
+    internal static bool IsBlitzSharedMerchantResourcePath(string resourcePath)
+    {
+        var normalized = resourcePath.Replace('\\', '/');
+        return normalized.Equals("res://scenes/merchant/merchant_inventory.tscn", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals("res://animations/backgrounds/merchant_room/hand/merchant_hand_skel_data.tres", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("res://animations/backgrounds/merchant_room/hand/merchanthand.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryGetScopedMerchantVariantResource(
+        string requestedGroupId,
+        string resourcePath,
+        out Resource? resource)
+    {
+        resource = null;
+        if (ActiveMerchantVariantInstantiations.Count == 0)
+        {
+            return false;
+        }
+
+        var active = ActiveMerchantVariantInstantiations.Peek();
+        var sameGroup = requestedGroupId.Equals(active.GroupId, StringComparison.OrdinalIgnoreCase);
+        var blitzSharedFromOrdinary =
+            active.GroupId.Equals(MerchantVariantScenes.BlitzEntryId, StringComparison.OrdinalIgnoreCase) &&
+            requestedGroupId.Equals(Ui.MerchantRuntimeAppearance.GroupId, StringComparison.OrdinalIgnoreCase) &&
+            IsBlitzSharedMerchantResourcePath(resourcePath);
+        if (!sameGroup && !blitzSharedFromOrdinary)
+        {
+            return false;
+        }
+
+        if (active.Resources.TryGetValue(resourcePath, out var prepared) &&
+            GodotObject.IsInstanceValid(prepared))
+        {
+            resource = prepared;
+            return true;
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Loads and instantiates a scene while its per-selection overlay is still mounted.
     /// PackedScene keeps some binary external-resource references lazy; returning the scene and
@@ -4781,18 +4846,22 @@ internal static partial class SkinService
         {
             CharacterAppearanceIdentity identity = default;
             var usesSkin = false;
-            return WithRuntimeResourcesForSelection(groupId, vanilla ? SkinCatalog.BaseOptionId : GetVisualSelection(groupId),
+            var activeSelection = vanilla ? SkinCatalog.BaseOptionId : GetVisualSelection(groupId);
+            return WithRuntimeResourcesForSelection(groupId, activeSelection,
                 [scenePath], resources =>
                 {
                     if (!identity.IsCurrent) throw new AppearanceResourceUnavailableException("商人外观请求已过期。");
                     var scene = resources.GetValueOrDefault(scenePath) as PackedScene ??
                         throw new AppearanceResourceUnavailableException("商人场景未就绪：" + scenePath);
                     var node = scene.Instantiate(PackedScene.GenEditState.Disabled);
+                    ActiveMerchantVariantInstantiations.Push(new(groupId, activeSelection, resources));
                     try { prepare?.Invoke(node, usesSkin); identity.Bind(node); return node; }
                     catch { node.Free(); throw; }
+                    finally { ActiveMerchantVariantInstantiations.Pop(); }
                 }, includeProviderDependencies: !vanilla, takeOverCanonicalPaths: false,
                 beginAttempt: selection =>
                 {
+                    activeSelection = selection;
                     usesSkin = selection != SkinCatalog.BaseOptionId;
                     identity = CaptureCharacterAppearance(groupId);
                 }, attemptPaths: selection => RuntimeSceneResourcePaths(groupId, scenePath, selection));
@@ -5107,6 +5176,11 @@ internal static partial class SkinService
     {
         lock (Sync)
         {
+            if (TryGetScopedMerchantVariantResource(groupId, resourcePath, out var scoped))
+            {
+                return scoped!;
+            }
+
             var cacheKey = RuntimeResourceKey(groupId, resourcePath);
             if (RuntimeResourceCache.TryGetValue(cacheKey, out var cached) &&
                 GodotObject.IsInstanceValid(cached))
@@ -9478,6 +9552,14 @@ internal static partial class SkinService
     {
         hash.AppendData(Encoding.UTF8.GetBytes(value));
         hash.AppendData([0]);
+    }
+
+    internal static void InvalidateRuntimeResourceCache(string groupId)
+    {
+        lock (Sync)
+        {
+            ClearRuntimeResourceCache(groupId);
+        }
     }
 
     private static void ClearRuntimeResourceCache(string groupId)
