@@ -10,6 +10,10 @@ If you are a mod author: this mod's folder includes the Skin Changer compatibili
 
 ### 1.0.44 (2026-12-06)
 
+#### 1.0.44.7 (test build)
+
+- Added support for the v0.115.0 multi-file mod manifest and link API. Disabled background packs are removed from the dropdown, and the current background stays visible if the selected scene is missing.
+
 #### 1.0.44.4 (test build)
 
 - Fixed the scene used when restoring a modded character's default body in combat. The Hornet skin now plays its hit reaction and displays its idle model at shops and rest sites.
