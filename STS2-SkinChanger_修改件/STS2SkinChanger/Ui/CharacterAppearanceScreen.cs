@@ -11,6 +11,7 @@ using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Events;
 using MegaCrit.Sts2.Core.Nodes.Events.Custom;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
+using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.Capstones;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
@@ -109,6 +110,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
     private AncientEventModel? _targetAncient;
     private NMerchantCharacter? _targetShopPlayerVisual;
     private Node2D? _targetRoomPlayerVisual;
+    private Player? _targetNonCombatPlayer;
     private NMerchantButton? _targetMerchantButton;
     private NFakeMerchant? _targetFakeMerchant;
     private NBossMapPoint? _targetBossMapPoint;
@@ -881,9 +883,11 @@ internal partial class CharacterAppearanceScreen : NSubmenu
             CharacterSkinRandomExclusionUi.Attach(_skinDropdown, choices, () =>
                 _group != null && SkinService.Catalog?.IsCharacterAppearanceGroup(_group.Id) == true
                     ? _group.Id : null);
-        var isIndividualOrTeammateTarget = _targetCreature != null &&
-                                           (MultiplayerSkinSync.CanEditPetIndividually(_targetCreature.Entity) ||
-                                            MultiplayerSkinSync.UsesLocalFallbackControls(_targetCreature.Entity));
+        var isTeammateNonCombat = IsTeammateNonCombatPlayerTarget();
+        var isIndividualOrTeammateTarget = isTeammateNonCombat ||
+                                           (_targetCreature != null &&
+                                            (MultiplayerSkinSync.CanEditPetIndividually(_targetCreature.Entity) ||
+                                             MultiplayerSkinSync.UsesLocalFallbackControls(_targetCreature.Entity)));
         var selection = (isIndividualOrTeammateTarget
                             ? null
                             : CharacterAppearanceRuntime.GetRequestedOption(_group.Id)) ??
@@ -893,6 +897,10 @@ internal partial class CharacterAppearanceScreen : NSubmenu
                                 ? _targetCreature != null && MultiplayerSkinSync.CanEditPetIndividually(_targetCreature.Entity)
                                     ? MultiplayerSkinSync.GetSelectionForCreature(_targetCreature.Entity, _group.Id)
                                     : ResolveCompanionDisplaySelection(_group.Id)
+                            : isTeammateNonCombat
+                                ? MultiplayerSkinSync.GetSelectionForPlayer(
+                                    _targetNonCombatPlayer!,
+                                    _group.Id)
                             : _targetCreature != null
                             ? MultiplayerSkinSync.GetSelectionForCreature(
                                 _targetCreature.Entity,
@@ -1152,6 +1160,40 @@ internal partial class CharacterAppearanceScreen : NSubmenu
             return;
         }
 
+        if (IsTeammateNonCombatPlayerTarget())
+        {
+            var targetPlayer = _targetNonCombatPlayer!;
+            if (!TryRebindNonCombatTargetVisual(exitOnMissing: true))
+            {
+                return;
+            }
+
+            if (!MultiplayerSkinSync.TrySetLocalFallbackSkinForPlayer(
+                    targetPlayer,
+                    _group.Id,
+                    optionId,
+                    out var fallbackError))
+            {
+                SetStatus(
+                    ModLocalization.Get(ModText.AppearanceFailed) + ": " + fallbackError,
+                    warning: true);
+                return;
+            }
+
+            MultiplayerSkinSync.TryFlushNonCombatTeammateRefreshNow(targetPlayer.NetId);
+            if (!TryRebindNonCombatTargetVisual(exitOnMissing: true))
+            {
+                return;
+            }
+
+            PopulateSkinDropdown();
+            RefreshTargetTitle();
+            SetTransformControlsEnabled(true);
+            UpdateDragSurfaceCreature();
+            SetAppliedStatus(null);
+            return;
+        }
+
         EndComparison();
         // A failure belongs to exactly one selection attempt. Clear it before starting the next
         // one so a slow load or a successful retry is never presented as the previous skin's
@@ -1319,7 +1361,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
             return;
         }
 
-        if (_targetShopPlayerVisual != null && _group != null)
+        if (IsLocalShopPlayerTarget() && _group != null)
         {
             SetTransformControlValues(
                 MerchantRuntimeAppearance.GetLocalPlayerTransform(_group.Id));
@@ -1392,13 +1434,105 @@ internal partial class CharacterAppearanceScreen : NSubmenu
             return;
         }
 
-        if (_targetShopPlayerVisual != null && _player != null)
+        if ((_targetShopPlayerVisual != null || _targetRoomPlayerVisual != null) &&
+            _targetNonCombatPlayer != null)
         {
-            _title.Text = _player.Character.Title.GetFormattedText();
+            _title.Text = FormatNonCombatPlayerTitle(
+                _targetNonCombatPlayer,
+                _targetShopPlayerVisual != null);
             return;
         }
 
         _title.Text = ModLocalization.Get(ModText.CharacterAppearance);
+    }
+
+    private bool IsTeammateNonCombatPlayerTarget() =>
+        _targetNonCombatPlayer != null &&
+        MultiplayerSkinSync.UsesLocalFallbackControls(_targetNonCombatPlayer);
+
+    private bool IsLocalShopPlayerTarget() =>
+        _targetShopPlayerVisual != null && !IsTeammateNonCombatPlayerTarget();
+
+    internal static string FormatNonCombatPlayerTitle(
+        Player targetPlayer,
+        bool isShopTarget,
+        string? resolvedTeammateName = null)
+    {
+        var charTitle = targetPlayer.Character.Title.GetFormattedText();
+        if (!MultiplayerSkinSync.UsesLocalFallbackControls(targetPlayer))
+        {
+            return isShopTarget
+                ? charTitle
+                : ModLocalization.Get(ModText.CharacterAppearance);
+        }
+
+        var teammateName = !string.IsNullOrWhiteSpace(resolvedTeammateName)
+            ? resolvedTeammateName.Trim()
+            : MultiplayerSkinSync.ResolveTeammateDisplayName(targetPlayer);
+        var suffix = !string.IsNullOrWhiteSpace(teammateName) &&
+                     !teammateName.Equals(charTitle, StringComparison.OrdinalIgnoreCase)
+            ? teammateName
+            : $"队友 #{targetPlayer.NetId}";
+        return $"{charTitle}（{suffix}）";
+    }
+
+    internal bool TryRebindNonCombatTargetVisual(bool exitOnMissing = true)
+    {
+        var targetPlayer = _targetNonCombatPlayer;
+        if (targetPlayer == null || _selectionMode)
+        {
+            return false;
+        }
+
+        Node2D? resolved = null;
+        if (NMerchantRoom.Instance is { } merchantRoom && GodotObject.IsInstanceValid(merchantRoom))
+        {
+            resolved = MultiplayerSkinSync.UsesLocalFallbackControls(targetPlayer)
+                ? (MerchantRuntimeAppearance.TryResolveTrustedPlayerVisual(
+                       merchantRoom,
+                       targetPlayer,
+                       out var trustedShopVisual,
+                       out _)
+                    ? trustedShopVisual
+                    : null)
+                : (_player != null && targetPlayer.NetId == _player.NetId
+                    ? MerchantRuntimeAppearance.GetLocalPlayerVisual()
+                    : null);
+        }
+        else
+        {
+            resolved = RoomPlayerAppearance.GetVisual(targetPlayer);
+            if (resolved is NRestSiteCharacter restCharacter &&
+                restCharacter.Player != null &&
+                restCharacter.Player.NetId != targetPlayer.NetId)
+            {
+                resolved = null;
+            }
+        }
+
+        if (resolved == null || !GodotObject.IsInstanceValid(resolved))
+        {
+            _targetShopPlayerVisual = null;
+            _targetRoomPlayerVisual = null;
+            if (exitOnMissing)
+            {
+                EnterSelectionMode();
+            }
+            return false;
+        }
+
+        if (resolved is NMerchantCharacter resolvedShop)
+        {
+            _targetShopPlayerVisual = resolvedShop;
+            _targetRoomPlayerVisual = null;
+        }
+        else
+        {
+            _targetShopPlayerVisual = null;
+            _targetRoomPlayerVisual = resolved;
+        }
+
+        return true;
     }
 
     private static IEnumerable<T> EnumerateDescendants<T>(Node root) where T : Node
@@ -1426,7 +1560,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
             $"{Mathf.RoundToInt((float)_intentScaleSlider.Value * 100f)}%";
         _selectionReticleScaleValue.Text =
             $"{Mathf.RoundToInt((float)_selectionReticleScaleSlider.Value * 100f)}%";
-        if (_updating || _group == null)
+        if (_updating || _group == null || !_canEditTransform)
         {
             return;
         }
@@ -1440,7 +1574,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
 
         try
         {
-            if (_targetShopPlayerVisual != null &&
+            if (IsLocalShopPlayerTarget() &&
                 GodotObject.IsInstanceValid(_targetShopPlayerVisual))
             {
                 var shopTransform = MerchantRuntimeAppearance.SetLocalPlayerTransform(
@@ -1569,9 +1703,11 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         _selectionMode = true;
         _targetCursor = 0;
         _targetCreature = null;
+        _targetEntity = null;
         _targetAncient = null;
         _targetShopPlayerVisual = null;
         _targetRoomPlayerVisual = null;
+        _targetNonCombatPlayer = null;
         _targetMerchantButton = null;
         _targetFakeMerchant = null;
         _targetBossMapPoint = null;
@@ -1605,6 +1741,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         _targetAncient = ancient;
         _targetShopPlayerVisual = null;
         _targetRoomPlayerVisual = null;
+        _targetNonCombatPlayer = null;
         _targetMerchantButton = null;
         _targetFakeMerchant = null;
         _targetBossMapPoint = null;
@@ -1642,9 +1779,11 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         _selectionMode = false;
         EndSelectionReticlePreview();
         _targetCreature = null;
+        _targetEntity = null;
         _targetAncient = null;
         _targetShopPlayerVisual = null;
         _targetRoomPlayerVisual = null;
+        _targetNonCombatPlayer = null;
         _targetMerchantButton = null;
         _targetFakeMerchant = null;
         _targetBossMapPoint = bossPoint;
@@ -1683,6 +1822,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         _targetAncient = null;
         _targetShopPlayerVisual = null;
         _targetRoomPlayerVisual = null;
+        _targetNonCombatPlayer = null;
         _targetMerchantButton = null;
         _targetFakeMerchant = null;
         _targetBossMapPoint = null;
@@ -1725,38 +1865,48 @@ internal partial class CharacterAppearanceScreen : NSubmenu
 
     private bool SelectShopPlayerTarget(
         Node2D visual,
-        Vector2 targetCenter)
+        Vector2 targetCenter,
+        Player? targetPlayer = null)
     {
-        if (_player == null)
+        var resolvedPlayer = targetPlayer ?? _player;
+        if (resolvedPlayer == null)
         {
             return false;
         }
 
         var group = ContextualSkinControls.FindGroup(
-            _player.Character.Id.Entry,
-            _player.Character.GetType().Name);
+            resolvedPlayer.Character.Id.Entry,
+            resolvedPlayer.Character.GetType().Name);
         if (group == null)
         {
             return false;
         }
 
+        var isTeammate = MultiplayerSkinSync.UsesLocalFallbackControls(resolvedPlayer);
         var shopVisual = visual as NMerchantCharacter;
-        if (shopVisual != null) MerchantRuntimeAppearance.ApplyLocalPlayerTransform(shopVisual, group.Id);
+        if (shopVisual != null && !isTeammate)
+        {
+            MerchantRuntimeAppearance.ApplyLocalPlayerTransform(shopVisual, group.Id);
+        }
 
         _selectionMode = false;
         EndSelectionReticlePreview();
         _targetCreature = null;
+        _targetEntity = null;
         _targetAncient = null;
         _targetShopPlayerVisual = shopVisual;
         _targetRoomPlayerVisual = shopVisual == null ? visual : null;
+        _targetNonCombatPlayer = resolvedPlayer;
         _targetMerchantButton = null;
         _targetFakeMerchant = null;
         _targetBossMapPoint = null;
         _targetBossTitle = null;
         _group = group;
         _transformKey = null;
-        _canEditSkin = MultiplayerSkinSync.CanEditLocalPlayerSkinInRun();
-        _canEditTransform = shopVisual != null;
+        _canEditSkin = isTeammate
+            ? MultiplayerSkinSync.CanEditSkinForPlayer(resolvedPlayer)
+            : MultiplayerSkinSync.CanEditLocalPlayerSkinInRun();
+        _canEditTransform = shopVisual != null && !isTeammate;
         SetTargetControlsVisible(
             supportsModel: _canEditTransform,
             isCreature: false,
@@ -1792,9 +1942,11 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         _selectionMode = false;
         EndSelectionReticlePreview();
         _targetCreature = null;
+        _targetEntity = null;
         _targetAncient = null;
         _targetShopPlayerVisual = null;
         _targetRoomPlayerVisual = null;
+        _targetNonCombatPlayer = null;
         _targetMerchantButton = merchantButton;
         _targetFakeMerchant = fakeMerchant;
         _targetBossMapPoint = null;
@@ -1868,6 +2020,11 @@ internal partial class CharacterAppearanceScreen : NSubmenu
 
     private string? RefreshShopPlayerVisualAfterSelection()
     {
+        if (IsTeammateNonCombatPlayerTarget())
+        {
+            return null;
+        }
+
         if (_targetRoomPlayerVisual != null && _player != null)
         {
             var currentVisual = RoomPlayerAppearance.GetVisual(_player);
@@ -1969,7 +2126,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
 
     private void ResetModelTransform()
     {
-        if (_targetCreature == null && _targetShopPlayerVisual == null)
+        if (!_canEditTransform || (_targetCreature == null && !IsLocalShopPlayerTarget()))
         {
             return;
         }
@@ -2170,7 +2327,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
             : null;
         _dragSurface.SetCreature(creature);
         var shopPlayer = !_selectionMode &&
-                         _targetShopPlayerVisual != null &&
+                         IsLocalShopPlayerTarget() &&
                          GodotObject.IsInstanceValid(_targetShopPlayerVisual)
             ? _targetShopPlayerVisual
             : null;
@@ -2440,7 +2597,7 @@ internal partial class CharacterAppearanceScreen : NSubmenu
         _skinDropdown.Disabled = !skinEnabled || _group == null || !_skinDropdown.Visible;
         _dragSurface.SetDragEnabled(
             transformEnabled &&
-            (_targetCreature != null || _targetShopPlayerVisual != null));
+            (_targetCreature != null || IsLocalShopPlayerTarget()));
         _skinResetButton.Disabled = !skinEnabled || !_skinResetButton.Visible;
         _modelResetButton.Disabled = !transformEnabled;
         _healthBarResetButton.Disabled = !transformEnabled;

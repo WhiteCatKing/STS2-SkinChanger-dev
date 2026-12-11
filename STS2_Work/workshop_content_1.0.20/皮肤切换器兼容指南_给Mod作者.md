@@ -155,11 +155,13 @@
 
 ### 5.8 对外反射接口
 
-以下三个静态方法保留精确类型名、方法名、参数顺序和返回类型，每个名字只有一个对应方法。类型位于 `STS2SkinChanger.Core`，可以反射使用，不必在编译期引用切换器。用精确参数类型查找，允许非公有成员；切换器缺席或绑定失败时，走你自己的普通路径。
+以下五个静态方法保留精确类型名、方法名、参数顺序和返回类型，每个名字只有一个对应方法。类型位于 `STS2SkinChanger.Core`，可以反射使用，不必在编译期引用切换器。用精确参数类型查找，允许非公有成员；切换器缺席或绑定失败时，走你自己的普通路径。
 
 | 方法 | 用途与边界 |
 | --- | --- |
 | `MultiplayerSkinSync.BeginPlayerSelectionScope(ulong playerNetId)` → `IDisposable?` | 用实际目标玩家的 `NetId` 建立作用域，供作用域内同步执行的外观选择查询使用。可能返回 `null`，用 `using` 或 `finally` 释放非空句柄。它只投影视觉选择；不改变联机身份，也不为你挂资源。不要跨 `await` 或线程保留作用域。 |
+| `MultiplayerSkinSync.TryGetPlayerSelectedRuntimeProvider(Player? player, string groupId, out string? providerId)` → `bool` | 严格按具体 `Player` 与角色分组查询选中的运行时视觉提供者 ID。仅在目标选择明确建立时返回 `true`（仅当角色/身份已确认为本机玩家时才会读取本机选择并遮蔽外层嵌套作用域；联机队友需先验证当前大厅或对局席位及角色归属再读取手选或快照，`groupId` 须匹配该玩家角色；选中原版或纯资源皮肤时 `providerId` 为 `null`）。服务未就绪且身份未确认、目标为空、预览占位玩家、过期或未验证的席位、角色与分组不匹配时一律返回 `false` 且 `providerId = null`，且不创建快照记录，绝不回落本机配置或泄漏外层作用域。 |
+| `SkinService.TryGetControlledReplayRuntimeProvider(string groupId, out string? providerId)` → `bool` | 严格查询当前线程栈顶是否处于由切换器发起、且已明确核实目标（如核实玩家席位后的 `Creature.CreateVisuals` / 战斗重建、明确本机选人小模型预览、受控头像重放）之后的同步回调窗口内，并核对栈顶 `groupId` 与提供者 ID；其他裸调用或外层仅有普通作用域时一律返回 `false` 且 `providerId = null`。仅保证同线程栈顶 `group` / `provider` 在同步回调期内匹配，不拦截作者回调内部自行再裸读另一个同职业对象。 |
 | `SkinService.GetSelectedRuntimeProvider(string groupId)` → `string?` | 返回当前选择上下文中该分组的运行时视觉提供者 ID。未匹配时返回 `null`，包括纯资源选择等情况。返回值不能证明 DLL 已激活，也不能用于判断随从是否跟随。 |
 | `SkinService.IsDirectCharacterRuntimeProviderSelected(string providerId, string characterTypeName)` → `bool` | 已知角色分组上检查指定提供者是否为直连角色运行时提供者，并与当前有效选择相符。目录未就绪或识别不了角色时放行，因此 `true` 不能单独作为拥有目标节点的证据。 |
 

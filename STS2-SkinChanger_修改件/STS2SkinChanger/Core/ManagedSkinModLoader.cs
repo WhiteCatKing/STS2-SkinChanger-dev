@@ -130,6 +130,9 @@ internal static class ManagedSkinModLoader
     private static readonly Harmony MerchantRoomOwnershipHarmony =
         new($"{Entry.ModId}.merchant-room-ownership");
     private static readonly ConcurrentDictionary<MethodBase, Assembly> MerchantRoomOwnershipGateOwners = new();
+    private static readonly Harmony RoomAnimPathWindowHarmony =
+        new($"{Entry.ModId}.room-anim-path-window");
+    private static readonly ConcurrentDictionary<MethodBase, Assembly> RoomAnimPathWindowGateOwners = new();
     private static readonly FieldInfo? MerchantRoomPlayersField =
         AccessTools.Field(typeof(NMerchantRoom), "_players");
     // ModInitializer methods are commonly used to subscribe to SceneTree signals.  Harmony can
@@ -1576,7 +1579,7 @@ internal static class ManagedSkinModLoader
                     FrameworkRegistryCooperation.IsNativeProvider(providerId));
             TomJerryOstyCompat.PrepareSelectionScripts(providerId);
             IndependentFoolSkinCompat.Prepare(assembly);
-            RedHoodCompanionCompat.Prepare(assembly);
+            RedHoodCompanionCompat.Prepare(providerId, ResolvePrimaryCharacterGroupId(providerId), assembly);
             ProviderModeSelectOverlayBridge.GuardBattleWearBackground(assembly);
             BlueWitchCompanionCompat.Prepare(assembly);
             StagePalettePages.Prepare(assembly);
@@ -1913,6 +1916,7 @@ internal static class ManagedSkinModLoader
             {
                 EnsureCombatVisualOwnershipGates(assembly, behaviorPatches);
                 EnsureMerchantRoomLocalSlotOwnershipGates(assembly, behaviorPatches);
+                EnsureRoomAnimPathWindowGates(assembly, behaviorPatches);
             }
 
             // Record every observed target for this assembly (behavior + managed + presentation +
@@ -3191,7 +3195,10 @@ internal static class ManagedSkinModLoader
     /// its callback actually introduced.
     /// </summary>
     public static IReadOnlyList<(string ProviderId, IReadOnlyList<Node> AddedRoots)>
-        ReplaySelectedRoomReadyBehaviors(Node room, string? onlyProviderId = null)
+        ReplaySelectedRoomReadyBehaviors(
+            Node room,
+            string? onlyProviderId = null,
+            bool excludeNoPckDirectCharacterRuntimes = false)
     {
         if (!GodotObject.IsInstanceValid(room))
         {
@@ -3201,12 +3208,23 @@ internal static class ManagedSkinModLoader
         var targetBehaviorId = string.IsNullOrWhiteSpace(onlyProviderId)
             ? null
             : ResolveBehaviorProviderId(onlyProviderId);
+        HashSet<string>? excludedBehaviorProviderIds = null;
+        if (excludeNoPckDirectCharacterRuntimes &&
+            SkinService.Catalog?.NoPckDirectCharacterRuntimeProviders is { Count: > 0 } noPckDirectProviders)
+        {
+            excludedBehaviorProviderIds = noPckDirectProviders
+                .Select(ResolveBehaviorProviderId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+
         var results = new List<(string ProviderId, IReadOnlyList<Node> AddedRoots)>();
         foreach (var providerId in ActiveProviderRuntimes
                      .Where(pair => pair.Value.NodeReadyPresentationPatches.Any(patch =>
                          patch.Target.DeclaringType?.IsInstanceOfType(room) == true) &&
                          (targetBehaviorId == null ||
-                          pair.Key.Equals(targetBehaviorId, StringComparison.OrdinalIgnoreCase)))
+                          pair.Key.Equals(targetBehaviorId, StringComparison.OrdinalIgnoreCase)) &&
+                         (excludedBehaviorProviderIds == null ||
+                          !excludedBehaviorProviderIds.Contains(pair.Key)))
                      .Select(pair => pair.Key)
                      .ToArray())
         {
@@ -6179,6 +6197,45 @@ internal static class ManagedSkinModLoader
         MerchantRoomOwnershipGateOwners.TryRemove(callback, out _);
         MerchantRoomOwnershipHarmony.Unpatch(callback, HarmonyPatchType.Prefix, MerchantRoomOwnershipHarmony.Id);
     }
+
+    private static string? ResolvePrimaryCharacterGroupId(string providerId) =>
+        SkinService.Catalog?.GetFullRuntimeProviderGroups(providerId).FirstOrDefault(g => !SkinService.Catalog.IsCompanionGroup(g));
+
+    private static int EnsureRoomAnimPathWindowGates(Assembly assembly, IReadOnlyList<ProviderPatch> behaviorPatches)
+    {
+        var installed = 0; HashSet<MethodBase>? rebuild = null;
+        foreach (var p in behaviorPatches)
+        {
+            if (p.Kind == ProviderPatchKind.Transpiler || p.Target is not MethodInfo { DeclaringType: var t } m || t != typeof(CharacterModel) ||
+                m.Name is not ("get_" + nameof(CharacterModel.MerchantAnimPath)) and not ("get_" + nameof(CharacterModel.RestSiteAnimPath)) ||
+                !p.Callback.IsStatic || (p.Callback.ReturnType != typeof(bool) && p.Callback.ReturnType != typeof(void))) continue;
+            var cb = p.Callback;
+            if (!RoomAnimPathWindowGateOwners.TryAdd(cb, assembly)) { if (IsCallbackInstalledOnTarget(p.Target, cb)) (rebuild ??= []).Add(p.Target); continue; }
+            try
+            {
+                var gate = cb.ReturnType == typeof(bool) ? nameof(RoomAnimPathBoolPrefixGate) : nameof(RoomAnimPathVoidCallbackGate);
+                RoomAnimPathWindowHarmony.Patch(cb, prefix: new HarmonyMethod(typeof(ManagedSkinModLoader), gate) { priority = Priority.First });
+                if (IsCallbackInstalledOnTarget(p.Target, cb)) (rebuild ??= []).Add(p.Target);
+                installed++;
+            }
+            catch (Exception ex) { RoomAnimPathWindowGateOwners.TryRemove(cb, out _); ModLog.Warn($"为 {assembly.GetName().Name} 的房间路径回调 {cb.DeclaringType?.Name}.{cb.Name} 安装归属门控失败：" + ex.GetBaseException().Message); }
+        }
+        RebuildPatchedTargetWrappers(RoomAnimPathWindowHarmony, rebuild, "房间路径窗口");
+        return installed;
+    }
+
+    private static bool RoomAnimPathBoolPrefixGate(MethodBase __originalMethod, ref bool __result) { if (!ShouldBypassRoomAnimPathCallback(__originalMethod)) return true; __result = true; return false; }
+    private static bool RoomAnimPathVoidCallbackGate(MethodBase __originalMethod) => !ShouldBypassRoomAnimPathCallback(__originalMethod);
+
+    private static bool ShouldBypassRoomAnimPathCallback(MethodBase originalMethod)
+    {
+        if (RoomAnimPathWindow.ActiveOwner is not { } owner || !RoomAnimPathWindowGateOwners.TryGetValue(originalMethod, out var ownerAssembly) ||
+            MultiplayerSkinSync.DoesProviderAssemblyOwnPlayerCharacterAppearance(ownerAssembly, owner, out var effectiveSelection)) return false;
+        ModLog.Info($"已跳过非归属房间路径回调：{ownerAssembly.GetName().Name}.{originalMethod.DeclaringType?.Name}.{originalMethod.Name}（玩家={owner.NetId}，生效外观={effectiveSelection}）。");
+        return true;
+    }
+
+    internal static void ClearRoomAnimPathWindowGateForTests(MethodBase callback) { RoomAnimPathWindowGateOwners.TryRemove(callback, out _); RoomAnimPathWindowHarmony.Unpatch(callback, HarmonyPatchType.Prefix, RoomAnimPathWindowHarmony.Id); }
 
     private static bool CanReplayVisualPostfix(MethodInfo method, Type targetType) =>
         method.IsStatic && method.GetParameters().All(parameter =>

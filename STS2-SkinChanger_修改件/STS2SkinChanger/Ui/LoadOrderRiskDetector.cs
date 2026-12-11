@@ -46,9 +46,6 @@ internal static class LoadOrderRiskDetector
 {
     internal const string ExternalLoadOrderManagerId = "LoadOrderManager";
 
-    private static readonly FieldInfo? ModAssemblyField =
-        AccessTools.Field(typeof(Mod), "assembly");
-
     internal static bool IsExternalLoadOrderManagerLoaded(IEnumerable<Mod> mods) =>
         mods.Any(mod =>
             mod.state == ModLoadState.Loaded &&
@@ -71,8 +68,8 @@ internal static class LoadOrderRiskDetector
         {
             var reasons = LoadOrderRiskReasons.None;
             var modId = mod.manifest?.id;
-            var assembly = ResolveLoadedModAssembly(mod, loadedAssemblies);
-            if (HasCardPatchRisk(assembly, modId, patchedMethods))
+            var assemblies = ResolveLoadedModAssemblies(mod, loadedAssemblies);
+            if (HasCardPatchRiskForAssemblies(assemblies, modId, patchedMethods))
             {
                 reasons |= LoadOrderRiskReasons.CardPatch;
             }
@@ -97,9 +94,18 @@ internal static class LoadOrderRiskDetector
     internal static bool HasCardPatchRisk(
         Assembly? modAssembly,
         string? modId,
+        IEnumerable<(MethodBase Target, Patches? PatchInfo)> patchedMethods) =>
+        HasCardPatchRiskForAssemblies(
+            modAssembly == null ? [] : [modAssembly],
+            modId,
+            patchedMethods);
+
+    internal static bool HasCardPatchRiskForAssemblies(
+        IReadOnlyList<Assembly> modAssemblies,
+        string? modId,
         IEnumerable<(MethodBase Target, Patches? PatchInfo)> patchedMethods)
     {
-        if (modAssembly == null && string.IsNullOrWhiteSpace(modId))
+        if (modAssemblies.Count == 0 && string.IsNullOrWhiteSpace(modId))
         {
             return false;
         }
@@ -113,7 +119,7 @@ internal static class LoadOrderRiskDetector
 
             foreach (var patch in EnumeratePatches(patchInfo))
             {
-                if (PatchBelongsToMod(patch, modAssembly, modId))
+                if (PatchBelongsToMod(patch, modAssemblies, modId))
                 {
                     return true;
                 }
@@ -369,21 +375,33 @@ internal static class LoadOrderRiskDetector
             .Concat(patchInfo.Transpilers)
             .Concat(patchInfo.Finalizers);
 
-    private static bool PatchBelongsToMod(Patch patch, Assembly? modAssembly, string? modId)
+    private static bool PatchBelongsToMod(
+        Patch patch,
+        IReadOnlyList<Assembly> modAssemblies,
+        string? modId)
     {
-        if (modAssembly != null &&
-            ReferenceEquals(patch.PatchMethod?.DeclaringType?.Assembly, modAssembly))
+        var declaringAssembly = patch.PatchMethod?.DeclaringType?.Assembly;
+        if (declaringAssembly != null)
         {
-            return true;
+            foreach (var modAssembly in modAssemblies)
+            {
+                if (ReferenceEquals(declaringAssembly, modAssembly))
+                {
+                    return true;
+                }
+            }
         }
 
         return !string.IsNullOrWhiteSpace(modId) &&
                string.Equals(patch.owner, modId, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static Assembly? ResolveLoadedModAssembly(Mod mod, Assembly[] loadedAssemblies)
+    internal static IReadOnlyList<Assembly> ResolveLoadedModAssemblies(
+        Mod mod,
+        Assembly[] loadedAssemblies)
     {
-        if (ModAssemblyField?.GetValue(mod) is Assembly direct)
+        var direct = ModAssemblyLookup.GetAssemblies(mod);
+        if (direct.Count > 0)
         {
             return direct;
         }
@@ -391,13 +409,13 @@ internal static class LoadOrderRiskDetector
         var modId = mod.manifest?.id;
         if (string.IsNullOrWhiteSpace(mod.path) || string.IsNullOrWhiteSpace(modId))
         {
-            return null;
+            return [];
         }
 
         var dllPath = SkinPackagePaths.Resolve(mod.path, modId, ".dll");
         if (!File.Exists(dllPath))
         {
-            return null;
+            return [];
         }
 
         var fullDllPath = Path.GetFullPath(dllPath);
@@ -414,7 +432,7 @@ internal static class LoadOrderRiskDetector
                 if (!string.IsNullOrWhiteSpace(location) &&
                     string.Equals(Path.GetFullPath(location), fullDllPath, StringComparison.OrdinalIgnoreCase))
                 {
-                    return candidate;
+                    return [candidate];
                 }
             }
             catch
@@ -423,6 +441,6 @@ internal static class LoadOrderRiskDetector
             }
         }
 
-        return null;
+        return [];
     }
 }

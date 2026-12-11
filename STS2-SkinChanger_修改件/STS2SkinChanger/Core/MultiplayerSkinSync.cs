@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
@@ -113,6 +114,7 @@ internal static class MultiplayerSkinSync
     internal static Func<SaveManager?, SerializableRun?>? SavedMultiplayerRunReaderForTests;
     internal static Func<PlatformType, ulong?>? LocalPlayerIdResolverForTests;
     internal static Func<INetGameService?>? LoadRunNetServiceResolverForTests;
+    internal static Func<IReadOnlyList<(ulong PlayerId, CharacterModel Character)>>? ActiveRunPlayersResolverForTests;
 
     [ThreadStatic]
     private static Stack<IReadOnlyDictionary<string, string>?>? _selectionScopes;
@@ -1033,12 +1035,17 @@ internal static class MultiplayerSkinSync
         }
 
         var player = creature.Player;
-        if (player == null || FrameworkModelPreview.IsPreviewPlayer(player))
+        if (player == null)
         {
             return SkinService.Config.GetSelection(groupId);
         }
 
-        if (!IsTeammatePlayer(player))
+        return GetSelectionForPlayer(player, groupId);
+    }
+
+    internal static string GetSelectionForPlayer(Player player, string groupId)
+    {
+        if (FrameworkModelPreview.IsPreviewPlayer(player) || !IsTeammatePlayer(player))
         {
             return SkinService.Config.GetSelection(groupId);
         }
@@ -1048,7 +1055,55 @@ internal static class MultiplayerSkinSync
 
     internal static bool CanEditSkinForCreature(Creature creature) => true;
 
+    internal static bool CanEditSkinForPlayer(Player? player) => player != null;
+
     internal static bool CanEditLocalPlayerSkinInRun() => true;
+
+    internal static Func<Player, string?>? TeammateDisplayNameResolverForTests { get; set; }
+
+    internal static string? ResolveTeammateDisplayName(Player? player)
+    {
+        if (player == null)
+        {
+            return null;
+        }
+
+        if (TeammateDisplayNameResolverForTests is { } resolver)
+        {
+            return resolver(player);
+        }
+
+        try
+        {
+            var service = _netService ?? RunManager.Instance?.NetService;
+            if (service != null)
+            {
+                var raw = PlatformUtil.GetPlayerNameRaw(service.Platform, player.NetId);
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    return raw.Trim();
+                }
+            }
+        }
+        catch
+        {
+            // 测试环境或平台服务未就绪时退回 Creature.Name 或 NetId 标识。
+        }
+
+        try
+        {
+            var creatureName = player.Creature?.Name;
+            if (!string.IsNullOrWhiteSpace(creatureName))
+            {
+                return creatureName.Trim();
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
 
     internal static void RequestIconRefresh(ulong playerNetId)
     {
@@ -1070,14 +1125,16 @@ internal static class MultiplayerSkinSync
         _inRun && _netService is { } service && service.Type.IsMultiplayer() &&
         player.NetId != service.NetId && HasManualSelection(player.NetId, player.Character.Id.Entry);
 
-    internal static bool UsesLocalFallbackControls(Creature creature)
+    internal static bool UsesLocalFallbackControls(Creature creature) =>
+        UsesLocalFallbackControls(creature.Player ?? creature.PetOwner);
+
+    internal static bool UsesLocalFallbackControls(Player? owner)
     {
         if (!ShouldApplyRemoteAppearance())
         {
             return false;
         }
 
-        var owner = creature.Player ?? creature.PetOwner;
         var service = _netService;
         return owner != null &&
                service != null &&
@@ -1135,11 +1192,26 @@ internal static class MultiplayerSkinSync
         string optionId,
         out string? error)
     {
-        error = null;
         var owner = creature.Player ?? creature.PetOwner;
+        if (owner == null || !CanEditSkinForCreature(creature))
+        {
+            error = "当前联机外观由角色所属玩家控制。";
+            return false;
+        }
+
+        return TrySetLocalFallbackSkinForPlayer(owner, groupId, optionId, out error);
+    }
+
+    internal static bool TrySetLocalFallbackSkinForPlayer(
+        Player owner,
+        string groupId,
+        string optionId,
+        out string? error)
+    {
+        error = null;
         var service = _netService;
         if (owner == null || service == null || owner.NetId == service.NetId ||
-            !service.Type.IsMultiplayer() || !CanEditSkinForCreature(creature))
+            !service.Type.IsMultiplayer() || !CanEditSkinForPlayer(owner))
         {
             error = "当前联机外观由角色所属玩家控制。";
             return false;
@@ -1210,7 +1282,7 @@ internal static class MultiplayerSkinSync
     /// different target that uses local defaults (no override), pushing a null mask hides the
     /// outer override until disposed without affecting non-nested fast paths.
     /// </summary>
-    private static IDisposable? BeginLocalDefaultMaskIfNested() =>
+    internal static IDisposable? BeginLocalDefaultMaskIfNested() =>
         _selectionScopes is { Count: > 0 } && _selectionScopes.Peek() != null
             ? PushScope(null)
             : null;
@@ -1335,6 +1407,317 @@ internal static class MultiplayerSkinSync
         }
 
         return PushScope(selections);
+    }
+
+    /// <summary>
+    /// Strictly resolves the selected runtime visual provider for <paramref name="player"/> in
+    /// <paramref name="groupId"/>. Distinguishes three states:
+    /// (1) single-player or confirmed local player in multiplayer -> returns <c>true</c> with the
+    ///     local player's runtime provider ID (or <c>null</c> for vanilla / resource-only), masking
+    ///     any outer nested teammate scope;
+    /// (2) multiplayer teammate with an established selection projection (manual assignment or
+    ///     run-start / restored snapshot) containing <paramref name="groupId"/> -> returns <c>true</c>
+    ///     with that teammate's runtime provider ID (or <c>null</c> for vanilla / resource-only);
+    /// (3) null/preview player, unavailable catalog, group mismatch with <c>player.Character</c>,
+    ///     or unresolved teammate projection -> returns <c>false</c> and <c>providerId = null</c>
+    ///     without falling back to local configuration or leaking outer thread scopes.
+    /// </summary>
+    /// <remarks>
+    /// Public §5.8 reflection contract. Keep exact declaring type, method name, parameter order
+    /// (<c>Player?</c>, <c>string</c>, <c>out string?</c>), and <c>bool</c> return type as a single
+    /// overload.
+    /// </remarks>
+    public static bool TryGetPlayerSelectedRuntimeProvider(
+        Player? player,
+        string groupId,
+        out string? providerId)
+    {
+        providerId = null;
+        if (player == null ||
+            string.IsNullOrWhiteSpace(groupId) ||
+            SkinService.Catalog == null ||
+            FrameworkModelPreview.IsPreviewPlayer(player) ||
+            player.Character?.Id?.Entry is not { } characterEntry)
+        {
+            return false;
+        }
+
+        var playerGroupId = ContextualSkinControls.FindGroup(
+            characterEntry,
+            player.Character.GetType().Name)?.Id;
+        if (playerGroupId == null ||
+            !playerGroupId.Equals(groupId, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var service = _netService;
+        if (IsConfirmedLocalPlayer(player.NetId, service))
+        {
+            using var localMask = BeginLocalDefaultMaskIfNested();
+            providerId = SkinService.GetSelectedRuntimeProvider(playerGroupId);
+            return true;
+        }
+
+        if (!ShouldApplyRemoteAppearance() ||
+            service == null ||
+            !service.Type.IsMultiplayer() ||
+            player.NetId == service.NetId ||
+            !IsVerifiedSessionTeammate(player.NetId, characterEntry) ||
+            !TryResolveStrictTeammateBodyOptionReadOnly(
+                player.NetId,
+                characterEntry,
+                playerGroupId,
+                out var optionId))
+        {
+            return false;
+        }
+
+        providerId = SkinService.ResolveRuntimeProviderForSelection(playerGroupId, optionId);
+        return true;
+    }
+
+    internal static bool TryGetPlayerSelectedRuntimeProviderByNetId(
+        ulong playerNetId,
+        CharacterModel? character,
+        out string groupId,
+        out string? providerId)
+    {
+        groupId = string.Empty;
+        providerId = null;
+        if (character?.Id?.Entry is not { } characterEntry ||
+            SkinService.Catalog == null)
+        {
+            return false;
+        }
+
+        var playerGroupId = ContextualSkinControls.FindGroup(
+            characterEntry,
+            character.GetType().Name)?.Id;
+        if (string.IsNullOrWhiteSpace(playerGroupId))
+        {
+            return false;
+        }
+
+        groupId = playerGroupId;
+        var service = _netService;
+        if (IsConfirmedLocalPlayer(playerNetId, service))
+        {
+            using var localMask = BeginLocalDefaultMaskIfNested();
+            providerId = SkinService.GetSelectedRuntimeProvider(playerGroupId);
+            return true;
+        }
+
+        if (!ShouldApplyRemoteAppearance() ||
+            service == null ||
+            !service.Type.IsMultiplayer() ||
+            playerNetId == service.NetId ||
+            !IsVerifiedSessionTeammate(playerNetId, characterEntry) ||
+            !TryResolveStrictTeammateBodyOptionReadOnly(
+                playerNetId,
+                characterEntry,
+                playerGroupId,
+                out var optionId))
+        {
+            return false;
+        }
+
+        providerId = SkinService.ResolveRuntimeProviderForSelection(playerGroupId, optionId);
+        return true;
+    }
+
+    internal static IDisposable? BeginVerifiedPlayerControlledReplayScope(Player? player)
+    {
+        if (player != null && FrameworkModelPreview.IsPreviewPlayer(player))
+        {
+            return null;
+        }
+
+        if (player?.Character?.Id?.Entry is { } characterEntry &&
+            ContextualSkinControls.FindGroup(characterEntry, player.Character.GetType().Name)?.Id is { } groupId &&
+            TryGetPlayerSelectedRuntimeProvider(player, groupId, out var providerId) &&
+            !string.IsNullOrWhiteSpace(providerId))
+        {
+            return SkinService.BeginControlledReplayScope(
+                groupId,
+                ManagedSkinModLoader.ResolveBehaviorProviderId(providerId));
+        }
+
+        return SkinService.BeginControlledReplayMaskIfNested();
+    }
+
+    internal static IDisposable? BeginVerifiedLocalPlayerControlledReplayScope(Player? player)
+    {
+        if (player != null && FrameworkModelPreview.IsPreviewPlayer(player))
+        {
+            return null;
+        }
+
+        if (player != null && IsConfirmedLocalPlayer(player.NetId, _netService))
+        {
+            return BeginVerifiedPlayerControlledReplayScope(player);
+        }
+
+        return SkinService.BeginControlledReplayMaskIfNested();
+    }
+
+    private static IReadOnlyList<(ulong PlayerId, CharacterModel Character)> GetActiveRunPlayers() =>
+        ActiveRunPlayersResolverForTests?.Invoke() ?? CharacterAppearanceRuntime.GetRunPlayers();
+
+    private static bool TryGetAuthoritativeSessionRoster(
+        out IReadOnlyList<(ulong PlayerId, CharacterModel Character)> roster)
+    {
+        var lobby = _lobby;
+        if (lobby != null)
+        {
+            var lobbyPlayers = EnumerateLobbyPlayers(lobby);
+            if (lobbyPlayers.Count > 0)
+            {
+                roster = lobbyPlayers;
+                return true;
+            }
+        }
+
+        var runPlayers = GetActiveRunPlayers();
+        if (runPlayers.Count > 0)
+        {
+            roster = runPlayers;
+            return true;
+        }
+
+        roster = [];
+        return false;
+    }
+
+    private static bool IsConfirmedLocalPlayer(ulong playerNetId, INetGameService? service)
+    {
+        if (service != null)
+        {
+            if (service.Type.IsMultiplayer())
+            {
+                return playerNetId == service.NetId;
+            }
+
+            return playerNetId == service.NetId || IsConfirmedSinglePlayerSeat(playerNetId);
+        }
+
+        try
+        {
+            if (LocalContext.NetId is { } localNetId && playerNetId == localNetId)
+            {
+                return true;
+            }
+        }
+        catch
+        {
+            // Ignore partially initialized runtime context when verifying local identity.
+        }
+
+        return IsConfirmedSinglePlayerSeat(playerNetId);
+    }
+
+    private static bool IsConfirmedSinglePlayerSeat(ulong playerNetId)
+    {
+        var activePlayers = GetActiveRunPlayers();
+        return activePlayers.Count == 1 && activePlayers[0].PlayerId == playerNetId;
+    }
+
+    private static bool IsVerifiedSessionTeammate(ulong playerNetId, string characterEntry)
+    {
+        if (TryGetAuthoritativeSessionRoster(out var authoritativeRoster))
+        {
+            foreach (var (activePlayerId, activeCharacter) in authoritativeRoster)
+            {
+                if (activePlayerId == playerNetId)
+                {
+                    return string.Equals(
+                        activeCharacter?.Id?.Entry,
+                        characterEntry,
+                        StringComparison.OrdinalIgnoreCase);
+                }
+            }
+
+            // Authoritative lobby / live NRun roster is available and explicitly excludes this seat:
+            // never allow stale SessionPlayerCharacters or passed-in RunState to self-attest.
+            return false;
+        }
+
+        lock (Sync)
+        {
+            if (SessionPlayerCharacters.TryGetValue(playerNetId, out var sessionCharacter))
+            {
+                return string.Equals(
+                    sessionCharacter?.Id?.Entry,
+                    characterEntry,
+                    StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryResolveStrictTeammateBodyOptionReadOnly(
+        ulong playerNetId,
+        string characterId,
+        string expectedGroupId,
+        out string resolvedOptionId)
+    {
+        (string GroupId, string OptionId) manual = default;
+        var hasManual = false;
+        (string GroupId, string OptionId) snapshot = default;
+        var hasSnapshot = false;
+        var hasBaselineFallback = false;
+        var baselineOption = SkinCatalog.BaseOptionId;
+
+        lock (Sync)
+        {
+            hasManual = ManualSelections.TryGetValue((playerNetId, characterId), out manual);
+            hasSnapshot = TeammateBodySnapshots.TryGetValue((playerNetId, characterId), out snapshot);
+            if (!hasManual && !hasSnapshot && _inRun && _hasActiveRunAppearanceState)
+            {
+                baselineOption = BaselineSelections.TryGetValue(expectedGroupId, out var fromBaseline)
+                    ? NormalizeSnapshotOption(fromBaseline)
+                    : SkinCatalog.BaseOptionId;
+                hasBaselineFallback = true;
+            }
+        }
+
+        if (hasManual &&
+            manual.GroupId.Equals(expectedGroupId, StringComparison.OrdinalIgnoreCase))
+        {
+            if (IsCharacterOptionAvailableInCatalog(manual.GroupId, manual.OptionId))
+            {
+                resolvedOptionId = manual.OptionId;
+                return true;
+            }
+        }
+
+        if (hasSnapshot &&
+            snapshot.GroupId.Equals(expectedGroupId, StringComparison.OrdinalIgnoreCase))
+        {
+            resolvedOptionId = IsCharacterOptionAvailableInCatalog(snapshot.GroupId, snapshot.OptionId)
+                ? snapshot.OptionId
+                : SkinCatalog.BaseOptionId;
+            return true;
+        }
+
+        if (hasManual &&
+            manual.GroupId.Equals(expectedGroupId, StringComparison.OrdinalIgnoreCase))
+        {
+            resolvedOptionId = SkinCatalog.BaseOptionId;
+            return true;
+        }
+
+        if (hasBaselineFallback)
+        {
+            resolvedOptionId = IsCharacterOptionAvailableInCatalog(expectedGroupId, baselineOption)
+                ? baselineOption
+                : SkinCatalog.BaseOptionId;
+            return true;
+        }
+
+        resolvedOptionId = SkinCatalog.BaseOptionId;
+        return false;
     }
 
     /// <summary>
@@ -2958,6 +3341,75 @@ internal static class MultiplayerSkinSync
             ? PlayerRoomRefreshStatus.Succeeded
             : PlayerRoomRefreshStatus.NotApplicable;
 
+    internal static bool TryFlushNonCombatTeammateRefreshNow(ulong playerNetId)
+    {
+        bool refreshProviders;
+        Dictionary<ulong, long> versionSnapshot;
+        lock (Sync)
+        {
+            refreshProviders = _runtimeProvidersDirty;
+            versionSnapshot = new(SelectionVersions);
+        }
+
+        var canApply = CharacterAppearanceRuntime.CanApplySelectionImmediately();
+        if (refreshProviders)
+        {
+            if (!canApply)
+            {
+                return false;
+            }
+
+            lock (Sync) _runtimeProvidersDirty = false;
+            try
+            {
+                SkinService.RefreshSessionRuntimeProviders();
+            }
+            catch (Exception exception)
+            {
+                lock (Sync) _runtimeProvidersDirty = true;
+                _appearanceRetryCooldown = 1;
+                ModLog.Warn("刷新联机皮肤运行时失败，保留请求稍后重试：" + exception.GetBaseException().Message);
+                return false;
+            }
+
+            lock (Sync)
+            {
+                if (_runtimeProvidersDirty)
+                {
+                    return false;
+                }
+            }
+        }
+
+        try
+        {
+            if (ContextualSkinControls.RefreshMultiplayerPlayerIcons(playerNetId))
+            {
+                lock (Sync)
+                {
+                    if (IsCurrentSelectionVersionLocked(playerNetId, versionSnapshot))
+                    {
+                        PendingIconRefreshes.Remove(playerNetId);
+                    }
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn($"刷新联机玩家 {playerNetId} 的头像失败，保留重试：" + exception.GetBaseException().Message);
+        }
+
+        if (!canApply)
+        {
+            return false;
+        }
+
+        return TryDrainPendingRefreshTarget(
+            playerNetId,
+            versionSnapshot,
+            CharacterAppearanceRuntime.RefreshNonCombatPlayerAppearanceWithStatus);
+    }
+
     internal static bool TryDrainPendingRefreshTarget(
         ulong playerId,
         IReadOnlyDictionary<ulong, long> versionSnapshot,
@@ -3916,11 +4368,21 @@ internal static class SkinChangerHostConnectionResetPatch
 [HarmonyPatch(typeof(Creature), nameof(Creature.CreateVisuals))]
 internal static class MultiplayerCreatureVisualScopePatch
 {
+    private static readonly ConditionalWeakTable<CombatAppearanceBoundary, IDisposable> ControlledReplayScopes = new();
+
+    private static void ReleaseControlledReplayScope(CombatAppearanceBoundary? boundary)
+    {
+        if (boundary == null || !ControlledReplayScopes.TryGetValue(boundary, out var scope)) return;
+        ControlledReplayScopes.Remove(boundary);
+        try { scope.Dispose(); }
+        catch (Exception error) { CombatAppearanceBoundary.Warn("受控重放范围清理", error); }
+    }
+
     [HarmonyPriority(Priority.First)]
     private static bool Prefix(
         Creature __instance,
         ref NCreatureVisuals? __result,
-        out CombatAppearanceBoundary __state)
+        out CombatAppearanceBoundary? __state)
     {
         __state = CombatAppearanceBoundary.Begin(() => MultiplayerSkinSync.BeginCreatureRuntimeScope(__instance));
         if (CombatAppearanceBoundary.SkipAppearance)
@@ -3930,6 +4392,12 @@ internal static class MultiplayerCreatureVisualScopePatch
 
         try
         {
+            var controlledReplayScope = MultiplayerSkinSync.BeginVerifiedPlayerControlledReplayScope(__instance.Player);
+            if (controlledReplayScope != null)
+            {
+                ControlledReplayScopes.AddOrUpdate(__state, controlledReplayScope);
+            }
+
             var ownership = MultiplayerSkinSync.ResolveCreatureVisualOwnership(__instance);
             if (!string.IsNullOrWhiteSpace(ownership.EffectiveBehaviorProviderId) &&
                 ManagedSkinModLoader.TryInvokeSelectedCreatureVisualFactoryPrefixes(
@@ -3958,6 +4426,7 @@ internal static class MultiplayerCreatureVisualScopePatch
         }
         catch (Exception error)
         {
+            ReleaseControlledReplayScope(__state);
             CombatAppearanceBoundary.SkipAfterFailure(error);
         }
 
@@ -3990,6 +4459,7 @@ internal static class MultiplayerCreatureVisualScopePatch
             }
             catch (Exception error)
             {
+                ReleaseControlledReplayScope(__state);
                 CombatAppearanceBoundary.SkipAfterFailure(error);
             }
         }
@@ -4000,6 +4470,7 @@ internal static class MultiplayerCreatureVisualScopePatch
 
     private static Exception? Finalizer(Exception? __exception, CombatAppearanceBoundary? __state)
     {
+        ReleaseControlledReplayScope(__state);
         __state?.Dispose();
         return __exception;
     }

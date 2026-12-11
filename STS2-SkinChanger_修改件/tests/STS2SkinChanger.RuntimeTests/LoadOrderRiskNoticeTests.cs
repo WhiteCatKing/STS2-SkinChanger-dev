@@ -6,7 +6,9 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using STS2SkinChanger.Catalog;
 using STS2SkinChanger.Core;
+using STS2SkinChanger.Core.Features.Card;
 using STS2SkinChanger.Pck;
+using STS2SkinChanger.Ui.EmperorCrabCompat;
 using STS2SkinChanger.Ui.LoadOrderWarning;
 
 internal static class LoadOrderRiskNoticeTests
@@ -14,6 +16,7 @@ internal static class LoadOrderRiskNoticeTests
     internal static void Run()
     {
         CheckCardPatchRiskDetection();
+        CheckModAssemblyFieldFallback();
         CheckSharedGameAssetRiskDetection();
         CheckExternalLoadOrderManagerDetection();
         CheckPromptPlanMatrix();
@@ -69,6 +72,117 @@ internal static class LoadOrderRiskNoticeTests
         {
             harmony.UnpatchAll(harmonyOwner);
         }
+    }
+
+    private sealed class StubBetaModShape
+    {
+        public List<Assembly> assemblies = [];
+    }
+
+    private sealed class StubFormalModShape
+    {
+        public Assembly? assembly;
+    }
+
+    private sealed class StubEmptyAssembliesFallbackShape
+    {
+        public List<Assembly> assemblies = [];
+        public Assembly? assembly;
+    }
+
+    private static void CheckModAssemblyFieldFallback()
+    {
+        var selfAssembly = typeof(LoadOrderRiskNoticeTests).Assembly;
+        var extraAssembly = typeof(string).Assembly;
+
+        // 1. 两种 Mod 字段形态必须在同一进程内都被覆盖：测试版 assemblies 多元素、正式版 assembly 单元素、空列表回退单元素。
+        var betaStub = new StubBetaModShape { assemblies = [extraAssembly, selfAssembly] };
+        var betaResolved = ModAssemblyLookup.GetAssembliesFromObject(betaStub);
+        Require(betaResolved.Count == 2 &&
+                ReferenceEquals(betaResolved[0], extraAssembly) &&
+                ReferenceEquals(betaResolved[1], selfAssembly),
+            "测试版 Mod.assemblies 多程序集形态必须完整保留全部已加载程序集。");
+
+        var formalStub = new StubFormalModShape { assembly = selfAssembly };
+        var formalResolved = ModAssemblyLookup.GetAssembliesFromObject(formalStub);
+        Require(formalResolved.Count == 1 && ReferenceEquals(formalResolved[0], selfAssembly),
+            "正式版 Mod.assembly 单字段形态必须成功返回目标程序集。");
+
+        var fallbackStub = new StubEmptyAssembliesFallbackShape { assemblies = [], assembly = selfAssembly };
+        var fallbackResolved = ModAssemblyLookup.GetAssembliesFromObject(fallbackStub);
+        Require(fallbackResolved.Count == 1 && ReferenceEquals(fallbackResolved[0], selfAssembly),
+            "Mod.assemblies 为空时必须自动回退到 Mod.assembly。");
+
+        // 2. 真实 MegaCrit.Sts2.Core.Modding.Mod 实例对三处调用方做端到端验证。
+        var mod = MakeMod("MultiAssemblyTestMod", "多程序集测试显示名");
+        var assembliesField = AccessTools.Field(typeof(Mod), "assemblies");
+        var assemblyField = AccessTools.Field(typeof(Mod), "assembly");
+        var expectedCount = 0;
+
+        if (assembliesField != null)
+        {
+            var listObj = assembliesField.GetValue(mod);
+            if (listObj is System.Collections.IList rawList)
+            {
+                rawList.Add(extraAssembly);
+                rawList.Add(selfAssembly);
+            }
+            else
+            {
+                assembliesField.SetValue(mod, new List<Assembly> { extraAssembly, selfAssembly });
+            }
+            expectedCount = 2;
+        }
+        else if (assemblyField != null)
+        {
+            assemblyField.SetValue(mod, selfAssembly);
+            expectedCount = 1;
+        }
+        else
+        {
+            throw new InvalidOperationException("MegaCrit.Sts2.Core.Modding.Mod 既无 assemblies 也无 assembly 字段。");
+        }
+
+        var directAssemblies = LoadOrderRiskDetector.ResolveLoadedModAssemblies(mod, []);
+        Require(directAssemblies.Count == expectedCount &&
+                directAssemblies.Any(candidate => ReferenceEquals(candidate, selfAssembly)),
+            $"LoadOrderRiskDetector.ResolveLoadedModAssemblies 应检出第 2/唯一位程序集，实际数量={directAssemblies.Count}。");
+
+        const string detachedOwner = "Tests.DetachedHarmonyOwner";
+        var ncardEnterTree = AccessTools.Method(typeof(NCard), nameof(NCard._EnterTree)) ??
+                             throw new InvalidOperationException("找不到 NCard._EnterTree。");
+        var harmony = new Harmony(detachedOwner);
+        try
+        {
+            harmony.Patch(
+                ncardEnterTree,
+                postfix: new HarmonyMethod(typeof(LoadOrderRiskNoticeTests), nameof(NoopNCardPostfix)));
+            var detected = LoadOrderRiskDetector.DetectDangerousProviders([mod], catalog: null);
+            Require(detected.Count == 1 &&
+                    ReferenceEquals(detected[0].Mod, mod) &&
+                    (detected[0].Reasons & LoadOrderRiskReasons.CardPatch) != 0,
+                "Harmony owner 与 manifest.id 不同名时，LoadOrderRiskDetector 必须通过 Mod 程序集字段识别出 CardPatch 风险。");
+        }
+        finally
+        {
+            harmony.UnpatchAll(detachedOwner);
+        }
+
+        var displayName = CardPipelineExceptionBoundary.ResolveDisplayName(selfAssembly, [mod]);
+        Require(displayName == "多程序集测试显示名",
+            $"CardPipelineExceptionBoundary.ResolveDisplayName 必须从 Mod.assemblies/assembly 解析清单显示名，实际={displayName}");
+
+        var selfAsmName = selfAssembly.GetName().Name!;
+        Require(HalfHpCrabSkinPatch.MatchesLoadedMod(
+                    mod,
+                    token => string.Equals(token, selfAsmName, StringComparison.Ordinal)),
+            "HalfHpCrabSkinPatch.MatchesLoadedMod 必须识别 Mod.assemblies/assembly 中的程序集名。");
+
+        mod.state = ModLoadState.Disabled;
+        Require(!HalfHpCrabSkinPatch.MatchesLoadedMod(
+                    mod,
+                    token => string.Equals(token, selfAsmName, StringComparison.Ordinal)),
+            "已禁用的 Mod 不得被 HalfHpCrabSkinPatch.MatchesLoadedMod 命中。");
     }
 
     private static void CheckSharedGameAssetRiskDetection()

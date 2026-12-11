@@ -113,21 +113,9 @@ namespace STS2SkinChanger.Ui.EmperorCrabCompat
 
             try
             {
-                FieldInfo modAssemblyField = AccessTools.Field(typeof(Mod), "assembly");
                 foreach (Mod mod in ModManager.Mods)
                 {
-                    // Mods later in the load order are still ModLoadState.None when this initializer runs;
-                    // only an explicitly disabled mod is "not installed".
-                    if (mod == null || mod.state == ModLoadState.Disabled)
-                    {
-                        continue;
-                    }
-
-                    Assembly modAssembly = modAssemblyField?.GetValue(mod) as Assembly;
-                    if (IsTargetModToken(mod.manifest?.id) ||
-                        IsTargetModToken(mod.manifest?.name) ||
-                        IsTargetModToken(mod.path) ||
-                        IsTargetModToken(modAssembly?.GetName().Name))
+                    if (MatchesLoadedMod(mod))
                     {
                         return true;
                     }
@@ -136,6 +124,34 @@ namespace STS2SkinChanger.Ui.EmperorCrabCompat
             catch
             {
                 // ModManager 尚未初始化或离线测试无宿主环境，按未加载处理。
+            }
+
+            return false;
+        }
+
+        internal static bool MatchesLoadedMod(Mod mod, Func<string, bool> tokenMatcher = null)
+        {
+            // Mods later in the load order are still ModLoadState.None when this initializer runs;
+            // only an explicitly disabled mod is "not installed".
+            if (mod == null || mod.state == ModLoadState.Disabled)
+            {
+                return false;
+            }
+
+            Func<string, bool> match = tokenMatcher ?? IsTargetModToken;
+            if (match(mod.manifest?.id) ||
+                match(mod.manifest?.name) ||
+                match(mod.path))
+            {
+                return true;
+            }
+
+            foreach (Assembly modAssembly in ModAssemblyLookup.GetAssemblies(mod))
+            {
+                if (match(modAssembly.GetName().Name))
+                {
+                    return true;
+                }
             }
 
             return false;

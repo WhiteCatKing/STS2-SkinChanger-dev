@@ -122,10 +122,182 @@ internal static class MerchantRuntimeAppearance
     private static readonly List<WeakReference<Node>> ReplayedInventoryAdditions = [];
     private static readonly Dictionary<ulong, List<WeakReference<Node2D>>> ShopProviderRoots = [];
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static NMerchantCharacter InstantiateMerchantCharacterVisual(string merchantPath) =>
+        PreloadManager.Cache
+            .GetScene(merchantPath)
+            .Instantiate<NMerchantCharacter>(PackedScene.GenEditState.Disabled);
+
     internal static NMerchantCharacter? GetLocalPlayerVisual()
     {
         var room = NMerchantRoom.Instance;
         return room is { PlayerVisuals.Count: > 0 } ? room.PlayerVisuals[0] : null;
+    }
+
+    internal static bool TryVerifyTrustedSlotPairing(
+        IReadOnlyList<Player>? players,
+        IReadOnlyList<NMerchantCharacter>? visuals,
+        Player? player,
+        NMerchantCharacter? visual,
+        int requestedSlotIndex,
+        out int resolvedSlotIndex)
+    {
+        resolvedSlotIndex = requestedSlotIndex;
+        if (players == null ||
+            visuals == null ||
+            player == null ||
+            visual == null ||
+            !GodotObject.IsInstanceValid(visual) ||
+            players.Count == 0 ||
+            players.Count != visuals.Count)
+        {
+            resolvedSlotIndex = -1;
+            return false;
+        }
+
+        var foundSlotIndex = -1;
+        HashSet<ulong>? seenNetIds = players.Count > 1 ? [] : null;
+        for (var i = 0; i < players.Count; i++)
+        {
+            var candidate = players[i];
+            if (candidate == null)
+            {
+                resolvedSlotIndex = -1;
+                return false;
+            }
+
+            if (seenNetIds != null && !seenNetIds.Add(candidate.NetId))
+            {
+                resolvedSlotIndex = -1;
+                return false;
+            }
+
+            if (candidate.NetId == player.NetId)
+            {
+                foundSlotIndex = i;
+            }
+        }
+
+        if (resolvedSlotIndex < 0)
+        {
+            resolvedSlotIndex = foundSlotIndex;
+        }
+
+        return resolvedSlotIndex >= 0 &&
+               resolvedSlotIndex < players.Count &&
+               players[resolvedSlotIndex].NetId == player.NetId &&
+               ReferenceEquals(visuals[resolvedSlotIndex], visual);
+    }
+
+    internal static bool HasTrustedSlotPairing(
+        NMerchantRoom? room,
+        Player? player,
+        NMerchantCharacter? visual,
+        out int slotIndex,
+        int requestedSlotIndex = -1)
+    {
+        slotIndex = -1;
+        if (room == null || !GodotObject.IsInstanceValid(room))
+        {
+            return false;
+        }
+
+        var visuals = room.PlayerVisuals as List<NMerchantCharacter>;
+        var players = MerchantRoomPlayersField?.GetValue(room) as List<Player>;
+        return TryVerifyTrustedSlotPairing(players, visuals, player, visual, requestedSlotIndex, out slotIndex);
+    }
+
+    internal static bool TryResolveTrustedPlayerVisual(
+        NMerchantRoom? room,
+        Player? player,
+        out NMerchantCharacter? visual,
+        out int slotIndex)
+    {
+        visual = null;
+        slotIndex = -1;
+        if (room == null || !GodotObject.IsInstanceValid(room) || player == null)
+        {
+            return false;
+        }
+
+        var visuals = room.PlayerVisuals as List<NMerchantCharacter>;
+        var players = MerchantRoomPlayersField?.GetValue(room) as List<Player>;
+        if (players == null ||
+            visuals == null ||
+            players.Count == 0 ||
+            players.Count != visuals.Count ||
+            MultiplayerMerchantPlayerVisualIsolationPatch.RequiresNativeCharacterCreation(players))
+        {
+            return false;
+        }
+
+        var index = players.FindIndex(candidate => candidate != null && candidate.NetId == player.NetId);
+        if (index < 0 || index >= visuals.Count)
+        {
+            return false;
+        }
+
+        var candidateVisual = visuals[index];
+        if (!TryVerifyTrustedSlotPairing(players, visuals, player, candidateVisual, index, out slotIndex))
+        {
+            return false;
+        }
+
+        visual = candidateVisual;
+        return true;
+    }
+
+    internal static IEnumerable<(Player Player, NMerchantCharacter Visual)> EnumerateSelectablePlayerVisuals(
+        Player? localPlayer)
+    {
+        var room = NMerchantRoom.Instance;
+        if (room == null || !GodotObject.IsInstanceValid(room))
+        {
+            yield break;
+        }
+
+        var localVisual = GetLocalPlayerVisual();
+        if (localPlayer != null && localVisual != null && GodotObject.IsInstanceValid(localVisual))
+        {
+            yield return (localPlayer, localVisual);
+        }
+
+        var visuals = room.PlayerVisuals as List<NMerchantCharacter>;
+        var players = MerchantRoomPlayersField?.GetValue(room) as List<Player>;
+        if (players == null ||
+            visuals == null ||
+            players.Count <= 1 ||
+            players.Count != visuals.Count ||
+            MultiplayerMerchantPlayerVisualIsolationPatch.RequiresNativeCharacterCreation(players))
+        {
+            yield break;
+        }
+
+        if (localPlayer != null &&
+            localVisual != null &&
+            !TryVerifyTrustedSlotPairing(players, visuals, localPlayer, localVisual, -1, out _))
+        {
+            yield break;
+        }
+
+        for (var i = 0; i < players.Count; i++)
+        {
+            var candidate = players[i];
+            if (candidate == null ||
+                (localPlayer != null && candidate.NetId == localPlayer.NetId) ||
+                !MultiplayerSkinSync.UsesLocalFallbackControls(candidate))
+            {
+                continue;
+            }
+
+            var candidateVisual = visuals[i];
+            if (!TryVerifyTrustedSlotPairing(players, visuals, candidate, candidateVisual, i, out _))
+            {
+                yield break;
+            }
+
+            yield return (candidate, candidateVisual);
+        }
     }
 
     internal static string? GetSelectedLocalCharacterProvider()
@@ -1633,7 +1805,10 @@ internal static class MerchantRuntimeAppearance
                      throw new InvalidOperationException("merchant player visual has no parent");
             previousIndex = previous.GetIndex();
             previousName = previous.Name.ToString();
-            var merchantPath = player.Character.MerchantAnimPath;
+            var merchantPath = RoomAnimPathWindow.ShouldUseMultiplayerRoomPathWindow(
+                    MerchantRoomPlayersField?.GetValue(room) as IReadOnlyCollection<Player> ?? player.RunState?.Players)
+                ? RoomAnimPathWindow.ResolveMerchantAnimPath(player)
+                : player.Character.MerchantAnimPath;
             using var sceneLease = RemoteRoomSceneLease.Begin(player, merchantPath, "商人");
             replacement = (SkinService.SelectedSkinProvidesResource(groupId, merchantPath)
                     ? SkinService.GetOrLoadRuntimeScene(groupId, merchantPath)
@@ -1742,6 +1917,9 @@ internal static class MerchantRuntimeAppearance
         }
     }
 
+    [ThreadStatic]
+    private static bool _suppressDirectCharacterRuntimeReplay;
+
     internal static void ReplayMerchantRoomBehaviorForPlayer(
         NMerchantRoom room,
         Player player,
@@ -1750,25 +1928,35 @@ internal static class MerchantRuntimeAppearance
         List<Node> replayedRoots,
         int slotIndex = -1)
     {
+        if (player == null || replacement == null || !GodotObject.IsInstanceValid(replacement))
+        {
+            return;
+        }
+
         using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, player.Character);
-        var providerId = SkinService.GetSelectedFullRuntimeProvider(groupId);
+        var visuals = room.PlayerVisuals as List<NMerchantCharacter>;
+        var players = MerchantRoomPlayersField?.GetValue(room) as List<Player>;
+        var resolvedSlotIndex = slotIndex;
+        var hasTrustedSlotPairing =
+            !_suppressDirectCharacterRuntimeReplay &&
+            TryVerifyTrustedSlotPairing(players, visuals, player, replacement, slotIndex, out resolvedSlotIndex);
+        if (resolvedSlotIndex < 0 && players != null)
+        {
+            resolvedSlotIndex = players.FindIndex(candidate => candidate != null && candidate.NetId == player.NetId);
+        }
+        if (resolvedSlotIndex < 0 && visuals != null)
+        {
+            resolvedSlotIndex = visuals.FindIndex(candidate => ReferenceEquals(candidate, replacement));
+        }
+        var providerId = hasTrustedSlotPairing
+            ? SkinService.GetSelectedCreatureRuntimeProvider(groupId)
+            : SkinService.GetSelectedFullRuntimeProvider(groupId);
         if (string.IsNullOrWhiteSpace(providerId))
         {
             return;
         }
 
         var behaviorId = ManagedSkinModLoader.ResolveBehaviorProviderId(providerId);
-        var visuals = room.PlayerVisuals as List<NMerchantCharacter>;
-        var players = MerchantRoomPlayersField?.GetValue(room) as List<Player>;
-        var resolvedSlotIndex = slotIndex;
-        if (resolvedSlotIndex < 0 && players != null)
-        {
-            resolvedSlotIndex = players.FindIndex(candidate => candidate.NetId == player.NetId);
-        }
-        if (resolvedSlotIndex < 0 && visuals != null)
-        {
-            resolvedSlotIndex = visuals.FindIndex(candidate => ReferenceEquals(candidate, replacement));
-        }
 
         List<NMerchantCharacter>? savedVisuals = null;
         List<Player>? savedPlayers = null;
@@ -1793,14 +1981,16 @@ internal static class MerchantRuntimeAppearance
         }
         else
         {
-            if (visuals != null && visuals.Count > 1)
+            if (visuals != null &&
+                (visuals.Count > 1 || (visuals.Count == 1 && !ReferenceEquals(visuals[0], replacement))))
             {
                 savedVisuals = [.. visuals];
                 visuals.Clear();
                 visuals.Add(replacement);
             }
 
-            if (players != null && players.Count > 1)
+            if (players != null &&
+                (players.Count > 1 || (players.Count == 1 && players[0]?.NetId != player.NetId)))
             {
                 savedPlayers = [.. players];
                 players.Clear();
@@ -1838,8 +2028,10 @@ internal static class MerchantRuntimeAppearance
     internal static void ReplayInitialMerchantRoomPlayerBehaviors(NMerchantRoom room)
     {
         if (MerchantRoomPlayersField?.GetValue(room) is List<Player> roomPlayers &&
-            roomPlayers.Count > 0 && room.PlayerVisuals.Count > 0)
+            roomPlayers.Count > 0 &&
+            room.PlayerVisuals.Count > 0)
         {
+            var trustedSlotPairing = roomPlayers.Count == room.PlayerVisuals.Count;
             var count = Math.Min(roomPlayers.Count, room.PlayerVisuals.Count);
             for (var i = 0; i < count; i++)
             {
@@ -1855,7 +2047,22 @@ internal static class MerchantRuntimeAppearance
                     slotPlayer.Character.GetType().Name);
                 if (slotGroup != null)
                 {
-                    ReplayMerchantRoomBehaviorForPlayer(room, slotPlayer, slotVisual, slotGroup.Id, [], slotIndex: i);
+                    var previousSuppress = _suppressDirectCharacterRuntimeReplay;
+                    _suppressDirectCharacterRuntimeReplay = !trustedSlotPairing;
+                    try
+                    {
+                        ReplayMerchantRoomBehaviorForPlayer(
+                            room,
+                            slotPlayer,
+                            slotVisual,
+                            slotGroup.Id,
+                            [],
+                            slotIndex: i);
+                    }
+                    finally
+                    {
+                        _suppressDirectCharacterRuntimeReplay = previousSuppress;
+                    }
                 }
             }
 
@@ -1863,9 +2070,15 @@ internal static class MerchantRuntimeAppearance
         }
 
         var providerId = GetSelectedLocalCharacterProvider();
-        foreach (var replay in ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(room, providerId))
+        foreach (var replay in ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(
+                     room,
+                     providerId,
+                     excludeNoPckDirectCharacterRuntimes: true))
         {
-            TrackProviderRoots(room.PlayerVisuals[0], replay.AddedRoots);
+            if (room.PlayerVisuals.Count > 0)
+            {
+                TrackProviderRoots(room.PlayerVisuals[0], replay.AddedRoots);
+            }
         }
     }
 
@@ -1914,6 +2127,12 @@ internal static class MerchantRuntimeAppearance
             return TryRefreshLocalPlayer(player, group.Id, out _, out error);
         }
 
+        if (!TryVerifyTrustedSlotPairing(players, visuals, player, visuals[index], index, out _))
+        {
+            error = "merchant player slot pairing untrusted";
+            return false;
+        }
+
         NMerchantCharacter? replacement = null;
         NMerchantCharacter? previous = null;
         Node? parent = null;
@@ -1937,12 +2156,12 @@ internal static class MerchantRuntimeAppearance
             previousIndex = previous.GetIndex();
             previousName = previous.Name.ToString();
 
-            var merchantPath = player.Character.MerchantAnimPath;
+            var merchantPath = RoomAnimPathWindow.ShouldUseMultiplayerRoomPathWindow(players)
+                ? RoomAnimPathWindow.ResolveMerchantAnimPath(player)
+                : player.Character.MerchantAnimPath;
             using var scope = MultiplayerSkinSync.BeginPlayerRuntimeScope(player, merchantPath);
             using var sceneLease = RemoteRoomSceneLease.Begin(player, merchantPath, "商人");
-            replacement = PreloadManager.Cache
-                .GetScene(merchantPath)
-                .Instantiate<NMerchantCharacter>(PackedScene.GenEditState.Disabled);
+            replacement = InstantiateMerchantCharacterVisual(merchantPath);
             RemoteRoomSceneLease.RestoreCanonicalSceneFilePathIfNeeded(replacement, merchantPath, sceneLease);
             RedHoodCompanionCompat.BindMerchantOwner(replacement, player);
             using var appearanceOwner = CznPresentationBridge.BeginNonCombatOwnerScope(player, replacement);
@@ -1964,6 +2183,7 @@ internal static class MerchantRuntimeAppearance
 
             outgoingTomJerryActor = TomJerryOstyCompat.TryIsolateOutgoingShopActor(parent, slotIndex: index);
             ReplayMerchantRoomBehaviorForPlayer(room, player, replacement, group.Id, replayedRoots, slotIndex: index);
+            LjhcxSkinCompat.RefreshMerchantRoomPlayerVisual(room, player, replacement, group.Id);
 
             ManagedSkinModLoader.RestoreUnselectedNodeReadyBehaviors(previous, []);
             outgoingTomJerryActor?.Commit();
@@ -2781,20 +3001,10 @@ internal static class FakeMerchantAppearancePatch
                 return;
             }
 
-            // The shop and the rest site replay the selected character skin's isolated room
-            // callbacks (MerchantRoomPlayerAppearancePatch / RestSitePlayerAppearancePatch); the
-            // Fake Merchant only replayed the merchant skin. A character pack that places its
-            // figure from NFakeMerchant._Ready (Hcxmmx_TomAndJerry_Skin, BlueWitchNecrobinder)
-            // therefore left the player original in this event (2026-11-30).
-            var characterProviderId = MerchantRuntimeAppearance.GetSelectedLocalCharacterProvider();
-            if (!string.IsNullOrEmpty(characterProviderId))
-            {
-                ManagedSkinModLoader.ReplaySelectedRoomReadyBehaviors(__instance, characterProviderId);
-            }
-
-            if (CharacterAppearanceRuntime.GetLocalPlayer() is { } player &&
-                RoomPlayerAppearance.GetFakeMerchantVisual(__instance) is { } visual)
-                RoomPlayerAppearance.DecorateFakeMerchantPlayer(player, visual);
+            // The shop and the rest site replay each player's isolated room callbacks. Delegate
+            // FakeMerchant player appearance decoration/replay to RoomPlayerAppearance so single-player
+            // retains the HEAD path while multiplayer replays strictly per verified seat.
+            RoomPlayerAppearance.ReplayFakeMerchantRoomBehaviorsForAllPlayers(__instance);
         }
         catch (Exception exception)
         {

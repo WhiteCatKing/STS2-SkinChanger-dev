@@ -16,112 +16,138 @@ namespace STS2SkinChanger.Core;
 
 internal static class RedHoodCompanionCompat
 {
-    private const string Provider = "RedHoodNecrobinder";
+    private const string NecrobinderProvider = "RedHoodNecrobinder";
+    private const string AuthorNamespace = "RedHoodNecrobinder";
     internal const string AuthorRestPoroNode = "PoroRestSkin";
-    private static readonly StringName AuthorPoroSuppressedMeta = new("sts2sc_redhood_author_poro_suppressed");
-    private static readonly StringName RestoredOstyForSuppressedPoroMeta = new("sts2sc_redhood_restored_osty_visible");
+    private static StringName? _authorPoroSuppressedMeta;
+    private static StringName AuthorPoroSuppressedMeta => _authorPoroSuppressedMeta ??= new("sts2sc_redhood_author_poro_suppressed");
+    private static StringName? _restoredOstyForSuppressedPoroMeta;
+    private static StringName RestoredOstyForSuppressedPoroMeta => _restoredOstyForSuppressedPoroMeta ??= new("sts2sc_redhood_restored_osty_visible");
     private static readonly Harmony Patcher = new(Entry.ModId + ".redhood-companion");
     private static readonly ConditionalWeakTable<NMerchantCharacter, Player> MerchantOwners = new();
     private static readonly FieldInfo? MerchantPlayersField =
         AccessTools.Field(typeof(NMerchantRoom), "_players");
+    private static readonly Dictionary<Assembly, Registration> RegisteredByAssembly = [];
+    private static readonly Dictionary<string, Registration> RegisteredByProvider = new(StringComparer.OrdinalIgnoreCase);
 
-    internal static void BindMerchantOwner(NMerchantCharacter? visual, Player? player)
-    {
-        if (visual != null && player != null)
-        {
-            MerchantOwners.AddOrUpdate(visual, player);
-        }
-    }
+    internal sealed record Registration(string ProviderId, string? GroupId, Assembly Assembly, MethodInfo DecorateMethod, string SelectScene, MethodInfo[] PatchedMethods);
+
+    private sealed class DecorateScopeState(IDisposable? selectionScope, IDisposable? variantScope) : IDisposable { public void Dispose() { variantScope?.Dispose(); selectionScope?.Dispose(); } }
+
+    internal static void BindMerchantOwner(NMerchantCharacter? visual, Player? player) { if (visual != null && player != null) MerchantOwners.AddOrUpdate(visual, player); }
 
     internal static void ApplyInitialLocalAppearance(string providerId)
     {
-        const string groupId = "necrobinder";
-        if (providerId.Equals(Provider, StringComparison.OrdinalIgnoreCase) &&
+        if (RegisteredByProvider.TryGetValue(providerId, out var reg) && reg.GroupId is { } groupId &&
             SkinService.GetSelectedRuntimeProvider(groupId) == providerId &&
             SkinService.GetDisplayedSelection(groupId) == SkinService.Config.GetSelection(groupId))
-        {
             ManualCharacterVariantBridge.ApplyLocalChoice(groupId);
-        }
     }
 
-    internal static void Prepare(Assembly assembly)
+    internal static void Prepare(Assembly assembly) => Prepare(assembly.GetName().Name ?? string.Empty, groupId: null, assembly);
+
+    internal static void Prepare(string providerId, string? groupId, Assembly assembly)
     {
-        if (assembly.GetName().Name != Provider) return;
+        if (string.IsNullOrWhiteSpace(providerId)) return;
+        var resolvedGroupId = groupId ?? (providerId.Equals(NecrobinderProvider, StringComparison.OrdinalIgnoreCase) ? "necrobinder" : null);
+        var modType = ResolveAuthorType(assembly, providerId, "Mod");
+        var decorate = ResolveStaticMethod(modType, "Decorate", [typeof(Node), typeof(string)], typeof(void));
+        var attachCombat = ResolveStaticMethod(modType, "AttachCombat", [typeof(NCreature)], typeof(void));
+        var nativePrefix = ResolveStaticMethod(ResolveAuthorType(assembly, providerId, "NativeCreatureVisuals"), "Prefix", [typeof(Creature), typeof(NCreatureVisuals).MakeByRefType()], typeof(bool));
+        if (decorate == null || attachCombat == null || nativePrefix == null) return;
 
-        Patch(assembly, Provider + ".NativeCreatureVisuals", "Prefix",
-            [typeof(Creature), typeof(NCreatureVisuals).MakeByRefType()], nameof(AllowVisualFactory),
-            nameof(KeepNativeVisualFactoryResult));
-        Patch(assembly, Provider + ".Mod", "AttachCombat", [typeof(NCreature)], nameof(AllowCombatActor));
-        Patch(assembly, Provider + ".Mod", "Decorate", [typeof(Node), typeof(string)],
-            nameof(AllowRestSiteActor), nameof(AfterRestSiteDecorate));
+        RegisteredByAssembly[assembly] = RegisteredByProvider[providerId] =
+            new Registration(providerId, resolvedGroupId, assembly, decorate, $"res://{providerId}/portraits/selection.tscn", [nativePrefix, attachCombat, decorate]);
+        Patch(nativePrefix, nameof(AllowVisualFactoryWithMethod), nameof(KeepNativeVisualFactoryResultWithMethod));
+        Patch(attachCombat, nameof(AllowCombatActorWithMethod));
+        Patch(decorate, nameof(AllowRestSiteActor), nameof(AfterRestSiteDecorate), nameof(CleanupDecorateScope));
     }
 
-    private const string SelectScene = "res://RedHoodNecrobinder/portraits/selection.tscn";
+    internal static void UnregisterForTests(Assembly assembly)
+    {
+        if (!RegisteredByAssembly.Remove(assembly, out var reg)) return;
+        if (RegisteredByProvider.TryGetValue(reg.ProviderId, out var cur) && ReferenceEquals(cur.Assembly, assembly)) RegisteredByProvider.Remove(reg.ProviderId);
+        foreach (var m in reg.PatchedMethods) Patcher.Unpatch(m, HarmonyPatchType.All, Patcher.Id);
+    }
 
     internal static void DecorateSelectBackground(Control background, string groupId)
     {
-        if (background.SceneFilePath != SelectScene ||
-            SkinService.GetSelectedRuntimeProvider(groupId) is not { } provider ||
-            ManagedSkinModLoader.GetActiveProviderAssembly(provider) is not { } assembly ||
-            assembly.GetName().Name != Provider)
-            return;
-
-        // The author's NodeAdded callback is deferred and may be suspended while the
-        // provider is being switched. Use the same idempotent author callback on our rebuild.
-        var decorate = AccessTools.DeclaredMethod(assembly.GetType(Provider + ".Mod"),
-            "Decorate", [typeof(Node), typeof(string)]);
-        decorate?.Invoke(null, [background, SelectScene]);
+        if (SkinService.GetSelectedRuntimeProvider(groupId) is not { } provider ||
+            ManagedSkinModLoader.GetActiveProviderAssembly(provider) is not { } asm ||
+            !RegisteredByAssembly.TryGetValue(asm, out var reg) || !reg.ProviderId.Equals(provider, StringComparison.OrdinalIgnoreCase) ||
+            background.SceneFilePath != reg.SelectScene) return;
+        reg.DecorateMethod.Invoke(null, [background, reg.SelectScene]);
     }
 
-    private static void Patch(Assembly assembly, string type, string name, Type[] arguments, string prefix, string? postfix = null)
+    private static Type? ResolveAuthorType(Assembly assembly, string providerId, string typeName) =>
+        assembly.GetType($"{AuthorNamespace}.{typeName}") ?? assembly.GetType($"{providerId}.{typeName}");
+
+    private static MethodInfo? ResolveStaticMethod(Type? type, string name, Type[] args, Type returnType) =>
+        type != null && AccessTools.DeclaredMethod(type, name, args) is { IsStatic: true } m && m.ReturnType == returnType ? m : null;
+
+    private static void Patch(MethodInfo method, string prefix, string? postfix = null, string? finalizer = null)
     {
-        var owner = assembly.GetType(type);
-        var method = owner == null ? null : AccessTools.DeclaredMethod(owner, name, arguments);
-        if (method == null || Harmony.GetPatchInfo(method)?.Owners.Contains(Patcher.Id) == true) return;
+        if (Harmony.GetPatchInfo(method)?.Owners.Contains(Patcher.Id) == true) return;
         Patcher.Patch(method, prefix: new HarmonyMethod(typeof(RedHoodCompanionCompat), prefix),
-            postfix: postfix == null ? null : new HarmonyMethod(typeof(RedHoodCompanionCompat), postfix));
+            postfix: postfix == null ? null : new HarmonyMethod(typeof(RedHoodCompanionCompat), postfix),
+            finalizer: finalizer == null ? null : new HarmonyMethod(typeof(RedHoodCompanionCompat), finalizer));
     }
 
     internal static bool UsesIndependentOsty(Creature creature) =>
-        creature.Monster is Osty && creature.PetOwner != null &&
-        MultiplayerSkinSync.HasIndependentOsty(creature);
+        creature.Monster is Osty && creature.PetOwner != null && MultiplayerSkinSync.HasIndependentOsty(creature);
 
-    private static bool AllowVisualFactory(Creature __0, ref bool __result)
+    private static string ResolveProviderId(MethodBase? method) =>
+        method?.DeclaringType?.Assembly is { } asm && RegisteredByAssembly.TryGetValue(asm, out var reg) ? reg.ProviderId : NecrobinderProvider;
+
+    private static bool AllowVisualFactory(Creature __0, ref bool __result) => AllowVisualFactoryWithMethod(__0, null, ref __result);
+
+    private static bool AllowVisualFactoryWithMethod(Creature __0, MethodBase? __originalMethod, ref bool __result)
     {
-        if (MultiplayerSkinSync.DoesProviderOwnCreatureVisual(Provider, __0)) return true;
-
-        // This is the author's prefix, not Creature.CreateVisuals itself. Returning true from
-        // the author callback leaves the game and the target player/Osty's selected skin in charge.
-        __result = true;
-        return false;
+        if (MultiplayerSkinSync.DoesProviderOwnCreatureVisual(ResolveProviderId(__originalMethod), __0)) return true;
+        __result = true; return false;
     }
 
-    private static void KeepNativeVisualFactoryResult(Creature __0, bool __result, NCreatureVisuals __1)
+    private static void KeepNativeVisualFactoryResultWithMethod(Creature __0, bool __result, NCreatureVisuals __1, MethodBase? __originalMethod)
     {
-        // The author's false return means it built the body itself. Record BOTH target creature
-        // and owning provider provenance so mismatched results can never lock out the real target.
-        if (!__result && __1 != null)
-            ContextualSkinControls.MarkManagedCombatVisual(__1, __0, Provider);
+        if (!__result && __1 != null) ContextualSkinControls.MarkManagedCombatVisual(__1, __0, ResolveProviderId(__originalMethod));
     }
 
     // Deferred author callbacks (SceneTree.NodeAdded -> CallDeferred("Decorate")) run after any
     // instantiation scope has exited. Resolve the actual owning player for both rest-site and
-    // merchant character nodes, enter that player's selection scope, and check whether this
-    // provider owns that player's active skin.
-    private static bool AllowRestSiteActor(Node __0, MethodBase __originalMethod)
+    // merchant character nodes, enter that player's selection + variant scopes, and check ownership.
+    private static bool AllowRestSiteActor(Node __0, MethodBase __originalMethod, out IDisposable? __state)
     {
-        if (__0 is not NRestSiteCharacter and not NMerchantCharacter)
-        {
-            return true;
-        }
-
+        __state = null;
+        if (__0 is not NRestSiteCharacter and not NMerchantCharacter) return true;
         var player = ResolveRoomActorPlayer(__0);
-        if (player == null)
+        if (player == null) return true;
+
+        var assembly = __originalMethod.DeclaringType!.Assembly;
+        var selectionScope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, player.Character);
+        try
         {
+            var group = ContextualSkinControls.FindGroup(player.Character.Id.Entry, player.Character.GetType().Name);
+            var selectedProvider = group != null ? SkinService.GetSelectedRuntimeProvider(group.Id) : null;
+            var allow = selectedProvider != null && ManagedSkinModLoader.IsProviderAssemblyFor(selectedProvider, assembly);
+            if (MultiplayerSkinSync.IsMultiplayerSession || player.RunState?.Players?.Count > 1)
+            {
+                var prov = RegisteredByAssembly.TryGetValue(assembly, out var reg) ? reg.ProviderId : assembly.GetName().Name;
+                ModLog.Info($"RedHood非战斗装饰检查: provider={prov}, netId={player.NetId}, allow={allow}, node={SafeNodeText(__0, n => n.Name.ToString())}, nodeScene={SafeNodeText(__0, n => n.SceneFilePath)}, parent={SafeNodeText(__0, n => n.GetParent()?.Name.ToString())}");
+            }
+            if (!allow) { selectionScope?.Dispose(); return false; }
+
+            __state = new DecorateScopeState(selectionScope, group != null ? ManualCharacterVariantBridge.BeginScope(group.Id) : null);
             return true;
         }
+        catch { selectionScope?.Dispose(); throw; }
+    }
 
-        return AllowRoomActorForPlayer(player, __originalMethod.DeclaringType!.Assembly);
+    private static Exception? CleanupDecorateScope(Exception? __exception, IDisposable? __state) { __state?.Dispose(); return __exception; }
+
+    internal static string SafeNodeText(Node? node, Func<Node, string?> getter)
+    {
+        if (node == null || node.NativeInstance == IntPtr.Zero) return "<unmounted>";
+        try { return getter(node) ?? "<null>"; } catch { return "<unmounted>"; }
     }
 
     internal static bool AllowRoomActorForPlayer(Player player, Assembly providerAssembly)
@@ -217,7 +243,7 @@ internal static class RedHoodCompanionCompat
 
         return !string.IsNullOrWhiteSpace(ostySelection) &&
                !ostySelection.Equals(Catalog.SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) &&
-               !ostySelection.Equals(Provider, StringComparison.OrdinalIgnoreCase);
+               !ostySelection.Equals(NecrobinderProvider, StringComparison.OrdinalIgnoreCase);
     }
 
     internal static bool ShouldSuppressAuthorRestPoroForOwner(Player? owner)
@@ -235,7 +261,7 @@ internal static class RedHoodCompanionCompat
 
         return !string.IsNullOrWhiteSpace(resolved.ResourceOptionId) &&
                !resolved.ResourceOptionId.Equals(Catalog.SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) &&
-               !resolved.ResourceOptionId.Equals(Provider, StringComparison.OrdinalIgnoreCase);
+               !resolved.ResourceOptionId.Equals(NecrobinderProvider, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -399,5 +425,8 @@ internal static class RedHoodCompanionCompat
     }
 
     private static bool AllowCombatActor(NCreature __0) =>
-        MultiplayerSkinSync.DoesProviderOwnCreatureVisual(Provider, __0?.Entity);
+        AllowCombatActorWithMethod(__0, null);
+
+    private static bool AllowCombatActorWithMethod(NCreature __0, MethodBase? __originalMethod) =>
+        MultiplayerSkinSync.DoesProviderOwnCreatureVisual(ResolveProviderId(__originalMethod), __0?.Entity);
 }

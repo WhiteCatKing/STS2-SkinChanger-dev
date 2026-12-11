@@ -6,6 +6,7 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Nodes.Cards;
+using STS2SkinChanger.Core;
 
 namespace STS2SkinChanger.Core.Features.Card;
 
@@ -14,7 +15,6 @@ namespace STS2SkinChanger.Core.Features.Card;
 internal static class CardPipelineExceptionBoundary
 {
     private static readonly ConcurrentDictionary<(Assembly Source, MethodBase Target), byte> Reported = new();
-    private static readonly FieldInfo? ModAssemblyField = AccessTools.Field(typeof(Mod), "assembly");
 
     private static IEnumerable<MethodBase> TargetMethods()
     {
@@ -102,13 +102,16 @@ internal static class CardPipelineExceptionBoundary
             "31BF3856AD364E35" or "B77A5C561934E089";
     }
 
-    private static string ResolveDisplayName(Assembly assembly)
+    private static string ResolveDisplayName(Assembly assembly) =>
+        ResolveDisplayName(assembly, ModManager.Mods);
+
+    internal static string ResolveDisplayName(Assembly assembly, IEnumerable<Mod> mods)
     {
         var fallback = assembly.GetName().Name ?? assembly.FullName ?? "<程序集未知>";
         try
         {
-            var manifest = ModManager.Mods.FirstOrDefault(mod =>
-                ReferenceEquals(ModAssemblyField?.GetValue(mod), assembly))?.manifest;
+            var manifest = mods.FirstOrDefault(mod =>
+                ModAssemblyLookup.ContainsAssembly(mod, assembly))?.manifest;
             return !string.IsNullOrWhiteSpace(manifest?.name) ? manifest.name :
                    !string.IsNullOrWhiteSpace(manifest?.id) ? manifest.id : fallback;
         }

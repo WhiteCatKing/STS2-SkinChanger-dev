@@ -106,6 +106,12 @@
 
 ## 5. 带代码（DLL）的皮肤
 
+### 为 Mod 新角色制作独立皮肤
+
+只带 DLL 的皮肤包可以进入新角色自己的下拉框。将 `affects_gameplay` 和 `has_pck` 设为 `false`，并在 `dependencies` 里声明角色内容包。为 `CharacterModel.CreateVisuals` 写静态 Harmony 后置，明确检查角色类型全名。内容包只有一个角色、且类型全名包含内容包 ID 时，也可以检查该 ID。若具体角色类型自己声明了该方法，也可以直接绑定该类型。让后置只改返回的 `__result` 节点，切回默认时，新建模型就会恢复角色原样。
+
+选人立绘和头像可作为独立 PNG 放在 `assets`，文件名须在 DLL 中被引用。立绘文件名应包含 `portrait`，且角色原背景场景里须有唯一的 `CharArt` 贴图节点。未锁定头像使用唯一以 `_icon_small.png` 结尾的文件。切换器按目标玩家的选项调用对应的模型后置；同样条件下，也把每次 `NCreature.SetAnimationTrigger` 转发给包内对该方法的静态后置（参数只能是 `NCreature __instance` 和原方法的 `string trigger`），只转发游戏实际发出的 trigger（受击、攻击、施法等）。游戏只在原生 Spine 模型死亡时才发出 `"Dead"`；模型不是原生 Spine（例如 `Sprite2D`）的新角色收不到它，要做死亡动画请先和我们约定入口。后置找不到自己的节点时应直接返回。商店和火堆会借用模型后置在战斗模型上新增的、唯一一个未设置 Godot `Owner` 的 `Node2D` 根节点作待机外观（辅助节点请放在它下面）；找到的不是恰好一个时不借用，房间保留原样。这套接入只执行上述两类后置，不调用包初始化、全界面补丁或定时器。
+
 ### 5.1 生命周期
 
 普通托管皮肤的初始化器通常在行为首次激活时运行，之后重新启用可复用已捕获的补丁。启动时可能分批激活，进入画面后按需要收窄；框架声明和单卡提供者也可能走专门流程。把设置注册放在初始化阶段，把画面挂载和清理放在具体对象的生命周期里。接管范围内的补丁被停用时，你自己订阅的普通事件或安排的延后工作仍需由你管理。
@@ -149,11 +155,13 @@
 
 ### 5.8 对外反射接口
 
-以下三个静态方法保留精确类型名、方法名、参数顺序和返回类型，每个名字只有一个对应方法。类型位于 `STS2SkinChanger.Core`，可以反射使用，不必在编译期引用切换器。用精确参数类型查找，允许非公有成员；切换器缺席或绑定失败时，走你自己的普通路径。
+以下五个静态方法保留精确类型名、方法名、参数顺序和返回类型，每个名字只有一个对应方法。类型位于 `STS2SkinChanger.Core`，可以反射使用，不必在编译期引用切换器。用精确参数类型查找，允许非公有成员；切换器缺席或绑定失败时，走你自己的普通路径。
 
 | 方法 | 用途与边界 |
 | --- | --- |
 | `MultiplayerSkinSync.BeginPlayerSelectionScope(ulong playerNetId)` → `IDisposable?` | 用实际目标玩家的 `NetId` 建立作用域，供作用域内同步执行的外观选择查询使用。可能返回 `null`，用 `using` 或 `finally` 释放非空句柄。它只投影视觉选择；不改变联机身份，也不为你挂资源。不要跨 `await` 或线程保留作用域。 |
+| `MultiplayerSkinSync.TryGetPlayerSelectedRuntimeProvider(Player? player, string groupId, out string? providerId)` → `bool` | 严格按具体 `Player` 与角色分组查询选中的运行时视觉提供者 ID。仅在目标选择明确建立时返回 `true`（仅当角色/身份已确认为本机玩家时才会读取本机选择并遮蔽外层嵌套作用域；联机队友需先验证当前大厅或对局席位及角色归属再读取手选或快照，`groupId` 须匹配该玩家角色；选中原版或纯资源皮肤时 `providerId` 为 `null`）。服务未就绪且身份未确认、目标为空、预览占位玩家、过期或未验证的席位、角色与分组不匹配时一律返回 `false` 且 `providerId = null`，且不创建快照记录，绝不回落本机配置或泄漏外层作用域。 |
+| `SkinService.TryGetControlledReplayRuntimeProvider(string groupId, out string? providerId)` → `bool` | 严格查询当前线程栈顶是否处于由切换器发起、且已明确核实目标（如核实玩家席位后的 `Creature.CreateVisuals` / 战斗重建、明确本机选人小模型预览、受控头像重放）之后的同步回调窗口内，并核对栈顶 `groupId` 与提供者 ID；其他裸调用或外层仅有普通作用域时一律返回 `false` 且 `providerId = null`。仅保证同线程栈顶 `group` / `provider` 在同步回调期内匹配，不拦截作者回调内部自行再裸读另一个同职业对象。 |
 | `SkinService.GetSelectedRuntimeProvider(string groupId)` → `string?` | 返回当前选择上下文中该分组的运行时视觉提供者 ID。未匹配时返回 `null`，包括纯资源选择等情况。返回值不能证明 DLL 已激活，也不能用于判断随从是否跟随。 |
 | `SkinService.IsDirectCharacterRuntimeProviderSelected(string providerId, string characterTypeName)` → `bool` | 已知角色分组上检查指定提供者是否为直连角色运行时提供者，并与当前有效选择相符。目录未就绪或识别不了角色时放行，因此 `true` 不能单独作为拥有目标节点的证据。 |
 

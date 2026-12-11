@@ -6,8 +6,12 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Events.Custom;
+using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using STS2SkinChanger.Catalog;
+using STS2SkinChanger.Ui;
 
 namespace STS2SkinChanger.Core;
 
@@ -29,6 +33,7 @@ internal static class LjhcxSkinCompat
     private static readonly HashSet<Assembly> AttemptedAssemblies = [];
     private static bool _installed;
     private static bool _bound;
+    private static Assembly? _boundAssembly;
     private static object? _disabledProfile;
     private static Action<Control>? _refreshScreen;
     private static Func<bool>? _authorEnabled;
@@ -36,8 +41,11 @@ internal static class LjhcxSkinCompat
     private static Action? _loadPreviewArt;
     private static ConstructorInfo? _previewConstructor;
     private static FieldInfo? _previewHeight;
+    private static FieldInfo? _shopIdleSkinPlayer;
     private static Action<NMerchantRoom, List<Player>>? _attachShopVisual;
-    private static Action<List<Player>, Control>? _attachFakeMerchantVisual;
+    private static Action<Player, NCreatureVisuals>? _attachFakeMerchantSingleVisual;
+    private static readonly FieldInfo? MerchantOwnersField =
+        AccessTools.Field(typeof(RedHoodCompanionCompat), "MerchantOwners");
     private static readonly ConditionalWeakTable<Node, object> SelectionPreviews = new();
     [ThreadStatic] private static int _authorConfigReadDepth;
 
@@ -177,6 +185,7 @@ internal static class LjhcxSkinCompat
         var previewType = FindType("SoloveyShopIdle");
         var previewConstructor = previewType == null ? null : AccessTools.Constructor(previewType, System.Type.EmptyTypes);
         var previewHeight = previewType == null ? null : AccessTools.DeclaredField(previewType, "Height");
+        var previewSkinPlayer = previewType == null ? null : AccessTools.DeclaredField(previewType, "SkinPlayer");
         var updatePreview = previewType == null ? null : AccessTools.DeclaredMethod(previewType, "_Process", [typeof(double)]);
 
         var previewReady = loadPreviewArtMethod != null &&
@@ -198,6 +207,16 @@ internal static class LjhcxSkinCompat
             ModLog.Warn("苏罗薇预览待机切换入口（SoloveyShopIdle._Process）缺失，选人小模型将保留原作者默认待机动作。");
         }
 
+        var campfirePatchType = FindType("SoloveyCampfirePatch");
+        var campfirePostfix = campfirePatchType == null
+            ? null
+            : AccessTools.DeclaredMethod(campfirePatchType, "Postfix", [typeof(NRestSiteCharacter)]);
+        if (campfirePostfix == null || !campfirePostfix.IsStatic)
+        {
+            campfirePostfix = null;
+            ModLog.Warn("苏罗薇火堆挂载补丁接口缺失（SoloveyCampfirePatch.Postfix），非苏罗薇席位火堆挂载将保留作者默认行为。");
+        }
+
         var shopPatchType = FindType("SoloveyShopIdlePatch");
         var shopPostfix = shopPatchType == null
             ? null
@@ -214,8 +233,16 @@ internal static class LjhcxSkinCompat
             : AccessTools.DeclaredMethod(fakeMerchantPatchType, "Postfix", [typeof(List<Player>), typeof(Control)]);
         if (fakeMerchantPostfix == null || !fakeMerchantPostfix.IsStatic)
         {
-            fakeMerchantPostfix = null;
             ModLog.Warn("苏罗薇假商人热切接口缺失（SoloveyFakeMerchantPatch.Postfix），假商人场景切回苏罗薇将无法自动重挂。");
+        }
+
+        var compatType = FindType("SkinChangerCompatibility");
+        var afterShopSingle = compatType == null
+            ? null
+            : AccessTools.DeclaredMethod(compatType, "AfterShop", [typeof(Player), typeof(NCreatureVisuals)]);
+        if (afterShopSingle != null && !afterShopSingle.IsStatic)
+        {
+            afterShopSingle = null;
         }
 
         // Phase 3: install all patches atomically; any failure unpatches everything and clears state.
@@ -227,7 +254,7 @@ internal static class LjhcxSkinCompat
             var portraitDelegate = portraitMethod?.CreateDelegate<Func<Texture2D, Texture2D>>();
             var loadPreviewArtDelegate = loadPreviewArtMethod?.CreateDelegate<Action>();
             var attachShopDelegate = shopPostfix?.CreateDelegate<Action<NMerchantRoom, List<Player>>>();
-            var attachFakeMerchantDelegate = fakeMerchantPostfix?.CreateDelegate<Action<List<Player>, Control>>();
+            var attachFakeMerchantSingleDelegate = afterShopSingle?.CreateDelegate<Action<Player, NCreatureVisuals>>();
 
             Patches.Patch(profileEnabled!, prefix: Callback(nameof(AllowProfile)));
             Patches.Patch(localEnabled!, postfix: Callback(nameof(FilterLocalAppearance)));
@@ -248,6 +275,12 @@ internal static class LjhcxSkinCompat
 
             if (updatePreview != null)
                 Patches.Patch(updatePreview, transpiler: Callback(nameof(UseCombatIdleForSelectionPreview)));
+            if (campfirePostfix != null)
+                Patches.Patch(campfirePostfix, prefix: Callback(nameof(GateCampfireAttach)));
+            if (shopPostfix != null)
+                Patches.Patch(shopPostfix, prefix: Callback(nameof(GateShopIdleAttach)));
+            if (fakeMerchantPostfix != null)
+                Patches.Patch(fakeMerchantPostfix, prefix: Callback(nameof(GateFakeMerchantAttach)));
 
             _disabledProfile = disabledProfile;
             _refreshScreen = refreshDelegate;
@@ -256,8 +289,11 @@ internal static class LjhcxSkinCompat
             _loadPreviewArt = loadPreviewArtDelegate;
             _previewConstructor = previewConstructor;
             _previewHeight = previewHeight;
+            _shopIdleSkinPlayer = previewSkinPlayer;
             _attachShopVisual = attachShopDelegate;
-            _attachFakeMerchantVisual = attachFakeMerchantDelegate;
+            _attachFakeMerchantSingleVisual = attachFakeMerchantSingleDelegate;
+            _boundAssembly = assembly;
+            CharacterStripPortraits.RegisterExternalPortraitProvider(ProviderId, GroupId, assembly);
             _bound = true;
             ModLog.Info("已接入苏罗薇的本机和逐玩家皮肤选择。");
             return true;
@@ -273,6 +309,8 @@ internal static class LjhcxSkinCompat
     private static void RollbackLocked()
     {
         Patches.UnpatchAll(Patches.Id);
+        CharacterStripPortraits.UnregisterExternalPortraitProvider(ProviderId, _boundAssembly);
+        _boundAssembly = null;
         _bound = false;
         _disabledProfile = null;
         _refreshScreen = null;
@@ -281,8 +319,9 @@ internal static class LjhcxSkinCompat
         _loadPreviewArt = null;
         _previewConstructor = null;
         _previewHeight = null;
+        _shopIdleSkinPlayer = null;
         _attachShopVisual = null;
-        _attachFakeMerchantVisual = null;
+        _attachFakeMerchantSingleVisual = null;
     }
 
     private static HarmonyMethod Callback(string name) => new(typeof(LjhcxSkinCompat), name);
@@ -422,17 +461,435 @@ internal static class LjhcxSkinCompat
     }
 
     /// <summary>
+    /// 真商店热切队友模型时，仅对经核实归属目标队友的 <c>NMerchantCharacter</c> 按其有效选择
+    /// 单独挂载一个 <c>SoloveyShopIdle</c> 节点（按同名节点幂等），绝不将 <c>[player]</c> 单独
+    /// 传给从 <c>PlayerVisuals[0]</c> 起算的作者全房委托。
+    /// </summary>
+    internal static void RefreshMerchantRoomPlayerVisual(
+        NMerchantRoom room,
+        Player player,
+        NMerchantCharacter visual,
+        string groupId)
+    {
+        if (!_bound ||
+            room == null ||
+            !GodotObject.IsInstanceValid(room) ||
+            player == null ||
+            visual == null ||
+            !GodotObject.IsInstanceValid(visual) ||
+            !string.Equals(groupId, GroupId, StringComparison.OrdinalIgnoreCase) ||
+            !ShouldAttachNonCombatVisual(player))
+        {
+            return;
+        }
+
+        if (!MerchantRuntimeAppearance.HasTrustedSlotPairing(room, player, visual, out _))
+        {
+            ModLog.Warn($"[真商店席位] 苏罗薇队友热切目标节点未通过可信配对校验，放弃挂接：netId={player.NetId}。");
+            return;
+        }
+
+        if (TryGetBoundMerchantOwner(visual, out var boundOwner) && boundOwner!.NetId != player.NetId)
+        {
+            ModLog.Warn($"[真商店席位] 苏罗薇队友热切目标节点归属不匹配（owner={boundOwner.NetId}, target={player.NetId}），放弃挂接。");
+            return;
+        }
+
+        try
+        {
+            if (visual.HasNode("SoloveyShopIdle"))
+            {
+                return;
+            }
+
+            if (_loadPreviewArt == null ||
+                _previewConstructor == null ||
+                _previewHeight == null ||
+                _shopIdleSkinPlayer == null)
+            {
+                return;
+            }
+
+            if (!TryResolveShopIdleHeight(player, out var height))
+            {
+                ModLog.Warn($"刷新苏罗薇商店队友外观失败：无法解析角色 {player.NetId} 的模型高度。");
+                return;
+            }
+
+            _loadPreviewArt();
+            var actor = (Node2D)_previewConstructor.Invoke(null);
+            try
+            {
+                actor.Name = "SoloveyShopIdle";
+                _shopIdleSkinPlayer.SetValue(actor, player);
+                _previewHeight.SetValue(actor, height);
+                visual.AddChild(actor);
+            }
+            catch
+            {
+                actor.QueueFree();
+                throw;
+            }
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("刷新苏罗薇商店队友外观失败：" + exception.GetBaseException().Message);
+        }
+    }
+
+    private static bool TryResolveShopIdleHeight(Player player, out float height)
+    {
+        height = 0f;
+        NCreatureVisuals? temp = null;
+        try
+        {
+            using var selectionScope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, player.Character);
+            using var suppress = ContextualSkinControls.BeginSuppressCharacterVisualResultPatch();
+            temp = player.Character.CreateVisuals();
+            if (temp == null)
+            {
+                return false;
+            }
+
+            var bounds = temp.Bounds ?? temp.GetNodeOrNull<Control>("%Bounds");
+            if (bounds == null)
+            {
+                return false;
+            }
+
+            var resolved = bounds.Size.Y * temp.Scale.Y;
+            if (resolved <= 0f || float.IsNaN(resolved) || float.IsInfinity(resolved))
+            {
+                return false;
+            }
+
+            height = resolved;
+            return true;
+        }
+        finally
+        {
+            if (temp != null && GodotObject.IsInstanceValid(temp))
+            {
+                temp.Free();
+            }
+        }
+    }
+
+    private static string GetEffectivePlayerSelection(Player player)
+    {
+        if (player.Creature != null)
+        {
+            return MultiplayerSkinSync.GetSelectionForCreature(player.Creature, GroupId);
+        }
+
+        using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, player.Character);
+        return SkinService.GetDisplayedSelection(GroupId);
+    }
+
+    private static bool ShouldAttachNonCombatVisual(Player player) =>
+        player.Character is Ironclad &&
+        ReadAuthorEnabled() &&
+        AllowsSelection(GetEffectivePlayerSelection(player));
+
+    private static bool TryGetBoundMerchantOwner(NMerchantCharacter? visual, out Player? owner)
+    {
+        owner = null;
+        if (visual == null)
+        {
+            return false;
+        }
+
+        return MerchantOwnersField?.GetValue(null) is ConditionalWeakTable<NMerchantCharacter, Player> table &&
+               table.TryGetValue(visual, out owner) &&
+               owner != null;
+    }
+
+    private static IReadOnlyList<NMerchantCharacter>? TryGetMerchantVisuals(NMerchantRoom? room)
+    {
+        if (room == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return room.PlayerVisuals;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static bool TryFilterNonCombatPlayers(
+        List<Player> players,
+        Func<int, Player, bool> isTrustedSlot,
+        out List<Player>? filtered,
+        out bool shouldSkipAll)
+    {
+        filtered = null;
+        shouldSkipAll = false;
+        var remainingIronclad = 0;
+
+        for (var i = 0; i < players.Count; i++)
+        {
+            var candidate = players[i];
+            if (candidate == null || candidate.Character is not Ironclad)
+            {
+                continue;
+            }
+
+            if (!isTrustedSlot(i, candidate) || ShouldAttachNonCombatVisual(candidate))
+            {
+                remainingIronclad++;
+                continue;
+            }
+
+            filtered ??= [.. players];
+            filtered[i] = TomJerryOstyCompat.CreateNonMatchingSentinelPlayer(candidate.Character);
+        }
+
+        if (filtered == null)
+        {
+            return false;
+        }
+
+        shouldSkipAll = remainingIronclad == 0;
+        return true;
+    }
+
+    private static bool GateCampfireAttach(NRestSiteCharacter? __0)
+    {
+        if (!_bound)
+        {
+            return true;
+        }
+
+        try
+        {
+            var player = __0?.Player;
+            if (player == null || player.Character is not Ironclad)
+            {
+                return true;
+            }
+
+            return ShouldAttachNonCombatVisual(player);
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("苏罗薇火堆逐席门控异常，已退让：" + exception.GetBaseException().Message);
+            return true;
+        }
+    }
+
+    private static bool GateShopIdleAttach(NMerchantRoom? __0, ref List<Player>? __1)
+    {
+        if (!_bound || __1 == null || __1.Count == 0)
+        {
+            return true;
+        }
+
+        try
+        {
+            var players = __1;
+            if (players.Count > 1 &&
+                MultiplayerMerchantPlayerVisualIsolationPatch.RequiresNativeCharacterCreation(players))
+            {
+                return true;
+            }
+
+            var visuals = TryGetMerchantVisuals(__0);
+            if (visuals == null || (players.Count > 1 && visuals.Count != players.Count))
+            {
+                return true;
+            }
+
+            bool IsTrustedShopSlot(int index, Player player)
+            {
+                if (players.Count == 1)
+                {
+                    if (visuals.Count == 1)
+                    {
+                        return !TryGetBoundMerchantOwner(visuals[0], out var owner) ||
+                               owner!.NetId == player.NetId;
+                    }
+
+                    return visuals.Count > 1 &&
+                           TryGetBoundMerchantOwner(visuals[0], out var singleTargetOwner) &&
+                           singleTargetOwner!.NetId == player.NetId;
+                }
+
+                return visuals != null &&
+                       index >= 0 &&
+                       index < visuals.Count &&
+                       TryGetBoundMerchantOwner(visuals[index], out var boundOwner) &&
+                       boundOwner!.NetId == player.NetId;
+            }
+
+            if (!TryFilterNonCombatPlayers(players, IsTrustedShopSlot, out var filtered, out var skipAll))
+            {
+                return true;
+            }
+
+            if (skipAll)
+            {
+                return false;
+            }
+
+            __1 = filtered!;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("苏罗薇真商店逐席门控异常，已退让：" + exception.GetBaseException().Message);
+            return true;
+        }
+    }
+
+    private static bool GateFakeMerchantAttach(ref List<Player>? __0, Control? __1)
+    {
+        if (!_bound || __0 == null || __0.Count == 0 || __1 == null)
+        {
+            return true;
+        }
+
+        try
+        {
+            var players = __0;
+            if (players.Count > 1 &&
+                MultiplayerMerchantPlayerVisualIsolationPatch.RequiresNativeCharacterCreation(players))
+            {
+                return true;
+            }
+
+            var room = FindFakeMerchantRoom(__1);
+            if (room == null)
+            {
+                return true;
+            }
+
+            bool IsTrustedFakeMerchantSlot(int index, Player player) =>
+                RoomPlayerAppearance.TryResolveTrustedFakeMerchantSlot(
+                    room,
+                    player,
+                    out var resolvedVisual,
+                    out var resolvedSlot,
+                    out var roomPlayers,
+                    out _,
+                    out _) &&
+                resolvedVisual != null &&
+                resolvedSlot == index &&
+                roomPlayers != null &&
+                roomPlayers.Count == players.Count;
+
+            if (!TryFilterNonCombatPlayers(players, IsTrustedFakeMerchantSlot, out var filtered, out var skipAll))
+            {
+                return true;
+            }
+
+            if (skipAll)
+            {
+                return false;
+            }
+
+            __0 = filtered!;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("苏罗薇假商人逐席门控异常，已退让：" + exception.GetBaseException().Message);
+            return true;
+        }
+    }
+
+    private static NFakeMerchant? FindFakeMerchantRoom(Node? node)
+    {
+        for (Node? current = node; current != null; current = current.GetParent())
+        {
+            if (current is NFakeMerchant room && GodotObject.IsInstanceValid(room))
+            {
+                return room;
+            }
+        }
+
+        return NEventRoom.Instance?.CustomEventNode is NFakeMerchant liveRoom &&
+               GodotObject.IsInstanceValid(liveRoom)
+            ? liveRoom
+            : null;
+    }
+
+    /// <summary>
     /// 假商人事件房间内热切玩家模型时，<c>RefreshFakeMerchant</c> 会替换 <c>NCreatureVisuals</c>，
-    /// 不会再次触发 <c>NFakeMerchant.AfterRoomIsLoaded</c>。切回苏罗薇时在此重放作者挂载入口。
+    /// 不会再次触发 <c>NFakeMerchant.AfterRoomIsLoaded</c>。切回苏罗薇时按目标玩家的有效选择与已核实节点
+    /// 仅对单个目标节点补挂（优先走单节点钩子，否则按单节点契约挂 <c>SoloveyShopIdle</c>），绝不重放全房委托。
     /// </summary>
     internal static void RefreshFakeMerchantVisual(Player player, NCreatureVisuals visual)
     {
-        if (!_bound || _attachFakeMerchantVisual == null || player.Character is not Ironclad ||
-            !ShowsSelection(GroupId) || visual.GetParent() is not Control container)
+        if (!_bound ||
+            player == null ||
+            visual == null ||
+            !GodotObject.IsInstanceValid(visual) ||
+            player.Character is not Ironclad ||
+            !ReadAuthorEnabled() ||
+            !AllowsSelection(GetEffectivePlayerSelection(player)))
+        {
             return;
-        var players = player.RunState?.Players?.ToList();
-        if (players == null || players.Count == 0) return;
-        try { _attachFakeMerchantVisual(players, container); }
-        catch (Exception exception) { ModLog.Warn("刷新苏罗薇假商人外观失败：" + exception.GetBaseException().Message); }
+        }
+
+        var room = FindFakeMerchantRoom(visual);
+        if (room != null)
+        {
+            var roomPlayers = RoomPlayerAppearance.GetFakeMerchantPlayers(room);
+            var verified = RoomPlayerAppearance.UsesPerSeatFakeMerchantIsolation(roomPlayers)
+                ? RoomPlayerAppearance.IsVerifiedFakeMerchantVisual(room, player, visual)
+                : roomPlayers is not { Count: > 1 } ||
+                  ReferenceEquals(RoomPlayerAppearance.GetFakeMerchantVisual(room, player), visual);
+            if (!verified)
+            {
+                ModLog.Warn($"[假商人席位] 苏罗薇热切目标节点未通过可信配对校验，放弃挂接：netId={player.NetId}。");
+                return;
+            }
+        }
+
+        try
+        {
+            if (visual.HasNode("SoloveyShopIdle"))
+            {
+                return;
+            }
+
+            if (_attachFakeMerchantSingleVisual != null)
+            {
+                _attachFakeMerchantSingleVisual(player, visual);
+                return;
+            }
+
+            if (_loadPreviewArt == null ||
+                _previewConstructor == null ||
+                _previewHeight == null ||
+                _shopIdleSkinPlayer == null)
+            {
+                return;
+            }
+
+            _loadPreviewArt();
+            var actor = (Node2D)_previewConstructor.Invoke(null);
+            try
+            {
+                actor.Name = "SoloveyShopIdle";
+                _shopIdleSkinPlayer.SetValue(actor, player);
+                _previewHeight.SetValue(actor, visual.Bounds.Size.Y * 0.67f);
+                visual.AddChild(actor);
+            }
+            catch
+            {
+                actor.QueueFree();
+                throw;
+            }
+        }
+        catch (Exception exception)
+        {
+            ModLog.Warn("刷新苏罗薇假商人外观失败：" + exception.GetBaseException().Message);
+        }
     }
 }

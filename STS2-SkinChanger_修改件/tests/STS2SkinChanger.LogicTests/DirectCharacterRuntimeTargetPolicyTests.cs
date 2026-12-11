@@ -54,6 +54,13 @@ internal static class DirectCharacterRuntimeTargetPolicyTests
         Require(
             compatFallback.Count == 1 && compatFallback.Contains("ironclad"),
             "名字带 default 的兼容字段是「没选中时退回谁」，不能把完整皮肤串进另一个角色列表。");
+
+        var dual = DirectCharacterRuntimeTargetPolicy.ResolveTargets(
+            new[] { ("TargetCharacterIronclad", "ironclad"), ("TargetCharacterSilent", "silent") },
+            new[] { "ironclad", "silent", "defect" });
+        Require(
+            dual.Count == 2 && dual.Contains("ironclad") && dual.Contains("silent"),
+            "显式双角色常量 TargetCharacterIronclad + TargetCharacterSilent 必须同时解析出 ironclad 与 silent。");
     }
 
     private static void Require(bool condition, string reason)

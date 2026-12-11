@@ -426,7 +426,8 @@ internal static partial class SkinService
             selectionOverrides = catalog.BuildVisualSelectionTransaction(
                 group.Id,
                 optionId,
-                workingSelections);
+                workingSelections,
+                emitAuditLog: false);
             return true;
         }
     }
@@ -5994,6 +5995,85 @@ internal static partial class SkinService
         {
             ManagedSkinModLoader.ApplySelectedVisualPostfix(providerId, model, ref visuals);
         }
+    }
+
+    [ThreadStatic]
+    private static Stack<(string GroupId, string ProviderId)>? _controlledReplayScopes;
+
+    private sealed class ControlledReplayScope(Stack<(string GroupId, string ProviderId)> stack) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            if (stack.Count > 0)
+            {
+                stack.Pop();
+            }
+        }
+    }
+
+    internal static IDisposable BeginControlledReplayScope(string groupId, string providerId)
+    {
+        var stack = _controlledReplayScopes ??= new Stack<(string GroupId, string ProviderId)>();
+        stack.Push((groupId ?? string.Empty, providerId ?? string.Empty));
+        return new ControlledReplayScope(stack);
+    }
+
+    internal static IDisposable? BeginControlledReplayMaskIfNested()
+    {
+        var stack = _controlledReplayScopes;
+        if (stack == null || stack.Count == 0)
+        {
+            return null;
+        }
+
+        stack.Push((string.Empty, string.Empty));
+        return new ControlledReplayScope(stack);
+    }
+
+    /// <summary>
+    /// Resolves the target runtime provider when the current thread's top controlled-replay frame
+    /// was explicitly opened by Skin Changer after verifying the target player or local preview entry
+    /// (for example scoped <c>Creature.CreateVisuals</c>, local preview <c>CreateVisuals</c>, or scoped
+    /// <c>CharacterModel.get_IconTexture</c> replay). Outside such a synchronous frame, or when nested
+    /// under a masked frame, returns <c>false</c> and <c>providerId = null</c>.
+    /// </summary>
+    /// <remarks>
+    /// Public §5.8 reflection contract. Keep exact declaring type, method name, parameter order
+    /// (<c>string</c>, <c>out string?</c>), and <c>bool</c> return type as a single overload.
+    /// </remarks>
+    public static bool TryGetControlledReplayRuntimeProvider(
+        string groupId,
+        out string? providerId)
+    {
+        providerId = null;
+        if (string.IsNullOrWhiteSpace(groupId))
+        {
+            return false;
+        }
+
+        var stack = _controlledReplayScopes;
+        if (stack == null || stack.Count == 0)
+        {
+            return false;
+        }
+
+        var current = stack.Peek();
+        if (!current.GroupId.Equals(groupId, StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(current.ProviderId))
+        {
+            return false;
+        }
+
+        providerId = current.ProviderId;
+        return true;
     }
 
     /// <summary>

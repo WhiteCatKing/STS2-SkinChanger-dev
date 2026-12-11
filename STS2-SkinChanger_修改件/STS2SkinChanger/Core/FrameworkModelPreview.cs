@@ -220,6 +220,13 @@ internal static class FrameworkModelPreview
     internal static NCreatureVisuals CreateVisuals(CharacterModel character, string? groupId, string scenePath,
         Creature? creature = null)
     {
+        using var localMask = MultiplayerSkinSync.BeginLocalDefaultMaskIfNested();
+        var previewProviderId = groupId == null ? null : SkinService.GetSelectedRuntimeProvider(groupId);
+        using var controlledReplay = groupId != null && !string.IsNullOrWhiteSpace(previewProviderId)
+            ? SkinService.BeginControlledReplayScope(
+                groupId,
+                ManagedSkinModLoader.ResolveBehaviorProviderId(previewProviderId))
+            : SkinService.BeginControlledReplayMaskIfNested();
         if (groupId != null && SkinService.TryInstantiateSelectedCharacterCreatureVisuals(
                 groupId, scenePath, visuals =>
                 {

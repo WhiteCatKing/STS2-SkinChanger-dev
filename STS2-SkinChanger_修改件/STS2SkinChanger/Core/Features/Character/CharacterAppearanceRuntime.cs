@@ -11,6 +11,7 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Events.Custom;
 using MegaCrit.Sts2.Core.Nodes.HoverTips;
 using MegaCrit.Sts2.Core.Nodes.Orbs;
 using MegaCrit.Sts2.Core.Nodes.Relics;
@@ -273,7 +274,7 @@ internal static class CharacterAppearanceRuntime
 
     internal static event Action<string, bool, string?>? QueuedSelectionFinished;
 
-    private static bool TryGetRunState(NRun? run, out IRunState runState)
+    internal static bool TryGetRunState(NRun? run, out IRunState runState)
     {
         runState = null!;
         if (run is null ||
@@ -1883,7 +1884,11 @@ internal static class CharacterAppearanceRuntime
         var activeMerchantRoom = NMerchantRoom.Instance is { } merchantRoom && GodotObject.IsInstanceValid(merchantRoom)
             ? merchantRoom
             : null;
-        if (activeRestRoom == null && activeMerchantRoom == null)
+        var activeFakeMerchant = NEventRoom.Instance?.CustomEventNode is NFakeMerchant fakeMerchant &&
+                                 GodotObject.IsInstanceValid(fakeMerchant)
+            ? fakeMerchant
+            : null;
+        if (activeRestRoom == null && activeMerchantRoom == null && activeFakeMerchant == null)
         {
             return PlayerRoomRefreshStatus.NotApplicable;
         }
@@ -1921,6 +1926,19 @@ internal static class CharacterAppearanceRuntime
                 }
 
                 return MerchantRuntimeAppearance.TryRefreshPlayer(player, out _)
+                    ? PlayerRoomRefreshStatus.Succeeded
+                    : PlayerRoomRefreshStatus.FailedOrPending;
+            }
+
+            if (activeFakeMerchant != null)
+            {
+                var fmPlayers = RoomPlayerAppearance.GetFakeMerchantPlayers(activeFakeMerchant);
+                if (!RoomPlayerAppearance.UsesPerSeatFakeMerchantIsolation(fmPlayers))
+                {
+                    return PlayerRoomRefreshStatus.NotApplicable;
+                }
+
+                return RoomPlayerAppearance.TryRefreshFakeMerchantPlayer(activeFakeMerchant, player, out _)
                     ? PlayerRoomRefreshStatus.Succeeded
                     : PlayerRoomRefreshStatus.FailedOrPending;
             }
@@ -2222,6 +2240,8 @@ internal static class CharacterAppearanceRuntime
                                                 managedScenePath,
                                                 visuals =>
                                                 {
+                                                    using var controlledReplay = MultiplayerSkinSync
+                                                        .BeginVerifiedPlayerControlledReplayScope(creature.Entity.Player);
                                                     ContextualSkinControls
                                                         .ApplySelectedProviderVisualPostfix(
                                                             playerCharacter.Id.Entry,

@@ -3494,6 +3494,93 @@ internal static partial class ContextualSkinControls
         }
     }
 
+    [ThreadStatic] private static int _suppressCharacterVisualResultPatchDepth;
+
+    internal static bool IsCharacterVisualResultPatchSuppressed => _suppressCharacterVisualResultPatchDepth > 0;
+
+    internal static IDisposable BeginSuppressCharacterVisualResultPatch()
+    {
+        _suppressCharacterVisualResultPatchDepth++;
+        return new CharacterVisualResultSuppressionScope();
+    }
+
+    private sealed class CharacterVisualResultSuppressionScope : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_suppressCharacterVisualResultPatchDepth > 0)
+            {
+                _suppressCharacterVisualResultPatchDepth--;
+            }
+        }
+    }
+
+    internal static NCreatureVisuals ApplyScopedCharacterModelVisual(
+        Player player,
+        NCreatureVisuals original)
+    {
+        if (CombatAppearanceBoundary.SkipAppearance)
+        {
+            return CombatAppearanceBoundary.FinishVisual(original, original);
+        }
+
+        var candidate = original;
+        try
+        {
+            var character = player.Character;
+            SkinService.BindModCharacterSkins(character);
+            var group = FindGroup(character.Id.Entry, character.GetType().Name);
+            var variantPath = ResolveVariantCombatPath(character);
+            if (variantPath != null)
+            {
+                var packed = GD.Load<PackedScene>(variantPath);
+                if (packed != null)
+                {
+                    candidate = packed.Instantiate<NCreatureVisuals>();
+                    ModLog.Info($"已应用十字军变体场景：{variantPath}");
+                    return CombatAppearanceBoundary.FinishVisual(original, candidate);
+                }
+            }
+
+            if (group != null && SkinService.TryApplyModCharacterVisualPostfix(group.Id, character, ref candidate))
+            {
+                return CombatAppearanceBoundary.FinishVisual(original, candidate);
+            }
+
+            var canonicalPath = CanonicalScenePath("creature_visuals/" + character.Id.Entry.ToLowerInvariant());
+            if (HasCustomVisualsPath(character, canonicalPath))
+            {
+                return CombatAppearanceBoundary.FinishVisual(original, candidate);
+            }
+
+            ReplaceCreatedVisuals(
+                character.Id.Entry,
+                character.GetType().Name,
+                canonicalPath,
+                ref candidate,
+                original);
+            using (MultiplayerSkinSync.BeginVerifiedPlayerControlledReplayScope(player))
+            {
+                ApplySelectedProviderVisualPostfix(
+                    character.Id.Entry,
+                    character.GetType().Name,
+                    character,
+                    ref candidate,
+                    original);
+            }
+        }
+        catch (Exception error)
+        {
+            CombatAppearanceBoundary.SkipAfterFailure(error);
+        }
+
+        return CombatAppearanceBoundary.FinishVisual(original, candidate);
+    }
+
     internal static void MarkAndApplyMonsterScale(
         string modelId,
         string modelTypeName,
@@ -3884,13 +3971,15 @@ internal static partial class ContextualSkinControls
         PortraitSlotKind slotKind,
         string? canonicalResourcePath = null,
         Texture2D? fallbackTexture = null,
-        bool isScopedOrTeammate = false)
+        bool isScopedOrTeammate = false,
+        string? controlledReplayProviderId = null,
+        bool allowExternalPortraitProvider = false)
     {
         var group = FindGroup(character.Id.Entry, character.GetType().Name) ??
                     FindGroup(character.Id.Entry);
         var groupId = group?.Id ?? character.Id.Entry.ToLowerInvariant();
         var selectedOption = SkinService.GetDisplayedSelection(groupId);
-        var behaviorProviderId = ResolvePortraitBehaviorProviderId(groupId, selectedOption);
+        var behaviorProviderId = ResolvePortraitBehaviorProviderId(groupId, selectedOption, allowExternalPortraitProvider);
         var resourcePath = canonicalResourcePath ?? CanonicalImagePath(
             slotKind == PortraitSlotKind.RunIconOutline
                 ? $"ui/top_panel/character_icon_{character.Id.Entry.ToLowerInvariant()}_outline.png"
@@ -3973,7 +4062,7 @@ internal static partial class ContextualSkinControls
 
         if (!string.IsNullOrWhiteSpace(behaviorProviderId))
         {
-            var assembly = TryResolvePortraitAssembly(behaviorProviderId);
+            var assembly = TryResolvePortraitAssembly(groupId, behaviorProviderId, allowExternalPortraitProvider, out var isExternalPortraitProvider);
             var getterName = slotKind == PortraitSlotKind.RunIconOutline
                 ? "get_IconOutlineTexture"
                 : "get_IconTexture";
@@ -3983,11 +4072,14 @@ internal static partial class ContextualSkinControls
                     SkinService.TryGetOrLoadBaseCharacterIconResource<Texture2D>(groupId, resourcePath);
                 var replayed = ReplayPortraitCallback(
                     groupId,
+                    behaviorProviderId,
                     resourcePath,
                     assembly,
                     character,
                     slotKind,
-                    baselineTex);
+                    baselineTex,
+                    controlledReplayProviderId,
+                    isExternalPortraitProvider);
                 if (replayed != null && !ReferenceEquals(replayed, baselineTex))
                 {
                     return new ResolvedPlayerPortrait(
@@ -4034,6 +4126,15 @@ internal static partial class ContextualSkinControls
     {
         using var scope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(playerNetId, character);
         var isTeammate = MultiplayerSkinSync.IsTeammateNetId(playerNetId);
+        var hasTrustedSeat = MultiplayerSkinSync.TryGetPlayerSelectedRuntimeProviderByNetId(
+            playerNetId,
+            character,
+            out _,
+            out var verifiedPlayerProvider);
+        var controlledReplayProviderId = hasTrustedSeat &&
+            !string.IsNullOrWhiteSpace(verifiedPlayerProvider)
+            ? ManagedSkinModLoader.ResolveBehaviorProviderId(verifiedPlayerProvider)
+            : null;
         var previousGuard = _resolvingScopedPortrait;
         _resolvingScopedPortrait = true;
         try
@@ -4043,7 +4144,9 @@ internal static partial class ContextualSkinControls
                 slotKind,
                 canonicalResourcePath: null,
                 fallbackTexture: null,
-                isScopedOrTeammate: isTeammate || scope != null);
+                isScopedOrTeammate: isTeammate || scope != null,
+                controlledReplayProviderId: controlledReplayProviderId,
+                allowExternalPortraitProvider: hasTrustedSeat && scope != null);
             if (resolved.Texture != null)
             {
                 return resolved;
@@ -4074,7 +4177,7 @@ internal static partial class ContextualSkinControls
         }
     }
 
-    private static string? ResolvePortraitBehaviorProviderId(string groupId, string selectedOption)
+    private static string? ResolvePortraitBehaviorProviderId(string groupId, string selectedOption, bool allowExternalPortraitProvider = false)
     {
         if (selectedOption.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
         {
@@ -4087,13 +4190,21 @@ internal static partial class ContextualSkinControls
             return ManagedSkinModLoader.ResolveBehaviorProviderId(resolved);
         }
 
+        if (allowExternalPortraitProvider &&
+            CharacterStripPortraits.TryResolveExternalPortraitProvider(groupId, selectedOption, out var externalProviderId, out _))
+        {
+            return externalProviderId;
+        }
+
         return TryResolveProviderAssemblyForPortraitTests != null
             ? ManagedSkinModLoader.ResolveBehaviorProviderId(selectedOption)
             : null;
     }
 
-    private static System.Reflection.Assembly? TryResolvePortraitAssembly(string behaviorProviderId)
+    private static System.Reflection.Assembly? TryResolvePortraitAssembly(
+        string groupId, string behaviorProviderId, bool allowExternalPortraitProvider, out bool isExternalPortraitProvider)
     {
+        isExternalPortraitProvider = false;
         if (TryResolveProviderAssemblyForPortraitTests is { } testResolver &&
             testResolver(behaviorProviderId) is { } testAssembly)
         {
@@ -4107,22 +4218,39 @@ internal static partial class ContextualSkinControls
             assembly = inspected;
         }
 
+        if (assembly == null && allowExternalPortraitProvider &&
+            CharacterStripPortraits.TryResolveExternalPortraitProvider(groupId, behaviorProviderId, out _, out var externalAssembly))
+        {
+            isExternalPortraitProvider = true;
+            return externalAssembly;
+        }
+
         return assembly;
     }
 
     private static Texture2D? ReplayPortraitCallback(
         string groupId,
+        string behaviorProviderId,
         string resourcePath,
         System.Reflection.Assembly assembly,
         CharacterModel character,
         PortraitSlotKind slotKind,
-        Texture2D? baseline)
+        Texture2D? baseline,
+        string? controlledReplayProviderId = null,
+        bool skipRuntimeResourceScope = false)
     {
-        Texture2D? Execute() => slotKind == PortraitSlotKind.RunIconOutline
-            ? CharacterStripPortraits.ReplayRunIconOutline(assembly, character, baseline)
-            : CharacterStripPortraits.ReplayRunIcon(assembly, character, baseline);
+        Texture2D? Execute()
+        {
+            using var replayScope = !string.IsNullOrWhiteSpace(controlledReplayProviderId) &&
+                                    controlledReplayProviderId.Equals(behaviorProviderId, StringComparison.OrdinalIgnoreCase)
+                ? SkinService.BeginControlledReplayScope(groupId, behaviorProviderId)
+                : SkinService.BeginControlledReplayMaskIfNested();
+            return slotKind == PortraitSlotKind.RunIconOutline
+                ? CharacterStripPortraits.ReplayRunIconOutline(assembly, character, baseline)
+                : CharacterStripPortraits.ReplayRunIcon(assembly, character, baseline);
+        }
 
-        if (SkinService.Catalog == null)
+        if (skipRuntimeResourceScope || SkinService.Catalog == null)
         {
             return Execute();
         }
@@ -4196,8 +4324,14 @@ internal static partial class ContextualSkinControls
             ManagedSkinModLoader.TryGetProviderAssemblyForInspection(provider, out var assembly) &&
             assembly != null)
         {
+            var behaviorProviderId = ManagedSkinModLoader.ResolveBehaviorProviderId(provider);
             var replayed = SkinService.WithCharacterRuntimeResources(group, Array.Empty<string>(), _ =>
-                CharacterStripPortraits.ReplayRunIcon(assembly, character, null),
+            {
+                using var replayScope = MultiplayerSkinSync.GetScopedSelections() == null
+                    ? SkinService.BeginControlledReplayScope(group, behaviorProviderId)
+                    : SkinService.BeginControlledReplayMaskIfNested();
+                return CharacterStripPortraits.ReplayRunIcon(assembly, character, null);
+            },
                 includeProviderDependencies: true, nativeFallbackCheckPaths: [path]);
             if (replayed != null) return replayed;
         }
@@ -4775,7 +4909,12 @@ internal static class CharacterVisualResultPatch
     [HarmonyPriority(Priority.Last)]
     private static void Postfix(CharacterModel __instance, ref NCreatureVisuals __result)
     {
-        if (__result == null || CombatAppearanceBoundary.SkipAppearance) return;
+        if (__result == null ||
+            CombatAppearanceBoundary.SkipAppearance ||
+            ContextualSkinControls.IsCharacterVisualResultPatchSuppressed)
+        {
+            return;
+        }
         using var boundary = CombatAppearanceBoundary.BeginIfNeeded();
         var original = __result;
         var candidate = original;

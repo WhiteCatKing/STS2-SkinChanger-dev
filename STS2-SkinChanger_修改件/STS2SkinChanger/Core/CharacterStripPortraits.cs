@@ -13,6 +13,41 @@ internal static class CharacterStripPortraits
 {
     internal sealed record Callback(MethodInfo Method, MethodBase Target, int Priority, bool IsPrefix = false);
     private static readonly Dictionary<Assembly, Callback[]> Contracts = new();
+    private static readonly object ExternalProviderLock = new();
+    private static readonly Dictionary<string, (string GroupId, Assembly Assembly)> ExternalPortraitProviders =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    internal static void RegisterExternalPortraitProvider(string providerId, string groupId, Assembly assembly)
+    {
+        if (string.IsNullOrWhiteSpace(providerId) || string.IsNullOrWhiteSpace(groupId)) return;
+        lock (ExternalProviderLock) ExternalPortraitProviders[providerId] = (groupId, assembly);
+    }
+
+    internal static void UnregisterExternalPortraitProvider(string providerId, Assembly? expectedAssembly = null)
+    {
+        if (string.IsNullOrWhiteSpace(providerId)) return;
+        lock (ExternalProviderLock)
+            if (expectedAssembly == null || (ExternalPortraitProviders.TryGetValue(providerId, out var e) && ReferenceEquals(e.Assembly, expectedAssembly)))
+                ExternalPortraitProviders.Remove(providerId);
+    }
+
+    internal static bool TryResolveExternalPortraitProvider(
+        string groupId, string? selection, out string providerId, out Assembly assembly)
+    {
+        if (!string.IsNullOrWhiteSpace(groupId) && !string.IsNullOrWhiteSpace(selection))
+        {
+            lock (ExternalProviderLock)
+                if (ExternalPortraitProviders.TryGetValue(selection, out var e) && e.GroupId.Equals(groupId, StringComparison.OrdinalIgnoreCase))
+                {
+                    providerId = selection;
+                    assembly = e.Assembly;
+                    return true;
+                }
+        }
+        providerId = string.Empty;
+        assembly = null!;
+        return false;
+    }
 
     internal static Callback[] ReadContracts(Assembly assembly)
     {

@@ -34,6 +34,7 @@ public static class RunLoadReadinessAndPortraitTests
     {
         TestAsyncPendingSavedSetupAndRunLoadReadiness();
         TestUnifiedTeammatePortraitsAndVersionedLock();
+        TestExternalNativePortraitProviderRegistry();
         Console.WriteLine("Run load readiness and teammate portrait tests passed.");
     }
 
@@ -689,6 +690,252 @@ public static class RunLoadReadinessAndPortraitTests
         return false;
     }
 
+    private static Texture2D _extNormalTex = null!;
+    private static Texture2D _extOutlineTex = null!;
+    private static bool _extAuthorEnabled = true;
+    private static Dictionary<Resource, string>? _resourcePaths;
+
+    private static bool GetResourcePathStub(Resource __instance, ref string __result)
+    {
+        if (_resourcePaths != null && _resourcePaths.TryGetValue(__instance, out var path))
+        {
+            __result = path;
+            return false;
+        }
+        __result = string.Empty;
+        return false;
+    }
+
+    public static IEnumerable<MethodBase> ExternalTargetMethodsStub()
+    {
+        yield return AccessTools.PropertyGetter(typeof(CharacterModel), nameof(CharacterModel.IconTexture))!;
+        yield return AccessTools.PropertyGetter(typeof(CharacterModel), nameof(CharacterModel.IconOutlineTexture))!;
+    }
+
+    public static void ExternalSoloveyLikePostfix(CharacterModel __instance, ref Texture2D __result)
+    {
+        if (__instance is not Ironclad || __result == null || !_extAuthorEnabled) return;
+        if (!SkinService.GetDisplayedSelection("ironclad").Equals("SoloveyExternalTest", StringComparison.OrdinalIgnoreCase)) return;
+        var path = __result.ResourcePath ?? string.Empty;
+        __result = path.EndsWith("_outline.png", StringComparison.OrdinalIgnoreCase)
+            ? _extOutlineTex
+            : _extNormalTex;
+    }
+
+    private static Assembly BuildFakeTargetMethodsIconAssembly(
+        string assemblyName,
+        MethodInfo targetMethodsMethod,
+        MethodInfo postfixMethod)
+    {
+        var asm = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(assemblyName), AssemblyBuilderAccess.Run);
+        var module = asm.DefineDynamicModule(assemblyName);
+        var tb = module.DefineType($"{assemblyName}.SoloveyLikeTexturePatch",
+            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+        var tm = tb.DefineMethod("TargetMethods", MethodAttributes.Public | MethodAttributes.Static,
+            typeof(IEnumerable<MethodBase>), Type.EmptyTypes);
+        var tmIl = tm.GetILGenerator();
+        tmIl.Emit(OpCodes.Call, targetMethodsMethod);
+        tmIl.Emit(OpCodes.Ret);
+        var pf = tb.DefineMethod("Postfix", MethodAttributes.Public | MethodAttributes.Static, typeof(void),
+            [typeof(CharacterModel), typeof(Texture2D).MakeByRefType()]);
+        pf.DefineParameter(1, ParameterAttributes.None, "__instance");
+        pf.DefineParameter(2, ParameterAttributes.None, "__result");
+        pf.SetCustomAttribute(new CustomAttributeBuilder(typeof(HarmonyPostfix).GetConstructor(Type.EmptyTypes)!, []));
+        var pfIl = pf.GetILGenerator();
+        pfIl.Emit(OpCodes.Ldarg_0);
+        pfIl.Emit(OpCodes.Ldarg_1);
+        pfIl.Emit(OpCodes.Call, postfixMethod);
+        pfIl.Emit(OpCodes.Ret);
+        tb.CreateType();
+        return asm;
+    }
+
+    private static void TestExternalNativePortraitProviderRegistry()
+    {
+        var harmony = new Harmony("sc.tests.external-portrait-registry");
+        var portraitLockHarmony = new Harmony("sc.tests.external-portrait-lock");
+        var previousBaseLoader = SkinService.TryLoadBaseCharacterIconResourceForTests;
+        var previousAssemblyResolver = ContextualSkinControls.TryResolveProviderAssemblyForPortraitTests;
+        var previousConfig = AccessTools.Property(typeof(SkinService), "Config").GetValue(null);
+        var previousCatalog = AccessTools.Property(typeof(SkinService), "Catalog").GetValue(null);
+        var configLoadedField = AccessTools.Field(typeof(SkinService), "_configLoaded");
+        var previousConfigLoaded = configLoadedField.GetValue(null);
+        var previousNetResolver = MultiplayerSkinSync.LoadRunNetServiceResolverForTests;
+        var tempDir = Path.Combine(Path.GetTempPath(), $"sts2sc-ext-portrait-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        PckArchive? gameArchive = null;
+        Assembly? extAsm = null;
+
+        try
+        {
+            _vanillaTex = FakeGodot<Texture2D>();
+            _vanillaOutline = FakeGodot<Texture2D>();
+            _extNormalTex = FakeGodot<Texture2D>();
+            _extOutlineTex = FakeGodot<Texture2D>();
+            _extAuthorEnabled = true;
+            _resourcePaths = new Dictionary<Resource, string>
+            {
+                [_vanillaTex] = "res://images/ui/top_panel/character_icon_ironclad.png",
+                [_vanillaOutline] = "res://images/ui/top_panel/character_icon_ironclad_outline.png",
+                [_extNormalTex] = string.Empty,
+                [_extOutlineTex] = string.Empty
+            };
+            var textureStore = new Dictionary<TextureRect, Texture2D?>();
+            _textureStore = textureStore;
+
+            harmony.Patch(AccessTools.PropertyGetter(typeof(SaveManager), nameof(SaveManager.Instance)),
+                prefix: new HarmonyMethod(typeof(RunLoadReadinessAndPortraitTests), nameof(NoSaveStub)));
+            harmony.Patch(AccessTools.Method(typeof(MultiplayerRunAppearanceStore), nameof(MultiplayerRunAppearanceStore.TryResolveRecordPath)),
+                prefix: new HarmonyMethod(typeof(RunLoadReadinessAndPortraitTests), nameof(NoRecordPathStub)));
+            PatchModLog(harmony, []);
+            harmony.Patch(AccessTools.Method(typeof(GodotObject), nameof(GodotObject.IsInstanceValid), [typeof(GodotObject)]),
+                prefix: new HarmonyMethod(typeof(RunLoadReadinessAndPortraitTests), nameof(IsInstanceValidStub)));
+            harmony.Patch(AccessTools.PropertyGetter(typeof(Resource), nameof(Resource.ResourcePath)),
+                prefix: new HarmonyMethod(typeof(RunLoadReadinessAndPortraitTests), nameof(GetResourcePathStub)));
+            portraitLockHarmony.CreateClassProcessor(typeof(ManualTeammatePortrait)).Patch();
+            harmony.Patch(AccessTools.Method(typeof(TextureRect), nameof(TextureRect.SetTexture), [typeof(Texture2D)]),
+                prefix: new HarmonyMethod(typeof(RunLoadReadinessAndPortraitTests), nameof(SetTextureStub))
+                {
+                    priority = Priority.Last,
+                    after = [portraitLockHarmony.Id]
+                });
+            harmony.Patch(AccessTools.Method(typeof(TextureRect), nameof(TextureRect.GetTexture)),
+                prefix: new HarmonyMethod(typeof(RunLoadReadinessAndPortraitTests), nameof(GetTextureStub)));
+            harmony.Patch(AccessTools.PropertyGetter(typeof(CharacterModel), nameof(CharacterModel.IconTexture)),
+                prefix: new HarmonyMethod(typeof(RunLoadReadinessAndPortraitTests), nameof(GetCharacterIconTextureStub)));
+            harmony.Patch(AccessTools.PropertyGetter(typeof(CharacterModel), nameof(CharacterModel.IconOutlineTexture)),
+                prefix: new HarmonyMethod(typeof(RunLoadReadinessAndPortraitTests), nameof(GetCharacterIconOutlineTextureStub)));
+            harmony.Patch(AccessTools.PropertyGetter(typeof(Node), nameof(Node.Name)),
+                prefix: new HarmonyMethod(typeof(RunLoadReadinessAndPortraitTests), nameof(GetNodeNameStub)));
+            harmony.Patch(AccessTools.Method(typeof(StringName), nameof(StringName.ToString)),
+                prefix: new HarmonyMethod(typeof(RunLoadReadinessAndPortraitTests), nameof(StringNameToStringStub)));
+
+            var gamePckPath = Path.Combine(tempDir, "game_base.pck");
+            PckArchive.Write(gamePckPath, new Dictionary<string, byte[]> { ["res://dummy.txt"] = "ok"u8.ToArray() });
+            gameArchive = PckArchive.Open(gamePckPath);
+            var catalog = CreateCatalog(
+                gameArchive,
+                ("ironclad", ["SoloveyExternalTest", "UnregisteredExternalPack", "RegisteredNoFlagOption"]),
+                ("necrobinder", ["SoloveyExternalTest"]));
+            SetOptionRuntimeProviderFlag(catalog, "ironclad", "SoloveyExternalTest");
+            SetOptionRuntimeProviderFlag(catalog, "ironclad", "UnregisteredExternalPack");
+            SetOptionRuntimeProviderFlag(catalog, "necrobinder", "SoloveyExternalTest");
+            AccessTools.Property(typeof(SkinService), "Catalog").SetValue(null, catalog);
+            var config = new SkinConfig();
+            config.Selections["ironclad"] = SkinCatalog.BaseOptionId;
+            AccessTools.Property(typeof(SkinService), "Config").SetValue(null, config);
+            configLoadedField.SetValue(null, true);
+
+            // Production-exact resolution without portrait test resolver stub.
+            ContextualSkinControls.TryResolveProviderAssemblyForPortraitTests = null;
+            SkinService.TryLoadBaseCharacterIconResourceForTests = (_, path) =>
+                path.Contains("outline", StringComparison.OrdinalIgnoreCase) ? _vanillaOutline : _vanillaTex;
+
+            extAsm = BuildFakeTargetMethodsIconAssembly(
+                "SoloveyExternalTest",
+                typeof(RunLoadReadinessAndPortraitTests).GetMethod(nameof(ExternalTargetMethodsStub), BindingFlags.Static | BindingFlags.Public)!,
+                typeof(RunLoadReadinessAndPortraitTests).GetMethod(nameof(ExternalSoloveyLikePostfix), BindingFlags.Static | BindingFlags.Public)!);
+            CharacterStripPortraits.RegisterExternalPortraitProvider("SoloveyExternalTest", "ironclad", extAsm);
+            CharacterStripPortraits.RegisterExternalPortraitProvider("RegisteredNoFlagOption", "ironclad", extAsm);
+
+            Require(SkinService.ResolveRuntimeProviderForSelection("ironclad", "RegisteredNoFlagOption") == null,
+                "External portrait registration must NOT alter SkinService.ResolveRuntimeProviderForSelection.");
+
+            ResetMultiplayerSyncState();
+            var mpService = CreateMultiplayerNetService(2002UL, NetGameType.Host);
+            MultiplayerSkinSync.LoadRunNetServiceResolverForTests = () => mpService;
+            var ironclad = FakeCharacter<Ironclad>("IRONCLAD");
+            var necro = FakeCharacter<Necrobinder>("NECROBINDER");
+            var runId = MultiplayerSkinSync.TryBuildRunIdentity(1733500400L, "SEED-EXT-01", 2002UL, [1001UL, 2002UL])!;
+            MultiplayerSkinSync.OnMultiplayerRunStarting(runId, mpService, [(1001UL, ironclad), (2002UL, ironclad)], isSavedRun: false);
+            SetTeammateManualSelection(1001UL, "IRONCLAD", "ironclad", "SoloveyExternalTest");
+
+            // 1. Trusted teammate hit: normal icon & outline icon split via _outline.png suffix.
+            var iconRes = ContextualSkinControls.ResolveMultiplayerPlayerPortrait(1001UL, ironclad, ContextualSkinControls.PortraitSlotKind.RunIcon);
+            var outlineRes = ContextualSkinControls.ResolveMultiplayerPlayerPortrait(1001UL, ironclad, ContextualSkinControls.PortraitSlotKind.RunIconOutline);
+            Require(ReferenceEquals(iconRes.Texture, _extNormalTex) && iconRes.ConfirmedOwnership && iconRes.Source == "provider_callback",
+                $"Expected external normal portrait callback, got source={iconRes.Source} confirmed={iconRes.ConfirmedOwnership}.");
+            Require(ReferenceEquals(outlineRes.Texture, _extOutlineTex) && outlineRes.ConfirmedOwnership && outlineRes.Source == "provider_callback",
+                $"Expected external outline portrait callback, got source={outlineRes.Source} confirmed={outlineRes.ConfirmedOwnership}.");
+            Require(!ReferenceEquals(iconRes.Texture, outlineRes.Texture),
+                "External normal icon and outline icon must produce distinct textures.");
+
+            var hudWidget = FakeGodot<TextureRect>();
+            var voteOutlineWidget = FakeGodot<TextureRect>();
+            ContextualSkinControls.ApplyResolvedMultiplayerPortrait(hudWidget, 1001UL, iconRes, ironclad, ContextualSkinControls.PortraitSlotKind.RunIcon);
+            ContextualSkinControls.ApplyResolvedMultiplayerPortrait(voteOutlineWidget, 1001UL, outlineRes, ironclad, ContextualSkinControls.PortraitSlotKind.RunIconOutline);
+            hudWidget.Texture = _vanillaTex;
+            voteOutlineWidget.Texture = _vanillaOutline;
+            Require(ReferenceEquals(hudWidget.Texture, _extNormalTex) && ReferenceEquals(voteOutlineWidget.Texture, _extOutlineTex),
+                "External teammate portraits should be locked against stale vanilla overwrites.");
+
+            // Author switch OFF falls back cleanly to unconfirmed verified_vanilla.
+            _extAuthorEnabled = false;
+            var disabledRes = ContextualSkinControls.ResolveMultiplayerPlayerPortrait(1001UL, ironclad, ContextualSkinControls.PortraitSlotKind.RunIcon);
+            Require(ReferenceEquals(disabledRes.Texture, _vanillaTex) && !disabledRes.ConfirmedOwnership && disabledRes.Source == "verified_vanilla",
+                $"Expected verified_vanilla when author switch disabled, got source={disabledRes.Source}.");
+            _extAuthorEnabled = true;
+
+            // 2. Miss fallback: unregistered option & wrong group both fall back to verified_vanilla.
+            SetTeammateManualSelection(1001UL, "IRONCLAD", "ironclad", "UnregisteredExternalPack");
+            var unregisteredRes = ContextualSkinControls.ResolveMultiplayerPlayerPortrait(1001UL, ironclad, ContextualSkinControls.PortraitSlotKind.RunIcon);
+            Require(ReferenceEquals(unregisteredRes.Texture, _vanillaTex) && !unregisteredRes.ConfirmedOwnership && unregisteredRes.Source == "verified_vanilla",
+                $"Unregistered external option should fall back to verified_vanilla, got {unregisteredRes.Source}.");
+
+            SetTeammateManualSelection(1001UL, "NECROBINDER", "necrobinder", "SoloveyExternalTest");
+            var wrongGroupRes = ContextualSkinControls.ResolveMultiplayerPlayerPortrait(1001UL, necro, ContextualSkinControls.PortraitSlotKind.RunIcon);
+            Require(ReferenceEquals(wrongGroupRes.Texture, _vanillaTex) && !wrongGroupRes.ConfirmedOwnership && wrongGroupRes.Source == "verified_vanilla",
+                $"Group mismatch must not match ironclad external entry, got {wrongGroupRes.Source}.");
+
+            // 3. Untrusted / unscoped seats must NOT query ExternalPortraitProviders (even when local config selects SoloveyExternalTest).
+            config.Selections["ironclad"] = "SoloveyExternalTest";
+            var unscopedDirect = ContextualSkinControls.ResolveScopedCharacterPortrait(ironclad, ContextualSkinControls.PortraitSlotKind.RunIcon, isScopedOrTeammate: false);
+            Require(unscopedDirect.Source != "provider_callback" && !ReferenceEquals(unscopedDirect.Texture, _extNormalTex),
+                "Unscoped ResolveScopedCharacterPortrait must NOT consult ExternalPortraitProviders.");
+            var rogueNetRes = ContextualSkinControls.ResolveMultiplayerPlayerPortrait(9999UL, ironclad, ContextualSkinControls.PortraitSlotKind.RunIcon);
+            Require(rogueNetRes.Source != "provider_callback" && !ReferenceEquals(rogueNetRes.Texture, _extNormalTex),
+                "Untrusted/non-roster NetId must NOT consult ExternalPortraitProviders.");
+
+            // Local seat keeps native getter fallback (no ExternalPortraitProviders interception).
+            var localFallbackTex = FakeGodot<Texture2D>();
+            _localUnscopedIcon = localFallbackTex;
+            var localRes = ContextualSkinControls.ResolveMultiplayerPlayerPortrait(2002UL, ironclad, ContextualSkinControls.PortraitSlotKind.RunIcon);
+            Require(ReferenceEquals(localRes.Texture, localFallbackTex) && localRes.Source == "local_unscoped_fallback",
+                $"Local seat must keep native fallback path, got source={localRes.Source}.");
+
+            // After unregistering, teammate reverts to verified_vanilla.
+            SetTeammateManualSelection(1001UL, "IRONCLAD", "ironclad", "SoloveyExternalTest");
+            CharacterStripPortraits.UnregisterExternalPortraitProvider("SoloveyExternalTest", extAsm);
+            var afterUnregister = ContextualSkinControls.ResolveMultiplayerPlayerPortrait(1001UL, ironclad, ContextualSkinControls.PortraitSlotKind.RunIcon);
+            Require(ReferenceEquals(afterUnregister.Texture, _vanillaTex) && !afterUnregister.ConfirmedOwnership && afterUnregister.Source == "verified_vanilla",
+                $"After unregistration teammate must fall back to verified_vanilla, got {afterUnregister.Source}.");
+        }
+        finally
+        {
+            if (extAsm != null)
+            {
+                CharacterStripPortraits.UnregisterExternalPortraitProvider("SoloveyExternalTest", extAsm);
+                CharacterStripPortraits.UnregisterExternalPortraitProvider("RegisteredNoFlagOption", extAsm);
+            }
+            _localUnscopedIcon = null;
+            _localUnscopedOutline = null;
+            _resourcePaths = null;
+            _textureStore = null;
+            _capturedModLogs = null;
+            portraitLockHarmony.UnpatchAll(portraitLockHarmony.Id);
+            harmony.UnpatchAll(harmony.Id);
+            SkinService.TryLoadBaseCharacterIconResourceForTests = previousBaseLoader;
+            ContextualSkinControls.TryResolveProviderAssemblyForPortraitTests = previousAssemblyResolver;
+            AccessTools.Property(typeof(SkinService), "Config").SetValue(null, previousConfig);
+            AccessTools.Property(typeof(SkinService), "Catalog").SetValue(null, previousCatalog);
+            configLoadedField.SetValue(null, previousConfigLoaded);
+            MultiplayerSkinSync.LoadRunNetServiceResolverForTests = previousNetResolver;
+            ResetMultiplayerSyncState();
+            gameArchive?.Dispose();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     public static bool AuthorAIconPrefix(CharacterModel __instance, ref Texture2D __result)
     {
         if (__instance is Necrobinder)
@@ -906,6 +1153,13 @@ public static class RunLoadReadinessAndPortraitTests
             [canonicalPath] = asset
         };
         group.Options[idx] = option with { Assets = assets };
+    }
+
+    private static void SetOptionRuntimeProviderFlag(SkinCatalog catalog, string groupId, string optionId)
+    {
+        var group = catalog.Groups.Single(g => g.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase));
+        var idx = group.Options.FindIndex(o => o.Id.Equals(optionId, StringComparison.OrdinalIgnoreCase));
+        group.Options[idx] = group.Options[idx] with { IsRuntimeProvider = true };
     }
 
     private static void MarkOptionAsRuntimeProvider(SkinCatalog catalog, string groupId, string optionId)

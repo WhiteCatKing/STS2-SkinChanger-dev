@@ -46,21 +46,38 @@ internal partial class CharacterAppearanceScreen
             yield return new(kind, rect, 0, _ => SelectCreatureTarget(creature, rect.GetCenter()));
         }
 
-        var shopPlayer = MerchantRuntimeAppearance.GetLocalPlayerVisual();
-        if (_player != null && shopPlayer != null && GodotObject.IsInstanceValid(shopPlayer) &&
-            shopPlayer.IsVisibleInTree() && ContextualSkinControls.FindGroup(
-                _player.Character.Id.Entry, _player.Character.GetType().Name) != null &&
-            _dragSurface.TryGetNode2DTargetRect(shopPlayer,
-                new Rect2(-190f, -450f, 380f, 520f), out var playerRect))
+        foreach (var (shopPlayerOwner, shopPlayer) in MerchantRuntimeAppearance.EnumerateSelectablePlayerVisuals(_player))
+        {
+            var isLocalOwner = _player != null && shopPlayerOwner.NetId == _player.NetId;
+            if (!GodotObject.IsInstanceValid(shopPlayer) || !shopPlayer.IsVisibleInTree() ||
+                (!isLocalOwner && !MultiplayerSkinSync.CanEditSkinForPlayer(shopPlayerOwner)) ||
+                ContextualSkinControls.FindGroup(
+                    shopPlayerOwner.Character.Id.Entry, shopPlayerOwner.Character.GetType().Name) == null ||
+                !_dragSurface.TryGetNode2DTargetRect(shopPlayer,
+                    new Rect2(-190f, -450f, 380f, 520f), out var playerRect))
+                continue;
+            var ownerCopy = shopPlayerOwner;
+            var visualCopy = shopPlayer;
+            var rectCenter = playerRect.GetCenter();
             yield return new(AppearanceTargetKind.Character, playerRect, 1,
-                _ => SelectShopPlayerTarget(shopPlayer, playerRect.GetCenter()));
+                _ => SelectShopPlayerTarget(visualCopy, rectCenter, ownerCopy));
+        }
 
-        if (_player != null && RoomPlayerAppearance.GetVisual(_player) is { } roomPlayer &&
-            roomPlayer.IsVisibleInTree() && ContextualSkinControls.FindGroup(
-                _player.Character.Id.Entry, _player.Character.GetType().Name) != null &&
-            _dragSurface.TryGetCanvasRect(RoomPlayerAppearance.GetBounds(roomPlayer), 8f, out var roomPlayerRect))
+        foreach (var (roomPlayerOwner, roomPlayer) in RoomPlayerAppearance.EnumerateSelectableRoomPlayerVisuals(_player))
+        {
+            var isLocalOwner = _player != null && roomPlayerOwner.NetId == _player.NetId;
+            if (!GodotObject.IsInstanceValid(roomPlayer) || !roomPlayer.IsVisibleInTree() ||
+                (!isLocalOwner && !MultiplayerSkinSync.CanEditSkinForPlayer(roomPlayerOwner)) ||
+                ContextualSkinControls.FindGroup(
+                    roomPlayerOwner.Character.Id.Entry, roomPlayerOwner.Character.GetType().Name) == null ||
+                !_dragSurface.TryGetCanvasRect(RoomPlayerAppearance.GetBounds(roomPlayer), 8f, out var roomPlayerRect))
+                continue;
+            var ownerCopy = roomPlayerOwner;
+            var visualCopy = roomPlayer;
+            var rectCenter = roomPlayerRect.GetCenter();
             yield return new(AppearanceTargetKind.Character, roomPlayerRect, 1,
-                _ => SelectShopPlayerTarget(roomPlayer, roomPlayerRect.GetCenter()));
+                _ => SelectShopPlayerTarget(visualCopy, rectCenter, ownerCopy));
+        }
 
         var room = NMerchantRoom.Instance;
         var merchantGroup = room == null ? MerchantRuntimeAppearance.GroupId :

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Assets;
@@ -6,10 +7,14 @@ using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.TreasureRelicPicking;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Events.Custom;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
+using STS2SkinChanger.Ui;
 
 namespace STS2SkinChanger.Core;
 
@@ -64,7 +69,7 @@ internal static class MultiplayerMerchantPlayerVisualIsolationPatch
                 }
 
                 var player = ____players[playerIndex];
-                var merchantAnimPath = player.Character.MerchantAnimPath;
+                var merchantAnimPath = RoomAnimPathWindow.ResolveMerchantAnimPath(player);
                 using var scope = MultiplayerSkinSync.BeginPlayerRuntimeScope(
                     player,
                     merchantAnimPath);
@@ -76,6 +81,9 @@ internal static class MultiplayerMerchantPlayerVisualIsolationPatch
                     .GetScene(merchantAnimPath)
                     .Instantiate<NMerchantCharacter>(PackedScene.GenEditState.Disabled);
                 RemoteRoomSceneLease.RestoreCanonicalSceneFilePathIfNeeded(visual, merchantAnimPath, sceneLease);
+                ModLog.Info(
+                    $"多人商店角色创建: netId={player.NetId}, scenePath={merchantAnimPath}, " +
+                    $"nodeScene={RedHoodCompanionCompat.SafeNodeText(visual, n => n.SceneFilePath)}, parent={RedHoodCompanionCompat.SafeNodeText(____characterContainer, n => n.Name.ToString())}");
                 RedHoodCompanionCompat.BindMerchantOwner(visual, player);
                 using var appearanceOwner = CznPresentationBridge.BeginNonCombatOwnerScope(player, visual);
                 ____characterContainer.AddChildSafely(visual);
@@ -92,6 +100,99 @@ internal static class MultiplayerMerchantPlayerVisualIsolationPatch
         }
 
         return false;
+    }
+}
+
+/// <summary>
+/// Narrow transpiler on <c>NFakeMerchant.AfterRoomIsLoaded</c>: preserves the native loop, layout,
+/// dimming, welcome dialogue, and other mods' patches while intercepting only the per-player
+/// <c>player.Character.CreateVisuals()</c> call site to establish per-seat scoping, scene leases,
+/// owner-aware visual finalization, and creation ledger recording.
+/// </summary>
+[HarmonyPatch]
+internal static class MultiplayerFakeMerchantPlayerVisualIsolationPatch
+{
+    private static readonly MethodInfo? PlayerCharacterGetter =
+        AccessTools.PropertyGetter(typeof(Player), nameof(Player.Character));
+    private static readonly MethodInfo? CharacterCreateVisualsMethod =
+        AccessTools.Method(typeof(CharacterModel), nameof(CharacterModel.CreateVisuals), Type.EmptyTypes);
+    private static readonly MethodInfo? ReplacementHelperMethod =
+        AccessTools.Method(
+            typeof(RoomPlayerAppearance),
+            nameof(RoomPlayerAppearance.CreateFakeMerchantPlayerVisualForRoom),
+            [typeof(Player), typeof(NFakeMerchant)]);
+
+    private static MethodBase TargetMethod() =>
+        AccessTools.Method(typeof(NFakeMerchant), "AfterRoomIsLoaded") ??
+        throw new MissingMethodException(typeof(NFakeMerchant).FullName, "AfterRoomIsLoaded");
+
+    [HarmonyTranspiler]
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) =>
+        TranspileAfterRoomIsLoaded(instructions, out _);
+
+    internal static List<CodeInstruction> TranspileAfterRoomIsLoaded(
+        IEnumerable<CodeInstruction> instructions,
+        out int matchCount)
+    {
+        var original = instructions.ToList();
+        matchCount = 0;
+        if (PlayerCharacterGetter == null || CharacterCreateVisualsMethod == null || ReplacementHelperMethod == null)
+        {
+            ModLog.Warn("[假商人席位] 调用点不匹配：NFakeMerchant.AfterRoomIsLoaded 反射目标缺失，保留原方法。");
+            return original;
+        }
+
+        var matchedIndex = -1;
+        for (var i = 0; i + 1 < original.Count; i++)
+        {
+            var first = original[i];
+            var second = original[i + 1];
+            if ((first.opcode == OpCodes.Callvirt || first.opcode == OpCodes.Call) &&
+                Equals(first.operand, PlayerCharacterGetter) &&
+                (second.opcode == OpCodes.Callvirt || second.opcode == OpCodes.Call) &&
+                Equals(second.operand, CharacterCreateVisualsMethod))
+            {
+                matchCount++;
+                if (matchedIndex < 0)
+                {
+                    matchedIndex = i;
+                }
+            }
+        }
+
+        if (matchCount != 1 || matchedIndex < 0)
+        {
+            ModLog.Warn(
+                $"[假商人席位] 调用点不匹配：NFakeMerchant.AfterRoomIsLoaded 匹配到 {matchCount} 处 Player.Character.CreateVisuals（预期 1 处），保留原方法。");
+            return original;
+        }
+
+        var matchedFirst = original[matchedIndex];
+        var matchedSecond = original[matchedIndex + 1];
+        if (matchedFirst.blocks.Count > 0 || matchedSecond.labels.Count > 0 || matchedSecond.blocks.Count > 0)
+        {
+            ModLog.Warn(
+                "[假商人席位] 调用点不匹配：唯一候选包含异常块边界或第二条指令带标签，保留原方法。");
+            return original;
+        }
+
+        var result = new List<CodeInstruction>(original.Count);
+        for (var i = 0; i < original.Count; i++)
+        {
+            if (i == matchedIndex)
+            {
+                var loadRoom = new CodeInstruction(OpCodes.Ldarg_0);
+                loadRoom.labels.AddRange(original[i].labels);
+                result.Add(loadRoom);
+                result.Add(new CodeInstruction(OpCodes.Call, ReplacementHelperMethod));
+                i++; // Consume the paired CharacterModel.CreateVisuals call.
+                continue;
+            }
+
+            result.Add(original[i]);
+        }
+
+        return result;
     }
 }
 
@@ -185,44 +286,64 @@ internal static class MultiplayerRestSiteCreateScopePatch
     [HarmonyPriority(Priority.First)]
     private static void Prefix(Player player, out IDisposable? __state)
     {
-        var path = player.Character.RestSiteAnimPath;
-        __state = new RoomScope(
-            MultiplayerSkinSync.BeginPlayerRuntimeScope(player, path),
-            RemoteRoomSceneLease.Begin(player, path, "火堆"),
-            path);
+        var useWindow = RoomAnimPathWindow.ShouldUseMultiplayerRoomPathWindow(player.RunState?.Players);
+        var selectionScope = useWindow ? MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, player.Character) : null;
+        var pathWindow = useWindow ? RoomAnimPathWindow.Begin(player) : null;
+        IDisposable? playerScope = null;
+        try
+        {
+            var path = player.Character.RestSiteAnimPath;
+            playerScope = MultiplayerSkinSync.BeginPlayerRuntimeScope(player, path);
+            __state = new RoomScope(
+                playerScope,
+                RemoteRoomSceneLease.Begin(player, path, "火堆"),
+                path, pathWindow, selectionScope, useWindow ? player : null);
+        }
+        catch { playerScope?.Dispose(); pathWindow?.Dispose(); selectionScope?.Dispose(); throw; }
     }
 
     [HarmonyPostfix]
     [HarmonyPriority(Priority.First)]
     private static void Postfix(NRestSiteCharacter? __result, IDisposable? __state)
     {
-        if (__state is RoomScope roomScope)
-        {
-            RemoteRoomSceneLease.RestoreCanonicalSceneFilePathIfNeeded(
-                __result,
-                roomScope.ScenePath,
-                roomScope.SceneLease);
-        }
+        if (__state is not RoomScope roomScope) return;
+        RemoteRoomSceneLease.RestoreCanonicalSceneFilePathIfNeeded(__result, roomScope.ScenePath, roomScope.SceneLease);
+        if (roomScope.Player is { } createdPlayer)
+            ModLog.Info($"多人火堆角色创建: netId={createdPlayer.NetId}, scenePath={roomScope.ScenePath}, nodeScene={RedHoodCompanionCompat.SafeNodeText(__result, n => n.SceneFilePath)}");
     }
 
-    private static Exception? Finalizer(Exception? __exception, IDisposable? __state)
-    {
-        __state?.Dispose();
-        return __exception;
-    }
+    private static Exception? Finalizer(Exception? __exception, IDisposable? __state) { __state?.Dispose(); return __exception; }
 
     /// <summary>Disposes the player scope first, then restores the shared scene cache entry.</summary>
-    internal sealed class RoomScope(IDisposable? playerScope, IDisposable? sceneLease, string? scenePath = null) : IDisposable
+    internal sealed class RoomScope(IDisposable? playerScope, IDisposable? sceneLease, string? scenePath = null,
+        IDisposable? pathWindow = null, IDisposable? selectionScope = null, Player? player = null) : IDisposable
     {
         internal RemoteRoomSceneLease? SceneLease => sceneLease as RemoteRoomSceneLease;
         internal string? ScenePath => scenePath;
-
-        public void Dispose()
-        {
-            playerScope?.Dispose();
-            sceneLease?.Dispose();
-        }
+        internal Player? Player => player;
+        public void Dispose() { playerScope?.Dispose(); sceneLease?.Dispose(); pathWindow?.Dispose(); selectionScope?.Dispose(); }
     }
+}
+
+internal static class RoomAnimPathWindow
+{
+    [ThreadStatic]
+    private static Player? _activeOwner;
+    internal static Player? ActiveOwner => _activeOwner;
+
+    internal static bool ShouldUseMultiplayerRoomPathWindow(IReadOnlyCollection<Player>? players) =>
+        players is { Count: > 1 } && !MultiplayerMerchantPlayerVisualIsolationPatch.RequiresNativeCharacterCreation(players);
+
+    internal static IDisposable Begin(Player player) { var prev = _activeOwner; _activeOwner = player; return new RestoreScope(prev); }
+
+    internal static string ResolveMerchantAnimPath(Player player)
+    {
+        using var selectionScope = MultiplayerSkinSync.BeginPlayerSelectionScopeForCharacter(player.NetId, player.Character);
+        using var pathWindow = Begin(player);
+        return player.Character.MerchantAnimPath;
+    }
+
+    private sealed class RestoreScope(Player? previous) : IDisposable { public void Dispose() => _activeOwner = previous; }
 }
 
 // Create loads the packed scene, while _Ready resolves its deferred skeletons, materials and

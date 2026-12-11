@@ -13,6 +13,8 @@ namespace STS2SkinChanger.Catalog;
 internal sealed partial class SkinCatalog : IDisposable
 {
     public const string BaseOptionId = "__base__";
+    private static readonly IReadOnlySet<string> EmptyStringSet =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     // Game ownership, not provider identity: unrelated creatures from the same skin pack
     // must remain independent. Add other actual owner/companion relationships here.
     private static readonly (string Owner, string Companion)[] CompanionGroups =
@@ -115,6 +117,7 @@ internal sealed partial class SkinCatalog : IDisposable
     private readonly IReadOnlyDictionary<string, ResourceFile> _passthroughLocalizationFiles;
     private readonly IReadOnlySet<string> _fullRuntimeProviders;
     private readonly IReadOnlySet<string> _directCharacterRuntimeProviders;
+    private readonly IReadOnlySet<string> _noPckDirectCharacterRuntimeProviders;
     private readonly IReadOnlySet<string> _scopedMonsterRuntimeProviders;
     private readonly IReadOnlySet<string> _interactiveRuntimeProviders;
     private readonly IReadOnlySet<string> _instanceAnimationProviders;
@@ -144,6 +147,7 @@ internal sealed partial class SkinCatalog : IDisposable
         IReadOnlyList<CardSkinGroup> cardGroups,
         IReadOnlyList<CardSkinOption> pckCardOptions,
         IReadOnlyList<SkinModDescriptor> mods,
+        IReadOnlySet<string> noPckDirectCharacterRuntimeProviders,
         Lazy<GlobalWriteProtection> globalWriteProtection)
     {
         _gameArchive = gameArchive;
@@ -361,6 +365,9 @@ internal sealed partial class SkinCatalog : IDisposable
             .SelectMany(group => group.Options)
             .Where(option => option.IsDirectCharacterRuntimeProvider)
             .Select(option => option.EffectiveProviderId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _noPckDirectCharacterRuntimeProviders = noPckDirectCharacterRuntimeProviders
+            .Where(providerId => _directCharacterRuntimeProviders.Contains(providerId))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         // Card ownership and runtime behaviour are two independent concerns. A character skin can
@@ -780,11 +787,17 @@ internal sealed partial class SkinCatalog : IDisposable
                 importedToSource,
                 IsAnimationRemap));
 
+            var noPckCosmeticMods = new List<SkinModDescriptor>();
             foreach (var mod in modList)
             {
                 if (IndependentFoolSkinContract.Matches(mod) && !IsGameCharacterGroup("fool", baselineIndexes)) continue;
                 if (mod.PckPath == null || !File.Exists(mod.PckPath))
                 {
+                    if (!mod.AffectsGameplay && mod.HasDll)
+                    {
+                        noPckCosmeticMods.Add(mod);
+                    }
+
                     continue;
                 }
 
@@ -809,7 +822,18 @@ internal sealed partial class SkinCatalog : IDisposable
                 }
             }
 
-            var groups = BuildGroups(cosmeticIndexes, baselineIndexes);
+            IReadOnlySet<string> modCharacterProviderIds = noPckCosmeticMods.Count > 0
+                ? ScanModCharacterSkins(modList)
+                    .Select(skin => skin.ProviderId)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase)
+                : EmptyStringSet;
+            var noPckDirectCharacterRuntimeProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var groups = BuildGroups(
+                cosmeticIndexes,
+                baselineIndexes,
+                noPckCosmeticMods,
+                modCharacterProviderIds,
+                noPckDirectCharacterRuntimeProviders);
             if (baselineIndexes[0].TryBuildAsset("res://scenes/creature_visuals/wuppy.tscn") != null &&
                 cosmeticIndexes.Concat(baselineIndexes).FirstOrDefault(index =>
                     index.Mod.HasDll && index.Mod.ResourceNamespaceId == WhaleGirlWuppyCompat.ProviderId &&
@@ -831,6 +855,7 @@ internal sealed partial class SkinCatalog : IDisposable
                 cardGroups,
                 pckCardOptions,
                 modList.Where(mod => !excludedPacks.Contains(mod.Id)).ToList(),
+                noPckDirectCharacterRuntimeProviders,
                 globalWriteProtection);
             catalog.SortGroupsAndOptions();
             return catalog;
@@ -1076,6 +1101,19 @@ internal sealed partial class SkinCatalog : IDisposable
                             $"未按皮肤接管 {mod.Name ?? mod.Id}：它把外观接在角色模型的骨架路径上" +
                             "（BodySkeletonDataPath/NonCombatBodySkeletonPaths），包里没有可覆盖的角色场景；" +
                             "按皮肤接管只会让游戏继续显示原皮。已交回游戏原加载器，其 DLL 与 PCK 按作者原意完整加载。");
+                    }
+
+                    if (!handBackToGameLoader)
+                    {
+                        var explicitNoPckTargets = ResolveNoPckExplicitDirectCharacterTargets(
+                            mod,
+                            knownCharacterGroupIds,
+                            modCharacterProviderIds);
+                        if (explicitNoPckTargets.Count > 0)
+                        {
+                            visualGroups = Math.Max(visualGroups, explicitNoPckTargets.Count);
+                            servedGroupIds.AddRange(explicitNoPckTargets);
+                        }
                     }
 
                     if (!handBackToGameLoader && mod.HasDll && visualGroups == 0 && cardAssets == 0 && cardPresentations == 0 &&
@@ -2092,6 +2130,12 @@ internal sealed partial class SkinCatalog : IDisposable
     public bool ProviderUsesDirectCharacterRuntime(string optionId) =>
         _directCharacterRuntimeProviders.Contains(ResolveVisualProviderId(optionId));
 
+    public bool ProviderUsesNoPckDirectCharacterRuntime(string optionId) =>
+        _noPckDirectCharacterRuntimeProviders.Contains(ResolveVisualProviderId(optionId));
+
+    internal IReadOnlySet<string> NoPckDirectCharacterRuntimeProviders =>
+        _noPckDirectCharacterRuntimeProviders;
+
     public IReadOnlySet<string> GetSelectedDirectCharacterRuntimeProviders(
         IReadOnlyDictionary<string, string> selections) =>
         _directCharacterRuntimeProviders
@@ -2463,7 +2507,14 @@ internal sealed partial class SkinCatalog : IDisposable
     public IReadOnlyDictionary<string, string> BuildVisualSelectionTransaction(
         string groupId,
         string optionId,
-        IReadOnlyDictionary<string, string> selections)
+        IReadOnlyDictionary<string, string> selections) =>
+        BuildVisualSelectionTransaction(groupId, optionId, selections, emitAuditLog: true);
+
+    internal IReadOnlyDictionary<string, string> BuildVisualSelectionTransaction(
+        string groupId,
+        string optionId,
+        IReadOnlyDictionary<string, string> selections,
+        bool emitAuditLog)
     {
         var updates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (IsMerchantAppearanceGroup(groupId) || CultistHurtSkin.IsIndividualGroup(groupId))
@@ -2488,6 +2539,7 @@ internal sealed partial class SkinCatalog : IDisposable
                 !providerId.Equals(requestedProviderId, StringComparison.OrdinalIgnoreCase))
             .Cast<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase);
+        List<(string OwnedGroupId, string DisplacedProviderId)>? displacedAuditEntries = null;
         foreach (var displacedProviderId in displacedProviders)
         {
             foreach (var ownedGroupId in GetFullRuntimeProviderGroups(displacedProviderId))
@@ -2502,11 +2554,14 @@ internal sealed partial class SkinCatalog : IDisposable
                     SelectionUsesProvider(ownedGroupId, selectedId, displacedProviderId))
                 {
                     // 全量运行时提供者是原子选择：被接管的提供者必须在它拥有的每个分组退回，
-                    // 否则它的激活门槛（所有分组同时选中）永远满足不了。这条日志是玩家反馈
-                    // “调一个分组、另一个分组跟着还原”时的唯一线索。
-                    ModLog.Info(
-                        $"分组 {ownedGroupId} 的皮肤 {displacedProviderId} 被 {requestedProviderId} 接管，退回原版。触发分组：{groupId}。");
+                    // 否则它的激活门槛（所有分组同时选中）永远满足不了。同分组自身替换随后会
+                    // 被 updates[groupId] = optionId 覆写，因此只记录非触发分组的真实退回日志。
                     updates[ownedGroupId] = BaseOptionId;
+                    if (emitAuditLog && !ownedGroupId.Equals(groupId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        displacedAuditEntries ??= [];
+                        displacedAuditEntries.Add((ownedGroupId, displacedProviderId));
+                    }
                 }
             }
         }
@@ -2533,9 +2588,25 @@ internal sealed partial class SkinCatalog : IDisposable
                             StringComparison.OrdinalIgnoreCase));
                 if (ownedOption != null)
                 {
-                    ModLog.Info(
-                        $"全量运行时提供者 {requestedProviderId} 同步应用到分组 {ownedGroupId}（选择 {groupId} 时）。");
+                    if (emitAuditLog)
+                    {
+                        ModLog.Info(
+                            $"全量运行时提供者 {requestedProviderId} 同步应用到分组 {ownedGroupId}（选择 {groupId} 时）。");
+                    }
                     updates[ownedGroupId] = ownedOption.Id;
+                }
+            }
+        }
+
+        if (displacedAuditEntries != null)
+        {
+            foreach (var (ownedGroupId, displacedProviderId) in displacedAuditEntries)
+            {
+                if (updates.TryGetValue(ownedGroupId, out var finalOptionId) &&
+                    finalOptionId.Equals(BaseOptionId, StringComparison.OrdinalIgnoreCase))
+                {
+                    ModLog.Info(
+                        $"分组 {ownedGroupId} 的皮肤 {displacedProviderId} 被 {requestedProviderId} 接管，退回原版。触发分组：{groupId}。");
                 }
             }
         }
@@ -6844,7 +6915,20 @@ internal sealed partial class SkinCatalog : IDisposable
 
     private static IReadOnlyList<SkinGroup> BuildGroups(
         IEnumerable<PckResourceIndex> cosmeticIndexes,
-        IEnumerable<PckResourceIndex>? baselineIndexes = null)
+        IEnumerable<PckResourceIndex>? baselineIndexes = null) =>
+        BuildGroups(
+            cosmeticIndexes,
+            baselineIndexes,
+            [],
+            EmptyStringSet,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+    private static IReadOnlyList<SkinGroup> BuildGroups(
+        IEnumerable<PckResourceIndex> cosmeticIndexes,
+        IEnumerable<PckResourceIndex>? baselineIndexes,
+        IReadOnlyList<SkinModDescriptor> noPckCosmeticMods,
+        IReadOnlySet<string> modCharacterProviderIds,
+        ISet<string> noPckDirectCharacterRuntimeProviders)
     {
         var indexes = cosmeticIndexes.ToArray();
         var baselines = (baselineIndexes ?? []).ToArray();
@@ -6976,6 +7060,30 @@ internal sealed partial class SkinCatalog : IDisposable
             indexes,
             groups,
             knownCharacterGroupIds);
+        if (knownCharacterGroupIds.Count > 0)
+        {
+            foreach (var mod in noPckCosmeticMods)
+            {
+                var targets = ResolveNoPckExplicitDirectCharacterTargets(
+                    mod,
+                    knownCharacterGroupIds,
+                    modCharacterProviderIds);
+                if (targets.Count == 0)
+                {
+                    continue;
+                }
+
+                noPckDirectCharacterRuntimeProviders.Add(mod.Id);
+                foreach (var targetGroupId in targets)
+                {
+                    AddOrMarkDirectCharacterRuntimeOption(
+                        groups,
+                        targetGroupId,
+                        mod.Id,
+                        mod.Name);
+                }
+            }
+        }
         foreach (var index in indexes)
         {
             if (knownGroupIds.Contains("osty") && TomJerryOstyCompat.FindActor(index) is { } tom)
@@ -7185,6 +7293,36 @@ internal sealed partial class SkinCatalog : IDisposable
         }
     }
 
+    private static IReadOnlyList<string> ResolveNoPckExplicitDirectCharacterTargets(
+        SkinModDescriptor mod,
+        IReadOnlySet<string> knownCharacterGroupIds,
+        IReadOnlySet<string> modCharacterProviderIds)
+    {
+        if (mod.AffectsGameplay ||
+            !mod.HasDll ||
+            mod.RootPath == null ||
+            knownCharacterGroupIds.Count == 0 ||
+            (mod.PckPath != null && File.Exists(mod.PckPath)) ||
+            IndependentFoolSkinContract.Matches(mod) ||
+            modCharacterProviderIds.Contains(mod.Id) ||
+            FrameworkCompatibilityLayer.IsKnownFrameworkHost(mod.Id) ||
+            STS2SkinChanger.Core.ProviderGameplayContentPolicy.DefinesNewContent(
+                mod.RootPath,
+                mod.ResourceNamespaceId) ||
+            AppliesSkeletonThroughCharacterModel(mod) ||
+            LooksLikeAssetPipelineTool(mod) ||
+            !LooksLikeDllSkinProvider(mod) ||
+            !ReplacesCharacterVisualsAtRuntime(mod))
+        {
+            return [];
+        }
+
+        return DirectCharacterRuntimeTargetScanner
+            .ScanPrimaryExplicitConstants(mod.RootPath, mod.ResourceNamespaceId, knownCharacterGroupIds)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
     private static void AddDirectCharacterRuntimeProviderOptions(
         IReadOnlyCollection<PckResourceIndex> indexes,
         IDictionary<string, SkinGroup> groups,
@@ -7211,38 +7349,51 @@ internal sealed partial class SkinCatalog : IDisposable
                 knownCharacterGroupIds);
             foreach (var targetGroupId in targetGroupIds)
             {
-                if (!groups.TryGetValue(targetGroupId, out var group))
-                {
-                    group = new SkinGroup(targetGroupId, DisplayName(targetGroupId));
-                    groups.Add(targetGroupId, group);
-                }
-
-                var existingIndex = group.Options.FindIndex(option =>
-                    option.Id.Equals(index.Mod.Id, StringComparison.OrdinalIgnoreCase));
-                if (existingIndex >= 0)
-                {
-                    group.Options[existingIndex] = group.Options[existingIndex] with
-                    {
-                        IsRuntimeProvider = true,
-                        IsDirectCharacterRuntimeProvider = true,
-                        IsCharacterIconOnly = false
-                    };
-                    continue;
-                }
-
-                // Some full character skins never replace a canonical game resource. Their DLL
-                // hides the stock model and instantiates a private scene in combat, character
-                // select, shops and rest sites. Keep an explicit zero-asset option so selection
-                // still mounts the complete provider PCK and activates its original presentation
-                // callbacks only for the declared target character.
-                group.Options.Add(new SkinOption(
+                AddOrMarkDirectCharacterRuntimeOption(
+                    groups,
+                    targetGroupId,
                     index.Mod.Id,
-                    index.Mod.Name,
-                    new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase),
-                    IsRuntimeProvider: true,
-                    IsDirectCharacterRuntimeProvider: true));
+                    index.Mod.Name);
             }
         }
+    }
+
+    private static void AddOrMarkDirectCharacterRuntimeOption(
+        IDictionary<string, SkinGroup> groups,
+        string targetGroupId,
+        string optionId,
+        string optionName)
+    {
+        if (!groups.TryGetValue(targetGroupId, out var group))
+        {
+            group = new SkinGroup(targetGroupId, DisplayName(targetGroupId));
+            groups.Add(targetGroupId, group);
+        }
+
+        var existingIndex = group.Options.FindIndex(option =>
+            option.Id.Equals(optionId, StringComparison.OrdinalIgnoreCase));
+        if (existingIndex >= 0)
+        {
+            group.Options[existingIndex] = group.Options[existingIndex] with
+            {
+                IsRuntimeProvider = true,
+                IsDirectCharacterRuntimeProvider = true,
+                IsCharacterIconOnly = false
+            };
+            return;
+        }
+
+        // Some full character skins never replace a canonical game resource. Their DLL
+        // hides the stock model and instantiates a private scene in combat, character
+        // select, shops and rest sites. Keep an explicit zero-asset option so selection
+        // still mounts the complete provider PCK (if present) and activates its original
+        // presentation callbacks only for the declared target character.
+        group.Options.Add(new SkinOption(
+            optionId,
+            optionName,
+            new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase),
+            IsRuntimeProvider: true,
+            IsDirectCharacterRuntimeProvider: true));
     }
 
     private static IReadOnlyDictionary<string, GroupIdentity> BuildManagedMonsterAssetGroups(

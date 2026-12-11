@@ -12,6 +12,8 @@ internal static class DirectCharacterRuntimeTargetScanner
     private static readonly object CacheSync = new();
     private static readonly Dictionary<string, ScannerCacheEntry> Cache =
         new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, ScannerCacheEntry> ExplicitConstantCache =
+        new(StringComparer.OrdinalIgnoreCase);
     private static readonly IReadOnlyDictionary<ushort, OpCode> OpCodesByValue =
         typeof(OpCodes).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
             .Where(field => field.FieldType == typeof(OpCode))
@@ -48,6 +50,126 @@ internal static class DirectCharacterRuntimeTargetScanner
         }
 
         return targets;
+    }
+
+    /// <summary>
+    /// Reads ONLY string-literal constant fields on the resolved primary Mod DLL itself
+    /// (no dependency-DLL fallback, no static assignment IL scan, no SkinPath dispatcher literals).
+    /// </summary>
+    public static IReadOnlySet<string> ScanPrimaryExplicitConstants(
+        string? providerRoot,
+        string providerId,
+        IEnumerable<string> knownCharacterGroupIds)
+    {
+        if (string.IsNullOrWhiteSpace(providerRoot) || string.IsNullOrWhiteSpace(providerId))
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        string primaryAssembly;
+        try
+        {
+            primaryAssembly = SkinPackagePaths.Resolve(providerRoot, providerId, ".dll");
+            if (!File.Exists(primaryAssembly))
+            {
+                return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        try
+        {
+            var info = new FileInfo(primaryAssembly);
+            if (!info.Exists || info.Length <= 0)
+            {
+                return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            IReadOnlyList<(string FieldName, string Value)> declarations;
+            lock (CacheSync)
+            {
+                if (ExplicitConstantCache.TryGetValue(primaryAssembly, out var cached) &&
+                    cached.Length == info.Length &&
+                    cached.LastWriteTimeUtc == info.LastWriteTimeUtc)
+                {
+                    declarations = cached.Declarations;
+                }
+                else
+                {
+                    declarations = ReadExplicitConstantDeclarations(primaryAssembly);
+                    ExplicitConstantCache[primaryAssembly] = new ScannerCacheEntry(
+                        info.Length,
+                        info.LastWriteTimeUtc,
+                        declarations);
+                }
+            }
+
+            return DirectCharacterRuntimeTargetPolicy.ResolveTargets(
+                declarations,
+                knownCharacterGroupIds);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private static IReadOnlyList<(string FieldName, string Value)> ReadExplicitConstantDeclarations(
+        string assemblyPath)
+    {
+        using var stream = new FileStream(
+            assemblyPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using var peReader = new PEReader(stream, PEStreamOptions.PrefetchEntireImage);
+        if (!peReader.HasMetadata)
+        {
+            return [];
+        }
+
+        var reader = peReader.GetMetadataReader();
+        var declarations = new List<(string FieldName, string Value)>();
+        foreach (var fieldHandle in reader.FieldDefinitions)
+        {
+            var field = reader.GetFieldDefinition(fieldHandle);
+            var fieldName = reader.GetString(field.Name);
+            if (!DirectCharacterRuntimeTargetPolicy.IsTargetCharacterField(fieldName))
+            {
+                continue;
+            }
+
+            if ((field.Attributes & System.Reflection.FieldAttributes.Literal) == 0)
+            {
+                continue;
+            }
+
+            var constantHandle = field.GetDefaultValue();
+            if (constantHandle.IsNil)
+            {
+                continue;
+            }
+
+            var constant = reader.GetConstant(constantHandle);
+            if (constant.TypeCode != ConstantTypeCode.String)
+            {
+                continue;
+            }
+
+            var blob = reader.GetBlobReader(constant.Value);
+            var value = blob.ReadUTF16(blob.Length).TrimEnd('\0');
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                declarations.Add((fieldName, value));
+            }
+        }
+
+        return declarations.Distinct().ToArray();
     }
 
     internal static IReadOnlySet<string> ScanAssembly(
@@ -111,6 +233,11 @@ internal static class DirectCharacterRuntimeTargetScanner
             }
 
             targetFields[fieldHandle] = fieldName;
+            if ((field.Attributes & System.Reflection.FieldAttributes.Literal) == 0)
+            {
+                continue;
+            }
+
             var constantHandle = field.GetDefaultValue();
             if (constantHandle.IsNil)
             {

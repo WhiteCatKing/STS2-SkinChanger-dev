@@ -80,6 +80,34 @@ if (args is ["--test-blitz-merchant-ownership"])
     return;
 }
 
+if (args is ["--test-no-pck-direct-character-runtime"])
+{
+    try { NoPckDirectCharacterRuntimeTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
+if (args is ["--test-fake-merchant-seats"])
+{
+    try { FakeMerchantMultiplayerSeatTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
+if (args is ["--test-non-combat-teammate-skin"])
+{
+    try { NonCombatTeammateSkinAndLogConvergenceTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
+if (args is ["--test-redhood-room-ownership"])
+{
+    try { RedHoodRoomOwnershipTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
 if (args is ["--test-inspect-signature-switch-click"])
 {
     try { InspectSignatureSwitchClickTests.Run(); }
@@ -2014,6 +2042,10 @@ Gate.Run("CompanionCombatHitAndInlineGateTests", () => CompanionCombatHitAndInli
 Gate.Run("InspectSignatureSwitchClickTests", () => InspectSignatureSwitchClickTests.Run());
 Gate.Run("AncientStartupPriorityTests", () => AncientStartupPriorityTests.Run());
 Gate.Run("BlitzMerchantOwnershipOverlayTests", () => BlitzMerchantOwnershipOverlayTests.Run());
+Gate.Run("NoPckDirectCharacterRuntimeTests", () => NoPckDirectCharacterRuntimeTests.Run());
+Gate.Run("FakeMerchantMultiplayerSeatTests", () => FakeMerchantMultiplayerSeatTests.Run());
+Gate.Run("NonCombatTeammateSkinAndLogConvergenceTests", () => NonCombatTeammateSkinAndLogConvergenceTests.Run());
+Gate.Run("RedHoodRoomOwnershipTests", () => RedHoodRoomOwnershipTests.Run());
 Gate.Run("AncientRuntimeImageTests", () => AncientRuntimeImageTests.Run());
 Console.WriteLine("Skin Changer runtime patch target tests passed.");
 Gate.Run("RequiredLibraryVisualGuardTests", () => RequiredLibraryVisualGuardTests.Run(args));
