@@ -27,8 +27,13 @@ internal static class PrivateMerchantTests
             var option = catalog.Groups.Single(group => group.Id == "merchant").Options.Single();
             Require(option.Id == provider.Id && option.UsesPrivateMerchantRoomCallback && option.IsRuntimeProvider,
                 "Private merchant lacks its selected room lifecycle.");
-            Require(catalog.GetFullRuntimeProviderGroups(provider.Id).SequenceEqual(["merchant"]),
-                "Private merchant leaked into a character, ancient or fake-merchant group.");
+            var fake = catalog.Groups.Single(group => group.Id == "fake_merchant_monster").Options.Single();
+            Require(fake is { IsRuntimeProvider: true, UsesPrivateMerchantRoomCallback: true, IsMerchantVariantFallback: false },
+                "The author's explicit fake merchant callback must not fall back to the vanilla model.");
+            var ownedGroups = catalog.GetFullRuntimeProviderGroups(provider.Id);
+            Require(ownedGroups.Contains("merchant") && ownedGroups.Contains("fake_merchant_monster") &&
+                    ownedGroups.All(SkinCatalog.IsMerchantAppearanceGroup),
+                "Private merchant leaked outside its merchant families: " + string.Join(", ", ownedGroups));
             var scene = "res://scenes/rooms/standard_merchant_room.tscn";
             var overlay = catalog.BuildRuntimeResourceOverlay("merchant", provider.Id, [scene], "private-merchant/001", true);
             Require(overlay.ResourcePaths.ContainsKey(scene), "Native merchant scene must remain loadable.");

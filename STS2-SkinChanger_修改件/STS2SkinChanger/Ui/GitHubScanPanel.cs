@@ -91,7 +91,7 @@ internal partial class GitHubScanPanel : Control
     private static void OpenRepo(string fullName)
     {
         if (!GitHubSkinPolicy.TryParseFullName(fullName, out var repo)) return;
-        OS.ShellOpen(repo.Url);
+        UiInjectionGuard.Run("GitHubScanPanel.OpenRepo", () => WorkshopCommunityLinks.OpenWebLink(repo.Url));
     }
 
     private void Copy(Button button, string code)

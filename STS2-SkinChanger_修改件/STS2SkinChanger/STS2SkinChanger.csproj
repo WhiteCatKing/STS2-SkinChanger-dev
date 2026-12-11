@@ -8,12 +8,12 @@
     <RootNamespace>STS2SkinChanger</RootNamespace>
     <!-- Internal test marker. Keep SkinChanger.json's three-part public version for the game's
          SemanticVersion parser; the four-part marker is emitted by Entry at startup. -->
-    <Version>1.0.44.7</Version>
+    <Version>1.0.44.9</Version>
     <!-- Embedded author bridges match the public API assembly version exactly. Keep its
          revision at zero for compatible internal builds of the same public release. -->
     <AssemblyVersion>1.0.44.0</AssemblyVersion>
-    <FileVersion>1.0.44.7</FileVersion>
-    <InformationalVersion>1.0.44.7</InformationalVersion>
+    <FileVersion>1.0.44.9</FileVersion>
+    <InformationalVersion>1.0.44.9</InformationalVersion>
     <!-- Keep the managed Mod architecture-neutral so the same Workshop DLL loads in both
          Windows x64 and macOS Apple Silicon game processes. -->
     <PlatformTarget>AnyCPU</PlatformTarget>

@@ -7130,6 +7130,7 @@ internal sealed partial class SkinCatalog : IDisposable
                     if (individual.Options.All(existing => existing.Id != option.Id)) individual.Options.Add(option);
             }
         }
+        AddPrivateFakeMerchantRuntimeOptions(indexes, groups);
         AddMerchantVariantFallbackOptions(groups);
 
         foreach (var group in groups.Values)

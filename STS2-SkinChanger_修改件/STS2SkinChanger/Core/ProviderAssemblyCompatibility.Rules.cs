@@ -1,5 +1,8 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using MegaCrit.Sts2.Core.Bindings.MegaSpine;
+using MegaCrit.Sts2.Core.Commands.Builders;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 
 namespace STS2SkinChanger.Core;
 
@@ -155,6 +158,42 @@ internal static partial class ProviderAssemblyCompatibility
     {
         var parameterType = value is Type ? typeof(Type) : typeof(MethodBase);
         return module.GetType().GetMethod("ImportReference", [parameterType])!.Invoke(module, [value])!;
+    }
+
+    private static bool TryRewriteAttackTargetField(
+        object previous, object member, ProviderCompatibilityReport report)
+    {
+        // v0.115 moved the same single-target state to an auto-property. Keep the
+        // old ref contract and only adapt the exact typed Harmony field lookup.
+        const string oldField = "_singleTarget";
+        if (GetInstructionOpCodeName(previous) != "ldstr" ||
+            !Equals(GetRequiredProperty(previous, "Operand"), oldField) ||
+            (string)GetRequiredProperty(member, "Name") != "FieldRefAccess" ||
+            GetTypeFullName(GetRequiredProperty(member, "DeclaringType")) != "HarmonyLib.AccessTools" ||
+            !(bool)GetRequiredProperty(member, "IsGenericInstance"))
+            return false;
+
+        var arguments = Enumerate(GetRequiredProperty(member, "GenericArguments")).ToArray();
+        if (arguments.Length != 2 || !arguments.All(IsGameTypeReference) ||
+            GetTypeFullName(arguments[0]) != typeof(AttackCommand).FullName ||
+            GetTypeFullName(arguments[1]) != typeof(Creature).FullName ||
+            !Enumerate(GetRequiredProperty(member, "Parameters"))
+                .Select(parameter => GetTypeFullName(GetRequiredProperty(parameter, "ParameterType")))
+                .SequenceEqual([typeof(string).FullName]))
+            return false;
+
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var attack = typeof(AttackCommand);
+        var target = attack.GetProperty("SingleTarget", BindingFlags.Instance | BindingFlags.Public);
+        var backing = attack.GetField("<SingleTarget>k__BackingField", fields);
+        if (attack.GetField(oldField, fields) != null || target?.PropertyType != typeof(Creature) ||
+            backing?.FieldType != target.PropertyType ||
+            !backing.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
+            return false;
+
+        previous.GetType().GetProperty("Operand")!.SetValue(previous, backing.Name);
+        report.Changes.Add($"AttackCommand field lookup: {oldField} -> {backing.Name}");
+        return true;
     }
 
     private static bool TryRewriteTaskReturn(object module, object instruction, object member, ProviderCompatibilityReport report)

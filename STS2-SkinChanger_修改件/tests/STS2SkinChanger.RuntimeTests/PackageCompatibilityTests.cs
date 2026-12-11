@@ -6,6 +6,8 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Modding;
 using STS2SkinChanger;
+using STS2SkinChanger.Core;
+using STS2SkinChanger.Pck;
 
 internal static class PackageCompatibilityTests
 {
@@ -46,7 +48,66 @@ internal static class PackageCompatibilityTests
         CheckPackagePaths();
         CheckManifestMigration();
         CheckNativeManifestReaderAndWarnings();
+        CheckAdditionalPackagesUseNativeLoader();
+        CheckInactiveBackgroundsAreExcluded();
         Console.WriteLine("Package compatibility passed: matched manifests, paired resources, ambiguity, dependency migration and source preservation.");
+    }
+
+    private static void CheckAdditionalPackagesUseNativeLoader()
+    {
+        var original = new ModManifest { id = "single", hasPck = true };
+        Require(!ProviderManifestCompatibility.RequiresNativePackageLoading(original),
+            "原有单 PCK 清单仍可参与接管。");
+
+        foreach (var (member, extra) in new[] { ("extraDlls", "helper.dll"), ("extraPcks", "effects.pck") })
+        {
+            var field = typeof(ModManifest).GetField(member);
+            if (field == null) continue;
+            field.SetValue(original, new List<string>());
+            Require(!ProviderManifestCompatibility.RequiresNativePackageLoading(original),
+                "空扩展列表仍为单包清单。");
+            field.SetValue(original, new List<string> { extra });
+            Require(ProviderManifestCompatibility.RequiresNativePackageLoading(original),
+                $"声明了 {extra} 的包必须交由游戏完整加载。");
+            var mod = new Mod { path = "test-extra-pack", manifest = original };
+            Require(ManagedSkinModLoader.GetProviderProbeDescriptors([mod]).Length == 0,
+                "扩展清单不能从托管探测重新进入切换器。");
+            field.SetValue(original, null);
+        }
+    }
+
+    private static void CheckInactiveBackgroundsAreExcluded()
+    {
+        var directory = Directory.CreateTempSubdirectory("sc-background-source-");
+        var modsField = AccessTools.Field(typeof(ModManager), "_mods");
+        var previous = modsField.GetValue(null);
+        try
+        {
+            Mod MakeMod(string id, ModLoadState state)
+            {
+                PckArchive.Write(Path.Combine(directory.FullName, id + ".pck"), new Dictionary<string, byte[]>
+                {
+                    [$"res://scenes/backgrounds/{id}/{id}_background.tscn"] = [1],
+                    [$"res://scenes/backgrounds/{id}/layers/floor.tscn"] = [2]
+                });
+                return new Mod { path = directory.FullName, manifest = new ModManifest { id = id, hasPck = true }, state = state };
+            }
+
+            var running = MakeMod("sc_active_test", ModLoadState.Loaded);
+            var inactive = MakeMod("sc_inactive_test", ModLoadState.None);
+            var duplicate = MakeMod("sc_duplicate_test", ModLoadState.DisabledDuplicate);
+            modsField.SetValue(null, new List<Mod> { inactive, running, duplicate });
+            var discovery = AccessTools.Method(typeof(BackgroundSkinService), "DiscoverModBackgroundResources");
+            var result = discovery.Invoke(null, null)!;
+            var titles = (IReadOnlyList<string>)result.GetType().GetProperty("Titles")!.GetValue(result)!;
+            Require(titles.SequenceEqual(["sc_active_test"]),
+                "背景图鉴只能列入当前加载的包，不能把未加载或未接管的重复项算成可用背景。");
+        }
+        finally
+        {
+            modsField.SetValue(null, previous);
+            directory.Delete(recursive: true);
+        }
     }
 
     private static void CheckNativeManifestReaderAndWarnings()
