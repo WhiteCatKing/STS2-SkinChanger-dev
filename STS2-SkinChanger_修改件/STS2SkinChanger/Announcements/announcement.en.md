@@ -1,22 +1,41 @@
 ## Note from the Authors
 
-When reporting a bug, please attach your game log and the exact list of mods and skins you were using, and email them to WhiteCatKing@outlook.com. We only handle bug reports and troubleshooting here; wishlist requests for new skins or new features are not accepted.
+To report a bug, email WhiteCatKing@outlook.com with the godot*.log for that session (under %APPDATA%\SlayTheSpire2\logs\), the diagnostic files under %APPDATA%\SlayTheSpire2\Gurio.SkinChanger\diagnostics\ if the game crashed, and your list of enabled mods and skins. Bug reports only; requests for new skins or features are not accepted.
 
-Game logs are stored as godot*.log for that session under %APPDATA%\SlayTheSpire2\logs\. If the game crashed, please also include the diagnostic files under %APPDATA%\SlayTheSpire2\Gurio.SkinChanger\diagnostics\.
-
-If you are a mod author: this mod's folder includes the Skin Changer compatibility guide (English: FOR_MOD_AUTHORS.md, Chinese: 皮肤切换器兼容指南_给Mod作者.md), which explains how Skin Changer detects, takes over, and isolates skins. You can hand it to your AI to check compatibility.
+Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.md / 皮肤切换器兼容指南_给Mod作者.md).
 
 ## Update Notes
 
-### 1.0.44 (2026-12-06)
+### 1.0.45 (2026-12-12)
+
+#### 1.0.44.9 (test build)
+
+- Merged the v0.115.0 compatibility fixes with the multiplayer and non-combat room repairs, kept the existing author integration interface contract, and completed a single-player test on game v0.115.0 with a full mod setup.
 
 #### 1.0.44.8 (test build)
 
 - Fixed a combat stall when an older skin reads the target of a single-target attack. Fixed two fake merchant skins displaying the default model and the fake merchant compendium shop failing to open.
 
-#### 1.0.44.7 (test build)
+#### 1.0.44.7 (test build: v0.115 support)
 
 - Added support for the v0.115.0 multi-file mod manifest and link API. Disabled background packs are removed from the dropdown, and the current background stays visible if the selected scene is missing.
+
+#### 1.0.44.7 (test build: multiplayer & room fixes)
+
+- Added automatic dropdown registration for DLL-only character appearance packs without a .pck (such as IroncladSkinMod), restored Seo Yoon's embedded bridge integration, and added multiplayer teammate portrait support for Solovey.
+- Added live teammate reskinning in multiplayer inside standard shops, rest sites, and Fake Merchant rooms, with Fake Merchant rooms displaying each player's chosen appearance per seat.
+- Fixed Red Hood Ironclad overlapping with the vanilla Ironclad layer in standard shops, rest sites, and Fake Merchant rooms when Solovey is also enabled, stopped Red Hood from attaching to other seats, and fixed hot-switching a teammate back to Solovey in standard shops.
+- Adapted to the updated mod assemblies list field on v0.115.0, and documented two new read-only seat-skin query APIs for mod authors in the bundled compatibility guide.
+
+#### 1.0.44.6 (test build)
+
+- Added toggles under Settings -> Gameplay to show or hide the pause-menu Appearance and Background entry buttons, synced with the pause-menu corner toggles and the Other Compendium so hidden entries can always be restored.
+
+#### 1.0.44.5 (test build)
+
+- Generalized combat animation trigger forwarding and shop/rest-site idle model borrowing for modded character skins without per-skin special cases.
+- Registered Ancient skin groups at startup, added a minimum resolution threshold for loose Ancient image packs, and prioritized shallower, larger artwork as the primary illustration.
+- Separated Blitz merchant skin ownership from the standard merchant with transactional hand swaps that validate first and roll back on failure, preventing cross-mode asset bleed.
 
 #### 1.0.44.4 (test build)
 
@@ -33,6 +52,8 @@ If you are a mod author: this mod's folder includes the Skin Changer compatibili
 #### 1.0.44.1 (test build)
 
 - Compatible standalone DLL skins for modded characters such as Hornet appear in that character's own dropdown. Selecting Game Default restores the character's original model, background, and selection icon.
+
+### 1.0.44 (2026-12-06)
 
 #### New
 - Added a spinning dice badge in the top-right corner of the main menu stacked neatly below the patch notes button and other mod badges; hovering pauses it to show credits, and clicking spins it and opens this panel.

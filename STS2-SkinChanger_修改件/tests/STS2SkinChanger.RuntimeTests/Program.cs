@@ -1238,13 +1238,16 @@ Gate.Run("AncientWaifusSupportTests", () => AncientWaifusSupportTests.Run());
 Gate.Run("LoadOrderSafetyTests", () => LoadOrderSafetyTests.Run());
 Gate.Run("LoadOrderRiskNoticeTests", () => LoadOrderRiskNoticeTests.Run());
 Gate.Run("EntryPatchIsolationTests", () => EntryPatchIsolationTests.Run());
-var declaredVersion = Version.Parse(Entry.InternalTestVersion);
 var skinChangerAssembly = typeof(Entry).Assembly;
-var expectedApiVersion = new Version(declaredVersion.Major, declaredVersion.Minor, declaredVersion.Build, 0);
-if (skinChangerAssembly.GetName().Version != expectedApiVersion ||
-    skinChangerAssembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version != Entry.InternalTestVersion)
+var expectedApiVersion = new Version(1, 0, 44, 0);
+var actualApiVersion = skinChangerAssembly.GetName().Version;
+var actualFileVersion = skinChangerAssembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version;
+if (actualApiVersion != expectedApiVersion ||
+    actualFileVersion != Entry.InternalTestVersion)
 {
-    throw new InvalidOperationException("程序集必须保留公开接口版本，文件版本必须与启动日志的内测版本一致。");
+    throw new InvalidOperationException(
+        $"程序集公开接口版本（AssemblyVersion）必须固定为 {expectedApiVersion}（LJHcX 作者内嵌桥接只认 1.0.44，与公开版号脱钩；实际={actualApiVersion}），" +
+        $"且文件版本（AssemblyFileVersion）必须等于 Entry.InternalTestVersion（{Entry.InternalTestVersion}；实际={actualFileVersion}）。");
 }
 
 var managedModListPatchType = typeof(Entry).Assembly.GetType(

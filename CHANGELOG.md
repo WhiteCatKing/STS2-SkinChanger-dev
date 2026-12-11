@@ -1,3 +1,15 @@
+## 1.0.45（工坊正式版：Claude 按云的要求于 2026-12-11 23:53(+08) 上传；游戏内公告标题日期写作 2026-12-12，云定保持）
+汇总 1.0.44 上线后的全部内测（1.0.44.1–1.0.44.9）；玩家可见改动见游戏内公告 `STS2SkinChanger/Announcements/announcement.zh.md` / `.en.md` 的 1.0.45 一节，工坊改动说明（中英）在 `workshop/workshop.json` 的 `changeNote`。
+- 1.0.44.1–1.0.44.4（白猫，`44f030b`、`c54eafb`，交接见 `docs/handoff1/2026-12-08_白猫_1.0.44.3_新角色皮肤.md`、`docs/handoff1/2026-12-08_白猫_1.0.44.4_大黄蜂局内切换与动作.md`、`docs/handoff1/2026-12-08_白猫_1.0.44.4_本批维修日志.md`）：Mod 新角色独立 DLL 皮肤识别与下拉绑定（`SkinCatalog.ModCharacterSkins`、`BindModCharacterSkins`），`AssemblyVersion` 固定 1.0.44.0 恢复苏罗薇与徐芸，通用外置桥接 1.1.1 验收，修复新角色战斗切回默认场景并补回大黄蜂 `Hit` 与商店/火堆待机。
+- 1.0.44.5（云，合并提交 `23daa6d`：白猫 `c54eafb` + 云方 `5937e2d`、`5beb731`）：删除 `HornetLooseSkin` 特判改用通用 `ModCharacterCreatureCallbacks` 转发动画与商店/火堆借用；先古启动登记及散图分辨率门槛与排序；极速商店（`blitz_merchant`）与普通商店归属隔离及事务换手。
+- 1.0.44.6（云，`ee8b0ea`、`e52a9b9`）：在「设置 → 游戏设置」新增暂停菜单「外观 / 背景」入口开关（`SettingsScreenEntryToggles`），与暂停菜单角落及「其他图鉴」三处同步；同步更正中英《皮肤切换器兼容指南》的死亡触发与借用条件。
+- 1.0.44.7（云方合线维修，`2216d90`，交接 `docs/handoff1/2026-12-11_云_1.0.44.7_合线维修.md`）：无 PCK 角色包显式入库（`DirectCharacterRuntimeTargetScanner`）、恢复 `ReplayMerchantRoomBehaviorForPlayer` 6 参签名使徐芸重新接入并补齐 LJHcX 1.1.1 15 项契约测试、苏罗薇队友头像（`CharacterStripPortraits`）、多人假商人 Transpiler 按席位隔离与三类非战斗房队友换肤、小红帽家族显式登记与苏罗薇非战斗逐席门控（`LjhcxSkinCompat`）及真商店队友热切单节点补挂、`ModAssemblyLookup` 适配 `Mod.assemblies`、兼容指南 §5.8 新增两项作者只读查询接口。
+- 1.0.44.7–1.0.44.8（白猫，`c80e34c`、`4193aed`、`17dbd01`、`e93370d`，交接 `docs/handoff2/2026-12-11_白猫_1.0.44.7_游戏v0.115兼容回归.md`、`docs/handoff2/2026-12-11_白猫_1.0.44.8_全配置故障复验.md`）：适配 v0.115.0 多文件清单（`extra_dlls` / `extra_pcks`）与 `ModHelper.OpenLink`，排除禁用背景包，内存层重写旧版 `AttackCommand._singleTarget` 字段访问修复旧皮肤战斗卡死，修正假商人选项登记与图鉴商品打开。
+- 1.0.44.9（云，`00fda7d`，交接 `docs/handoff2/2026-12-11_云_1.0.44.9_合并游戏v0.115分支.md`）：合并白猫 `fix/game-0.115.0`（1.0.44.7/.8）与云方 1.0.44.7，正式版 v0.111.1 与测试版 v0.115.0 双端 73 项门禁及全环境单人实测通过。
+- 版本：公开 1.0.45，内测 1.0.45.0（`STS2SkinChanger.csproj` `Version` / `FileVersion` / `InformationalVersion`、`Entry.InternalTestVersion`、`SkinChanger.json`、`workshop/workshop.json`；`AssemblyVersion` 保持 1.0.44.0）；14 语言 `localizations.json` 与英文简介只改版本行；公告新增 `1.0.45（未发布）` 并归入 1.0.44.1–.9 条目，`AnnouncementPolicyTests` 同步；`featureUpdate` 未动。
+- 门禁：73 项双引用（正式版 v0.111.1、测试版 v0.115.0）全过（67 PASS、6 PASS+EXT、0 FAIL、0 NOT RUN），0 警告 0 错误。
+- 实机：白猫在 v0.115.0 完成 1.0.44.7/.8 双开及 253 项 Mod 复测；云在 v0.115.0 完成 1.0.44.9 单人 228 项 Mod 及 1.0.44.7 真人双机联机验收。
+- 工坊：WorkshopPublisher 上传到条目 3787302680，12 张附加预览同步，15 种语言简介发布并核对通过；上传目录 `STS2_Work/workshop_content_1.0.20` 含两份 DLL、`SkinChanger.json` 与中英兼容指南，共 4,614,809 B；DLL SHA-256 `87535CF48E64B7100AC5FF34194606D575EF620E5062C57517B7280427944180`。上传前按官方 Mod 规则 1–4 与工坊版 `b048166` 对照，无新增违规类别。
 ## 1.0.44（2026-12-06，工坊正式版：Claude 按云的要求于 2026-12-06 20:46(+08) 上传）
 汇总 1.0.43 上线后的全部内测（1.0.43.1–1.0.43.50）；玩家可见改动见游戏内公告 `STS2SkinChanger/Announcements/announcement.zh.md` / `.en.md` 的 1.0.44 一节，工坊改动说明（中英）在 `workshop/workshop.json` 的 `changeNote`。
 - 1.0.43.1–1.0.43.17（白猫，`f1b4f94`、`16dbeb4`、`79fdf9e`、`4a13683`，交接见 `docs/handoff/2026-12-04_白猫_*`）：奥斯提预览与贞德变体调色、怪物娘化与工坊皮肤兼容、图鉴与局内切换、联机队友头像与提弗洛斯三模式、战败立绘清理与卡图回退版式。
