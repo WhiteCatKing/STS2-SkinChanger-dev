@@ -105,10 +105,6 @@ internal static class MerchantRuntimeAppearance
         AccessTools.Field(typeof(NMerchantRoom), "_proceedButton");
     private static readonly FieldInfo? FakeMerchantInventoryField =
         AccessTools.Field(typeof(NFakeMerchant), "<Inventory>k__BackingField");
-    private static readonly FieldInfo? FakeMerchantProceedButtonField =
-        AccessTools.Field(typeof(NFakeMerchant), "_proceedButton");
-    private static readonly MethodInfo? FakeMerchantOpenInventoryMethod =
-        AccessTools.Method(typeof(NFakeMerchant), "OpenInventory");
     private static readonly FieldInfo? MerchantRoomModelField =
         AccessTools.Field(typeof(NMerchantRoom), "<Room>k__BackingField");
     private static readonly FieldInfo? MerchantRoomPlayersField =
@@ -932,9 +928,7 @@ internal static class MerchantRuntimeAppearance
     {
         try
         {
-            if (FakeMerchantInventoryField == null ||
-                FakeMerchantProceedButtonField == null ||
-                FakeMerchantOpenInventoryMethod == null)
+            if (FakeMerchantInventoryField == null || FakeMerchantButtonField == null)
             {
                 ModLog.Warn("假商人预览缺少原生交互字段，保留按钮视觉但不连接打开逻辑。");
                 return null;
@@ -958,10 +952,7 @@ internal static class MerchantRuntimeAppearance
             var model = FakeMerchantPreviewInventory.Build(previewPlayer);
 
             FakeMerchantInventoryField.SetValue(preview, inventory);
-            FakeMerchantProceedButtonField.SetValue(preview, proceed);
-            AccessTools.Field(typeof(NFakeMerchant), "<MerchantButton>k__BackingField")?.SetValue(
-                preview,
-                button);
+            FakeMerchantButtonField.SetValue(preview, button);
             InstallMerchantPreviewInputProxy(button);
             inventory.MouseFilter = Control.MouseFilterEnum.Ignore;
             inventory.Initialize(model, FakeMerchant.Dialogue);
@@ -969,14 +960,22 @@ internal static class MerchantRuntimeAppearance
                 NMerchantButton.SignalName.MerchantOpened,
                 Callable.From<NMerchantButton>(_ =>
                 {
-                    FakeMerchantOpenInventoryMethod.Invoke(preview, null);
+                    // The preview deliberately skips the run's ProceedButton lifecycle.
+                    // Open the same native inventory without entering that map transition.
+                    if (inventory.IsOpen) return;
+                    inventory.Open();
+                    button.Disable();
                     inventoryVisibilityChanged?.Invoke(inventory.IsOpen);
                 }));
             inventory.Connect(
                 NMerchantInventory.SignalName.InventoryClosed,
-                Callable.From(() => inventoryVisibilityChanged?.Invoke(false)));
+                Callable.From(() =>
+                {
+                    button.Enable();
+                    inventoryVisibilityChanged?.Invoke(false);
+                }));
             proceed.Visible = false;
-            ModLog.Info("假商人预览已连接游戏原生 MerchantOpened → OpenInventory 交互路径。");
+            ModLog.Info("假商人预览已连接原生商品面板的打开和返回。");
             return inventory.GetNodeOrNull<NBackButton>("%BackButton");
         }
         catch (Exception exception)

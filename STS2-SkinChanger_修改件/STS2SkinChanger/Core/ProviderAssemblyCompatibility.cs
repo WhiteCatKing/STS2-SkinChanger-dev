@@ -164,6 +164,13 @@ internal static partial class ProviderAssemblyCompatibility
                             continue;
                         }
 
+                        if (instructionIndex > 0 &&
+                            TryRewriteAttackTargetField(instructions[instructionIndex - 1], operand, report))
+                        {
+                            rewrittenCalls++;
+                            continue;
+                        }
+
                         if (TryRewriteUnsupportedDispose(
                                 method,
                                 body,

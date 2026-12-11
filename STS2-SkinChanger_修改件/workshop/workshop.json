@@ -4,7 +4,7 @@
   "title": "Skin Changer",
   "statementHeading": "Statement",
   "version": "1.0.44",
-  "internalTestVersion": "1.0.44.7",
+  "internalTestVersion": "1.0.44.8",
   "featureUpdate": "[h2]1.0.44[/h2]\nMultiplayer no longer syncs skins: everyone sees all players with their own settings, you can still reskin teammates mid-run on your side only, and old and new versions can play together.\nAdded a dice badge and a Chinese/English update notes panel to the main menu, with bug-report guidance and quick buttons for the email and logs folder.\nAdded support for SignatureLib and the Solovey Ironclad skin; fixed skins reverting to vanilla after Continue, Osty turning invisible after reviving, and more.\nSee Change Notes for the full list.",
   "cardPriorityUpdate": "",
   "multiplayerUpdate": "",

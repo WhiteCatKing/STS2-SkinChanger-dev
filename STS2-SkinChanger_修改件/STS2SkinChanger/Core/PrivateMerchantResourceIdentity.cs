@@ -14,7 +14,7 @@ internal static class PrivateMerchantResourceIdentity
 {
     internal const string Body = "res://animations/backgrounds/merchant_room/top/shop_merchant_top.tres";
     internal const string Hand = "res://animations/backgrounds/merchant_room/hand/merchant_hand_skel_data.tres";
-    private const string FakeBody = "res://animations/backgrounds/fake_merchant_room/top/fake_merchant_top.tres";
+    internal const string FakeBody = "res://animations/backgrounds/fake_merchant_room/top/fake_merchant_top.tres";
     private const string FakeHand = "res://animations/backgrounds/fake_merchant_room/hand/fake_merchant_hand_skel_data.tres";
     private static readonly string[] CanonicalPaths = [Body, Hand, FakeBody, FakeHand];
     private sealed record Identity(string Path);

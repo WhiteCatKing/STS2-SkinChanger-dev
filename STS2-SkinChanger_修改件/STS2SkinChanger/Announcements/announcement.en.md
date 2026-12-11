@@ -10,6 +10,10 @@ If you are a mod author: this mod's folder includes the Skin Changer compatibili
 
 ### 1.0.44 (2026-12-06)
 
+#### 1.0.44.8 (test build)
+
+- Fixed a combat stall when an older skin reads the target of a single-target attack. Fixed two fake merchant skins displaying the default model and the fake merchant compendium shop failing to open.
+
 #### 1.0.44.7 (test build)
 
 - Added support for the v0.115.0 multi-file mod manifest and link API. Disabled background packs are removed from the dropdown, and the current background stays visible if the selected scene is missing.

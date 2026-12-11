@@ -4,6 +4,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Bindings.MegaSpine;
+using MegaCrit.Sts2.Core.Commands.Builders;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using STS2SkinChanger;
 
 internal static class ProviderCompatibilityTests
@@ -20,8 +22,61 @@ internal static class ProviderCompatibilityTests
         CheckReturnedTrackAdapters();
         CheckDisposeAndOwnership();
         CheckExhaustTaskReturn();
+        CheckAttackTargetFieldLookup();
         CheckPrivateDependencyResolution();
         Console.WriteLine("Provider compatibility passed: type relocation, value-type animation calls, unresolved references and source preservation.");
+    }
+
+    private static void CheckAttackTargetFieldLookup()
+    {
+        var definition = CreateAssembly();
+        var path = Path.Combine(Path.GetTempPath(), "sc-attack-target-" + Guid.NewGuid().ToString("N") + ".dll");
+        try
+        {
+            var module = Property(definition, "MainModule")!;
+            var owner = Items(Property(module, "Types")!).First();
+            var lookup = typeof(AccessTools).GetMethods().Single(method =>
+                method.Name == nameof(AccessTools.FieldRefAccess) && method.GetGenericArguments().Length == 2 &&
+                method.GetParameters().Select(parameter => parameter.ParameterType).SequenceEqual([typeof(string)]));
+            void AddLookup(string name, Type target)
+            {
+                var method = Method(owner, module, name, typeof(void));
+                var call = Activator.CreateInstance(Cecil.GetType("Mono.Cecil.GenericInstanceMethod")!, Import(module, lookup))!;
+                Invoke(Property(call, "GenericArguments")!, "Add", Import(module, target));
+                Invoke(Property(call, "GenericArguments")!, "Add", Import(module, typeof(Creature)));
+                Emit(method, "Ldstr", "_singleTarget");
+                Emit(method, "Call", call);
+                Emit(method, "Pop");
+                Emit(method, "Ret");
+            }
+            AddLookup("BindAttackTarget", typeof(AttackCommand));
+            AddLookup("UnrelatedFieldLookup", typeof(object));
+            Invoke(definition, "Write", path);
+            var original = File.ReadAllBytes(path);
+            var result = Runtime.GetMethod("PrepareForCurrentGame")!.Invoke(null, [path])!;
+            var report = Property(result, "Report")!;
+            using var rewritten = (MemoryStream?)Property(result, "Assembly");
+            var oldField = typeof(AttackCommand).GetField("_singleTarget", BindingFlags.Instance | BindingFlags.NonPublic);
+            Require(Property(report, "Failure") == null &&
+                    Items(Property(report, "Changes")!).Count() == (oldField == null ? 1 : 0),
+                "Only the exact old attack lookup should be rewritten when it is absent: " + report);
+            Require(original.SequenceEqual(File.ReadAllBytes(path)), "The provider file must stay untouched.");
+
+            using var disk = new MemoryStream(original);
+            var context = new AssemblyLoadContext("sc-attack-target", isCollectible: true);
+            try
+            {
+                var prepared = context.LoadFromStream(rewritten ?? disk);
+                var methods = prepared.ManifestModule.GetMethods(BindingFlags.Static | BindingFlags.Public);
+                methods.Single(method => method.Name == "BindAttackTarget").Invoke(null, null);
+                var unrelated = methods.Single(method => method.Name == "UnrelatedFieldLookup");
+                Require(PatchProcessor.GetOriginalInstructions(unrelated).Any(instruction =>
+                        instruction.operand is "_singleTarget"),
+                    "A different reflection lookup with the same string must be preserved.");
+            }
+            finally { context.Unload(); }
+        }
+        finally { ((IDisposable)definition).Dispose(); File.Delete(path); }
     }
 
     // A package may ship private managed dependencies next to its own DLL. The game's loader
