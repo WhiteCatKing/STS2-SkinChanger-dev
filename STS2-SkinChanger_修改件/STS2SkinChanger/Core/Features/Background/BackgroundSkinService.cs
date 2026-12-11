@@ -2203,7 +2203,9 @@ internal static class BackgroundSkinService
                 }
             }
 
-            var shellScene = PreloadManager.Cache.GetScene(shell.ShellPath);
+            var shellScene = ResourceLoader.Exists(shell.ShellPath)
+                ? PreloadManager.Cache.GetScene(shell.ShellPath)
+                : null;
             if (shellScene == null)
             {
                 ReportOnce(
@@ -2738,7 +2740,7 @@ internal static class BackgroundSkinService
         var images = new List<ModBackgroundImage>();
         var shells = new List<ModBackgroundShell>();
         var scenes = new List<ModBackgroundScene>();
-        foreach (var mod in MegaCrit.Sts2.Core.Modding.ModManager.Mods)
+        foreach (var mod in ManagedSkinModLoader.GetCatalogMods())
         {
             string? pckPath;
             try

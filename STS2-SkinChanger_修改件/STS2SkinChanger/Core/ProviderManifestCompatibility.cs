@@ -12,6 +12,13 @@ internal static class ProviderManifestCompatibility
 {
     private const string MigrationKey = "MOD_ERROR.MIGRATION_REQUIRED";
     private const string BranchKey = "MOD_ERROR.STEAM_BRANCH_UNSUPPORTED";
+    // Added in v0.115. Keep the same binary loadable on older game releases.
+    private static readonly System.Reflection.FieldInfo? ExtraDlls = AccessTools.Field(typeof(ModManifest), "extraDlls");
+    private static readonly System.Reflection.FieldInfo? ExtraPcks = AccessTools.Field(typeof(ModManifest), "extraPcks");
+
+    internal static bool RequiresNativePackageLoading(ModManifest manifest) =>
+        ExtraDlls?.GetValue(manifest) is List<string> { Count: > 0 } ||
+        ExtraPcks?.GetValue(manifest) is List<string> { Count: > 0 };
 
     public static MemoryStream? PrepareLegacyStream(Stream source)
     {

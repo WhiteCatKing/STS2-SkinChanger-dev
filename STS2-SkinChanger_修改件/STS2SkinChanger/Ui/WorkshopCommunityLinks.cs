@@ -14,9 +14,24 @@ internal static class WorkshopCommunityLinks
         Open(url,"steam://openurl/"+url);
     }
 
+    private static readonly Func<string, bool>? GameOpenLink =
+        typeof(MegaCrit.Sts2.Core.Modding.ModManifest).Assembly
+            .GetType("MegaCrit.Sts2.Core.Modding.ModHelper")
+            ?.GetMethod("OpenLink", [typeof(string)])
+            ?.CreateDelegate<Func<string, bool>>();
+
+    internal static void OpenWebLink(string url)
+    {
+        if (GameOpenLink != null ? !GameOpenLink(url) : OS.ShellOpen(url) != Error.Ok)
+            throw new IOException(WorkshopCommunityText.Get(WorkshopCommunityTextKey.OpenFailed));
+    }
+
     private static void Open(string webUrl, string clientUrl)
     {
-        if (SteamUtils.IsOverlayEnabled()) SteamFriends.ActivateGameOverlayToWebPage(webUrl);
+        if (GameOpenLink != null)
+            OpenWebLink(webUrl);
+        else if (SteamUtils.IsOverlayEnabled())
+            SteamFriends.ActivateGameOverlayToWebPage(webUrl);
         else if (OS.ShellOpen(clientUrl) != Error.Ok)
             throw new IOException(WorkshopCommunityText.Get(WorkshopCommunityTextKey.OpenFailed));
     }

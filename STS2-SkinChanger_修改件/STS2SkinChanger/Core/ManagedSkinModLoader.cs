@@ -1182,7 +1182,10 @@ internal static class ManagedSkinModLoader
 
     private static bool IsProviderLoadCandidate(Mod mod)
     {
-        if (mod.manifest?.id == null ||
+        if (mod.manifest is not { id: not null } manifest ||
+            // The native loader validates, orders and loads all manifest-declared files.
+            // Our provider pipeline only owns one primary assembly and PCK.
+            ProviderManifestCompatibility.RequiresNativePackageLoading(manifest) ||
             mod.state is not (ModLoadState.None or ModLoadState.Loaded or ModLoadState.DisabledDuplicate) ||
             IsModDisabledBySettings(mod))
         {

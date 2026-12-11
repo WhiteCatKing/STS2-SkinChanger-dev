@@ -64,7 +64,7 @@ internal partial class SkinWorkshopPanel
             {
                 _actionErrors.Remove(id);
                 var url = GitHubSkinService.RepoUrl(id);
-                if (url.Length > 0) OS.ShellOpen(url);
+                if (url.Length > 0) WorkshopCommunityLinks.OpenWebLink(url);
             }
             catch (Exception ex) { ShowActionError(id, ex); }
             return;
