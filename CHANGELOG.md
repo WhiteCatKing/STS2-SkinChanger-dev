@@ -1,3 +1,11 @@
+## 1.0.46（工坊正式版：Claude 按云的要求于 2026-12-13 23:49(+08) 上传；游戏内公告标题日期写作 2026-12-14）
+汇总 1.0.45 上线后的全部内测（1.0.45.1–1.0.45.2）；玩家可见改动见游戏内公告 `STS2SkinChanger/Announcements/announcement.zh.md` / `.en.md` 的 1.0.46 一节，工坊改动说明（中英）在 `workshop/workshop.json` 的 `changeNote`（本次 15 种语言 `featureUpdate` 同步更新为 1.0.46）。
+- 1.0.45.1（云，`7bcea60`）：异画库（SignatureLib）按所属异画包拆分为优先级列表独立条目，支持整包排序/开关与单卡指定；接入异画库后检视大图全局隐藏异画切换箭头；旧配置自动迁移、新异画包置顶默认启用；修复按路径替换卡图时可能命中未启用或不包含该卡的卡包。
+- 1.0.45.2（云，`daa1546`）：停用含卡牌注入行为补丁的提供者后（如空崎日奈），丢弃空闲 `NodePool<NCard>` 节点、清理树上与检视卡残留子节点并恢复 `NCard._Ready` 采集的干净基线后重刷仍在用视觉，修复图鉴和检视大图卡框装饰残留及串卡铁甲战士。
+- 版本：公开 1.0.46，内测 1.0.46.0（`STS2SkinChanger.csproj` `Version` / `FileVersion` / `InformationalVersion`、`Entry.InternalTestVersion`、`SkinChanger.json`、`workshop/workshop.json`；`AssemblyVersion` 保持 1.0.44.0）；14 语言 `localizations.json` 与英文简介同步 1.0.46 版本行及 15 种语言 `featureUpdate`（云定本次主页公告也换成当前版本），简介「注意」节的测试版号由 v0.114.0 更正为 v0.115.0；`docs/agents/maintenance-rules.md` 补「改内部方法签名前先查外部 Mod 反射」；公告新增 `1.0.46（2026-12-14）` 并归入 1.0.45.1–1.0.45.2 条目，`AnnouncementPolicyTests` 同步。
+- 门禁：74 项双引用（正式版 v0.111.1、测试版 v0.115.0）全过（68 PASS、6 PASS+EXT、0 FAIL、0 NOT RUN、0 GAP，耗时 79.8s），双端 0 警告 0 错误，19 项 SEPARATE 单项双端全过。
+- 实机：云在 v0.115.0 完成 1.0.45.1 与 1.0.45.2 单人实测验收（1.0.46 相对 1.0.45.2 只改版本号、文案、公告与维护规矩）。
+- 工坊：WorkshopPublisher 上传到条目 3787302680，12 张附加预览同步，15 种语言简介发布并核对通过；上传目录 `STS2_Work/workshop_content_1.0.20` 含两份 DLL、`SkinChanger.json` 与中英兼容指南，共 4,666,521 B；DLL SHA-256 `60EBA4329FB2F271DC4EEF7956586E73079C5F216DE7E25B9E52E6606AC057ED`。上传前按官方 Mod 规则 1–4 与工坊版 `5af9101` 对照，无新增违规类别。
 ## 1.0.45（工坊正式版：Claude 按云的要求于 2026-12-11 23:53(+08) 上传；游戏内公告标题日期写作 2026-12-12，云定保持）
 汇总 1.0.44 上线后的全部内测（1.0.44.1–1.0.44.9）；玩家可见改动见游戏内公告 `STS2SkinChanger/Announcements/announcement.zh.md` / `.en.md` 的 1.0.45 一节，工坊改动说明（中英）在 `workshop/workshop.json` 的 `changeNote`。
 - 1.0.44.1–1.0.44.4（白猫，`44f030b`、`c54eafb`，交接见 `docs/handoff1/2026-12-08_白猫_1.0.44.3_新角色皮肤.md`、`docs/handoff1/2026-12-08_白猫_1.0.44.4_大黄蜂局内切换与动作.md`、`docs/handoff1/2026-12-08_白猫_1.0.44.4_本批维修日志.md`）：Mod 新角色独立 DLL 皮肤识别与下拉绑定（`SkinCatalog.ModCharacterSkins`、`BindModCharacterSkins`），`AssemblyVersion` 固定 1.0.44.0 恢复苏罗薇与徐芸，通用外置桥接 1.1.1 验收，修复新角色战斗切回默认场景并补回大黄蜂 `Hit` 与商店/火堆待机。

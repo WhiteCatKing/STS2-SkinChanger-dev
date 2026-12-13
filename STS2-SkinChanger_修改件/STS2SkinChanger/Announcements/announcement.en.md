@@ -6,6 +6,17 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ## Update Notes
 
+### 1.0.46 (2026-12-14)
+
+#### 1.0.45.2 (test build)
+
+- Fixed switching away from skins that add card decorations (such as Sorasaki Hina) leaving frames, title banners, and other overlays behind in the Card Library and inspect view, or bleeding them onto other characters' cards such as Ironclad's.
+
+#### 1.0.45.1 (test build)
+
+- SignatureLib alternate art now appears as separate entries per pack in the priority list so each pack can be reordered and toggled independently while individual cards can still pick a specific art; the inspect view no longer shows signature switch arrows when SignatureLib is active, existing configs migrate automatically, and new signature packs are placed at the top and enabled by default.
+- Fixed path-based card portrait replacement potentially picking a disabled pack or a pack that does not cover the card.
+
 ### 1.0.45 (2026-12-12)
 
 #### 1.0.44.9 (test build)
