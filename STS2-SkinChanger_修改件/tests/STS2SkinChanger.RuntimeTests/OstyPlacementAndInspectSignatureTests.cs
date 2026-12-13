@@ -218,7 +218,15 @@ internal static class OstyPlacementAndInspectSignatureTests
             Require(!SignatureCardPresentation.ShouldYieldPortraitToExternalSignature(cardNode),
                 "未安装异画库时 ShouldYieldPortraitToExternalSignature 必须为 false。");
 
-            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, cardNode, cardModel);
+            // When SignatureCardPresentation is inactive, SyncSignatureSwitchVisibility must leave %SignatureSwitch untouched.
+            var untouchedSwitch = Bare<Control>();
+            State(untouchedSwitch).Visible = true;
+            State(screen).NamedChildren["%SignatureSwitch"] = untouchedSwitch;
+            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen);
+            Require(State(untouchedSwitch).Visible,
+                "未接入异画库时 SyncSignatureSwitchVisibility 不得改动 %SignatureSwitch.Visible。");
+            State(screen).NamedChildren.Remove("%SignatureSwitch");
+
             CardSkinControls.ApplySelectedPortraitToNode(cardNode, default);
 
             Require(ReferenceEquals(RectTextures[portraitRect], vanillaPortrait),
@@ -289,6 +297,9 @@ internal static class OstyPlacementAndInspectSignatureTests
 
             // Initial display of SigA (create layers & show SigA), plus simulate SignatureLib setting %Portrait.
             SignatureCardPresentation.SynchronizeCardNode(inspectCard);
+            CardInspectSkinControls.SyncSignatureSwitchVisibility(inspectScreen);
+            Require(!State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
+                "接入异画库后，即使处于 FollowExternal，%SignatureSwitch 也必须全局隐藏且不写 Meta。");
             Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.RenderedId == "SigA",
                 "初始 FollowExternal 应渲染 SigA。");
             RectTextures[portraitRect] = externalSigPortrait;
@@ -300,7 +311,7 @@ internal static class OstyPlacementAndInspectSignatureTests
             Require(ReferenceEquals(RectTextures[portraitRect], externalSigPortrait),
                 "FollowExternal 模式下 ApplySelectedPortraitToNode 不得用原版小图覆盖异画库设置的 %Portrait。");
 
-            // 2) Simulate clicking arrow to switch SigA -> SigB and notifying SkinChanger.
+            // 2) Simulate external CurrentSignature change SigA -> SigB and notifying SkinChanger.
             FakeSigLib.FakeSignatureManager.CurrentSignature[cardModel.Id] = sigB;
             _refreshCardSkinCalls = 0;
             CardSkinControls.RefreshInspectScreenAfterExternalCatalogChange(inspectScreen, null);
@@ -310,8 +321,8 @@ internal static class OstyPlacementAndInspectSignatureTests
             Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.RenderedId == "SigB" &&
                     FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.Visible == true,
                 "FollowExternal 下切到 SigB 后，SynchronizeCardNode 必须把大卡切到 SigB。");
-            Require(State(signatureSwitch).Visible,
-                "FollowExternal 切换异画期间 %SignatureSwitch 必须保持可见。");
+            Require(!State(signatureSwitch).Visible,
+                "FollowExternal 切换异画期间 %SignatureSwitch 仍保持全局隐藏。");
 
             // 3) Switching SignatureLib off for this card restores normal portrait fallback.
             FakeSigLib.FakeSignatureManager.SignatureEnable[cardModel.Id] = false;
@@ -389,65 +400,52 @@ internal static class OstyPlacementAndInspectSignatureTests
             var cardANode = MakeFakeNCard(cardA, out _);
             var cardBNode = MakeFakeNCard(cardB, out _);
 
-            // (a) FollowExternal on cardA: arrow visible, no Meta marker.
+            var setCardPostfix = AccessTools.Method(typeof(CardInspectSkinSetCardPatch), "Postfix")!;
+
+            // (a) FollowExternal on cardA: single entry SetCard Postfix globally hides arrow with no Meta marker.
             State(signatureSwitch).Visible = true;
             State(screen).NamedChildren["Card"] = cardANode;
-            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, cardANode, cardA);
-            Require(State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
-                "FollowExternal 时不应隐藏 %SignatureSwitch 或写入隐藏标记。");
+            setCardPostfix.Invoke(null, [screen]);
+            Require(!State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
+                "接入异画库后，即使处于 FollowExternal 也必须隐藏 %SignatureSwitch 且不写隐藏标记。");
 
-            // (b) Hover preview of a non-FollowExternal option hides arrow and marks Meta; clearing preview restores it.
+            // (b) Hover preview & clear preview keep arrow hidden without Meta.
             SkinService.SetInspectNodePreview(cardANode, cardA.Id.ToString(), SkinCatalog.BaseOptionId);
-            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, cardANode, cardA);
-            Require(!State(signatureSwitch).Visible && State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
-                "悬停预览切换到非 FollowExternal 选项时必须立即隐藏 %SignatureSwitch 并记录 Meta。");
+            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen);
+            Require(!State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
+                "悬停预览切换到非 FollowExternal 选项时 %SignatureSwitch 仍必须保持隐藏且不写 Meta。");
 
             SkinService.ClearInspectNodePreview(cardANode);
-            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, cardANode, cardA);
-            Require(State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
-                "退出悬停预览回到 FollowExternal 后必须恢复 %SignatureSwitch 并清理 Meta。");
+            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen);
+            Require(!State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
+                "退出悬停预览回到 FollowExternal 后 %SignatureSwitch 仍必须全局保持隐藏。");
 
-            // (c) Taking over cardA via normal card pack hides %SignatureSwitch; switching back to inherit restores it.
+            // (c) Normal card pack override & returning to inherit both stay hidden when active.
             Require(SkinService.ApplyCardSelection(cardA, "silent_normal_pack"), "应用单卡普通卡面失败。");
-            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, cardANode, cardA);
-            Require(!State(signatureSwitch).Visible && State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
-                "单卡被普通卡面或原版接管时必须隐藏 %SignatureSwitch。");
+            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen);
+            Require(!State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
+                "单卡被普通卡面接管时 %SignatureSwitch 必须保持隐藏。");
 
             Require(SkinService.ApplyCardSelection(cardA, SkinService.InheritCardSelectionId), "单卡恢复跟随分类失败。");
-            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, cardANode, cardA);
-            Require(State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
-                "恢复 FollowExternal 且同一张卡时必须恢复显示 %SignatureSwitch。");
+            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen);
+            Require(!State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
+                "恢复 FollowExternal 后 %SignatureSwitch 仍必须保持全局隐藏。");
 
-            // (d) Card-switch isolation: hide arrow on cardA, switch to cardB (no signature, SignatureLib hid arrow).
+            // (d) Flipping to a card without signatures stays hidden; SetCard Postfix keeps it hidden.
             Require(SkinService.ApplyCardSelection(cardA, SkinCatalog.BaseOptionId), "单卡设原版失败。");
-            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, cardANode, cardA);
-            Require(!State(signatureSwitch).Visible, "设原版后 %SignatureSwitch 应隐藏。");
-
-            // Simulate user flipping inspect page to cardB (which has no signatures so SignatureLib set Visible = false).
             State(screen).NamedChildren["Card"] = cardBNode;
-            State(signatureSwitch).Visible = false;
-            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, cardBNode, cardB);
+            State(signatureSwitch).Visible = true;
+            setCardPostfix.Invoke(null, [screen]);
             Require(!State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
-                "切到原本无异画的 cardB 时，不得误把上一张卡的隐藏 Meta 当成要为 cardB 显示箭头，且应清理旧 Meta。");
+                "翻到无异画卡经 SetCard 后置仍必须隐藏 %SignatureSwitch 且无 Meta。");
 
-            // (e) Originally-hidden arrow on cardB stays hidden when taken over and returned to FollowExternal.
-            Require(SkinService.ApplyCardSelection(cardB, "silent_normal_pack"), "cardB 应用普通卡面失败。");
-            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, cardBNode, cardB);
-            Require(!State(signatureSwitch).Visible && !State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
-                "原本就隐藏的 %SignatureSwitch 被接管时不该打上“由切换器隐藏”的标记。");
-
-            Require(SkinService.ApplyCardSelection(cardB, SkinService.InheritCardSelectionId), "cardB 恢复跟随失败。");
-            CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, cardBNode, cardB);
-            Require(!State(signatureSwitch).Visible,
-                "原本隐藏的 %SignatureSwitch 回到 FollowExternal 后仍必须保持隐藏。");
-
-            // (f) Also verify CardInspectSkinControls.Sync(screen) null-selector early-return path still syncs %SignatureSwitch.
+            // (e) When bridge is inactive/degraded, SetCard Postfix must NOT touch %SignatureSwitch.Visible.
+            SignatureCardPresentation.ResetForTests();
             State(screen).NamedChildren["Card"] = cardANode;
             State(signatureSwitch).Visible = true;
-            Require(SkinService.ApplyCardSelection(cardA, SkinCatalog.BaseOptionId), "cardA 设原版失败。");
-            CardInspectSkinControls.Sync(screen);
-            Require(!State(signatureSwitch).Visible && State(signatureSwitch).Meta.ContainsKey("sc_hidden_signature_switch"),
-                "CardInspectSkinControls.Sync 在 selector 缺失/未挂载时也必须同步隐藏 %SignatureSwitch。");
+            setCardPostfix.Invoke(null, [screen]);
+            Require(State(signatureSwitch).Visible,
+                "未接入或桥接降级时，SetCard 后置不得触碰 %SignatureSwitch.Visible。");
         }
         finally
         {
@@ -1018,6 +1016,9 @@ internal static class OstyPlacementAndInspectSignatureTests
             }
 
             AccessTools.Field(CatalogType, "_artPackCardGroups")!.SetValue(catalog, new Dictionary<string, CardSkinGroup>(StringComparer.OrdinalIgnoreCase));
+            AccessTools.Field(CatalogType, "_externalCardSignatureOptionsByModel")!.SetValue(catalog, new Dictionary<string, List<CardSkinOption>>(StringComparer.OrdinalIgnoreCase));
+            AccessTools.Field(CatalogType, "_externalCardSignatureOptionsById")!.SetValue(catalog, new Dictionary<string, CardSkinOption>(StringComparer.OrdinalIgnoreCase));
+            AccessTools.Field(CatalogType, "_externalLegacyRawIdToPackagesByGroup")!.SetValue(catalog, new Dictionary<string, Dictionary<string, List<string>>>(StringComparer.OrdinalIgnoreCase));
             return catalog;
         }
 

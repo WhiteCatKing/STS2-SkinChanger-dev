@@ -82,7 +82,7 @@
 - **重放主人 `_Ready` 期间保护独立随从**：`ReplaySelectedCreatureNodeReady` 外层的 `CaptureIndependentCompanionGuards` / `RestoreIndependentCompanionGuards` 不能删。
 - **读档先确认资源就绪**：`OnLoadRunEntering` 在进第一个房间前，调用 `EnsureRunCharacterResourcesReadyOnce`，只针对本机角色和队友需要的提供者，逐个激活。不要改回批量激活，也不要在单机正常读档时多做事。门禁 `run-load-resource-readiness-and-teammate-portraits`。
 - **队友头像**：只有确认是那套皮肤自己的头像时，才锁住（`ConfirmedOwnership`）；`verified_vanilla` 不算确认，不能挡回作者自己写入的头像。
-- **异画库箭头**：检视大图里的 `%SignatureSwitch`，只有仲裁结果是 `FollowExternal` 时才可见；判断放在 `NInspectCardScreen.SetCard` 后置（`Priority.Last`），要排在 SignatureLib 自己的后置之后。不要再加别的地方去改这个箭头的显隐。门禁 `inspect-signature-switch-click-and-setcard-sync`。
+- **异画库箭头**：唯一隐藏实现仍只保留 `CardInspectSkinControls.SyncSignatureSwitchVisibility`，触发点共两处：① `NInspectCardScreen.SetCard` 后置（`Priority.Last`，排在 SignatureLib 自己的后置之后）；② 检视屏勾选「启用异画」时，SignatureLib 回调内先改 `%SignatureSwitch.Visible` 再调用 `SwitchCardNodeSignature`，经 `BatchSignatureNodeChangedPostfix` → `RefreshInspectScreenAfterExternalCatalogChange` 触发同一隐藏函数。切换器接入异画库时一律隐藏 `%SignatureSwitch`；未接入或桥接降级时不碰。不要在别处另写显隐逻辑。门禁 `inspect-signature-switch-click-and-setcard-sync`。
 
 ## 改完必须做
 

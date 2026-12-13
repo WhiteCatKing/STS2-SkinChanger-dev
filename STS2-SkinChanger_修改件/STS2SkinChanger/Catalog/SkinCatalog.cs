@@ -98,6 +98,12 @@ internal sealed partial class SkinCatalog : IDisposable
     private readonly List<CardSkinGroup> _cardGroups;
     private List<CardSkinGroup>? _localCardGroupsSnapshot;
     private CardCatalogEntry[] _cardCatalogEntries = [];
+    private Dictionary<string, List<CardSkinOption>>? _externalCardSignatureOptionsByModel =
+        new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, CardSkinOption>? _externalCardSignatureOptionsById =
+        new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, Dictionary<string, List<string>>>? _externalLegacyRawIdToPackagesByGroup =
+        new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string>? _knownCardGroups;
     private HashSet<string>? _cardTypesSharedAcrossPools;
     internal bool IsCardTypeSharedAcrossPools(string cardType) => _cardTypesSharedAcrossPools?.Contains(cardType) == true;
@@ -5389,6 +5395,91 @@ internal sealed partial class SkinCatalog : IDisposable
         _localCardGroupsSnapshot = _cardGroups.Select(CloneCardGroup).ToList();
     }
 
+    public IReadOnlyList<CardSkinOption> GetExternalCardSignatureOptionsForModel(string cardModelId) =>
+        !string.IsNullOrWhiteSpace(cardModelId) &&
+        _externalCardSignatureOptionsByModel?.TryGetValue(cardModelId, out var options) == true
+            ? options
+            : [];
+
+    public CardSkinOption? FindExternalCardSignatureOption(string optionId) =>
+        !string.IsNullOrWhiteSpace(optionId) &&
+        _externalCardSignatureOptionsById?.TryGetValue(optionId, out var option) == true
+            ? option
+            : null;
+
+    public IReadOnlyList<string> GetExternalPackageIdsForLegacyRawId(string groupId, string rawId) =>
+        !string.IsNullOrWhiteSpace(groupId) &&
+        !string.IsNullOrWhiteSpace(rawId) &&
+        _externalLegacyRawIdToPackagesByGroup?.TryGetValue(groupId, out var byRawId) == true &&
+        byRawId.TryGetValue(rawId, out var packages)
+            ? packages
+            : [];
+
+    public string? ResolveCardPortraitPathForOption(string groupId, CardSkinOption option, string resourcePath)
+    {
+        if (option.IsExternalSignature || string.IsNullOrWhiteSpace(resourcePath))
+        {
+            return null;
+        }
+
+        if (ResolveCardProviderAsset(option, resourcePath) != null)
+        {
+            return resourcePath;
+        }
+
+        if (TryGetCardArtIdentity(resourcePath) is not { } pathIdentity)
+        {
+            return null;
+        }
+
+        var preferAncient = groupId.Equals("ancients", StringComparison.OrdinalIgnoreCase) ||
+                            resourcePath.Contains("ancient", StringComparison.OrdinalIgnoreCase);
+        foreach (var pair in option.AncientPortraits)
+        {
+            if (!CardStemsMatch(NormalizeCardToken(pair.Key), pathIdentity.Stem))
+            {
+                continue;
+            }
+
+            var first = preferAncient ? pair.Value.AncientPortrait : pair.Value.NormalPortrait;
+            var second = preferAncient ? pair.Value.NormalPortrait : pair.Value.AncientPortrait;
+            if (!string.IsNullOrWhiteSpace(first) && ResolveCardProviderAsset(option, first) != null)
+            {
+                return first;
+            }
+
+            if (!string.IsNullOrWhiteSpace(second) && ResolveCardProviderAsset(option, second) != null)
+            {
+                return second;
+            }
+        }
+
+        foreach (var pair in option.NormalPortraits)
+        {
+            if (CardStemsMatch(NormalizeCardToken(pair.Key), pathIdentity.Stem) &&
+                !string.IsNullOrWhiteSpace(pair.Value) &&
+                ResolveCardProviderAsset(option, pair.Value) != null)
+            {
+                return pair.Value;
+            }
+        }
+
+        foreach (var assetPath in option.Assets.Keys)
+        {
+            if (TryGetCardArtIdentity(assetPath) is { } assetIdentity &&
+                (string.IsNullOrEmpty(assetIdentity.Category) ||
+                 assetIdentity.Category.Equals(pathIdentity.Category, StringComparison.OrdinalIgnoreCase) ||
+                 assetIdentity.Category.Equals(groupId, StringComparison.OrdinalIgnoreCase)) &&
+                CardStemsMatch(assetIdentity.Stem, pathIdentity.Stem) &&
+                ResolveCardProviderAsset(option, assetPath) != null)
+            {
+                return assetPath;
+            }
+        }
+
+        return null;
+    }
+
     public void ReplaceExternalCardSignatureOptions(
         IReadOnlyList<ExternalSignatureCatalogEntry> externalEntries)
     {
@@ -5408,6 +5499,13 @@ internal sealed partial class SkinCatalog : IDisposable
             CloneCardGroup,
             StringComparer.OrdinalIgnoreCase);
 
+        var externalByModel = _externalCardSignatureOptionsByModel ??= new(StringComparer.OrdinalIgnoreCase);
+        var externalById = _externalCardSignatureOptionsById ??= new(StringComparer.OrdinalIgnoreCase);
+        var legacyByGroup = _externalLegacyRawIdToPackagesByGroup ??= new(StringComparer.OrdinalIgnoreCase);
+        externalByModel.Clear();
+        externalById.Clear();
+        legacyByGroup.Clear();
+
         if (externalEntries.Count > 0 && _cardCatalogEntries.Length > 0)
         {
             var cardsByKey = new Dictionary<string, List<CardCatalogEntry>>(StringComparer.OrdinalIgnoreCase);
@@ -5425,8 +5523,21 @@ internal sealed partial class SkinCatalog : IDisposable
 
             var emptyNormal = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var emptyAncient = new Dictionary<string, AncientCardPortrait>(StringComparer.OrdinalIgnoreCase);
+            var packageModelsByGroup =
+                new Dictionary<string, Dictionary<string, (string DisplayName, Dictionary<string, string> ModelNames)>>(
+                    StringComparer.OrdinalIgnoreCase);
+            var seenConcreteByModel =
+                new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var external in externalEntries)
             {
+                var packageOptionId = !string.IsNullOrWhiteSpace(external.PackageOptionId)
+                    ? external.PackageOptionId
+                    : SignatureCardPresentation.ExternalUnattributedPackageOptionId;
+                var packageDisplayName = !string.IsNullOrWhiteSpace(external.PackageDisplayName)
+                    ? external.PackageDisplayName
+                    : ModLocalization.ExternalSignatureUnattributedMarker;
+
                 var byGroup = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
                 foreach (var pair in external.CoveredModelNames)
                 {
@@ -5451,21 +5562,117 @@ internal sealed partial class SkinCatalog : IDisposable
                             AddExternalCoverage(byGroup, card.PoolGroupId, modelKey, pair.Value);
                             AddExternalCoverage(byGroup, "ancients", modelKey, pair.Value);
                         }
+
+                        if (!seenConcreteByModel.TryGetValue(modelKey, out var seenRawIds))
+                        {
+                            seenRawIds = new HashSet<string>(StringComparer.Ordinal);
+                            seenConcreteByModel.Add(modelKey, seenRawIds);
+                        }
+
+                        if (seenRawIds.Add(external.RawSignatureId))
+                        {
+                            var concreteOption = new CardSkinOption(
+                                external.OptionId,
+                                external.DisplayName,
+                                emptyNormal,
+                                emptyAncient)
+                            {
+                                ExternalSignatureRawId = external.RawSignatureId,
+                                ExternalSignaturePackageId = packageOptionId,
+                                ExternalSignatureModelNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                                {
+                                    [modelKey] = pair.Value
+                                }
+                            };
+                            if (!_externalCardSignatureOptionsByModel.TryGetValue(modelKey, out var modelOptions))
+                            {
+                                modelOptions = [];
+                                _externalCardSignatureOptionsByModel.Add(modelKey, modelOptions);
+                            }
+
+                            modelOptions.Add(concreteOption);
+                            _externalCardSignatureOptionsById.TryAdd(concreteOption.Id, concreteOption);
+                        }
                     }
                 }
 
                 foreach (var groupPair in byGroup)
                 {
-                    var option = new CardSkinOption(
-                        external.OptionId,
-                        external.DisplayName,
+                    if (!packageModelsByGroup.TryGetValue(groupPair.Key, out var byPackage))
+                    {
+                        byPackage = new Dictionary<string, (string DisplayName, Dictionary<string, string> ModelNames)>(
+                            StringComparer.OrdinalIgnoreCase);
+                        packageModelsByGroup.Add(groupPair.Key, byPackage);
+                    }
+
+                    if (!byPackage.TryGetValue(packageOptionId, out var packageEntry))
+                    {
+                        packageEntry = (
+                            packageDisplayName,
+                            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+                        byPackage.Add(packageOptionId, packageEntry);
+                    }
+
+                    foreach (var modelPair in groupPair.Value)
+                    {
+                        if (!packageEntry.ModelNames.ContainsKey(modelPair.Key))
+                        {
+                            packageEntry.ModelNames[modelPair.Key] = modelPair.Value;
+                        }
+                    }
+
+                    if (!_externalLegacyRawIdToPackagesByGroup.TryGetValue(groupPair.Key, out var byRawId))
+                    {
+                        byRawId = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+                        _externalLegacyRawIdToPackagesByGroup.Add(groupPair.Key, byRawId);
+                    }
+
+                    if (!byRawId.TryGetValue(external.RawSignatureId, out var pkgList))
+                    {
+                        pkgList = [];
+                        byRawId.Add(external.RawSignatureId, pkgList);
+                    }
+
+                    if (!pkgList.Contains(packageOptionId, StringComparer.OrdinalIgnoreCase))
+                    {
+                        pkgList.Add(packageOptionId);
+                    }
+                }
+            }
+
+            foreach (var groupPair in packageModelsByGroup)
+            {
+                foreach (var packagePair in groupPair.Value)
+                {
+                    var packageOption = new CardSkinOption(
+                        packagePair.Key,
+                        packagePair.Value.DisplayName,
                         emptyNormal,
                         emptyAncient)
                     {
-                        ExternalSignatureRawId = external.RawSignatureId,
-                        ExternalSignatureModelNames = groupPair.Value
+                        ExternalSignaturePackageId = packagePair.Key,
+                        ExternalSignatureModelNames = packagePair.Value.ModelNames
                     };
-                    AddCardOption(groups, groupPair.Key, option);
+                    AddCardOption(groups, groupPair.Key, packageOption);
+                }
+            }
+
+            foreach (var modelOptions in _externalCardSignatureOptionsByModel.Values)
+            {
+                modelOptions.Sort((left, right) =>
+                {
+                    var cmp = string.Compare(left.Name, right.Name, StringComparison.CurrentCultureIgnoreCase);
+                    return cmp != 0
+                        ? cmp
+                        : string.CompareOrdinal(left.ExternalSignatureRawId, right.ExternalSignatureRawId);
+                });
+            }
+
+            foreach (var byRawId in _externalLegacyRawIdToPackagesByGroup.Values)
+            {
+                foreach (var pkgList in byRawId.Values)
+                {
+                    pkgList.Sort(StringComparer.OrdinalIgnoreCase);
                 }
             }
         }
@@ -10890,9 +11097,15 @@ internal sealed record CardSkinOption(
     public IReadOnlyDictionary<string, string> CardNames { get; init; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     public string? ExternalSignatureRawId { get; init; }
+    public string? ExternalSignaturePackageId { get; init; }
     public IReadOnlyDictionary<string, string> ExternalSignatureModelNames { get; init; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-    public bool IsExternalSignature => !string.IsNullOrWhiteSpace(ExternalSignatureRawId);
+    public bool IsExternalSignaturePackage =>
+        !string.IsNullOrWhiteSpace(ExternalSignaturePackageId) &&
+        string.IsNullOrWhiteSpace(ExternalSignatureRawId);
+    public bool IsExternalSignature =>
+        !string.IsNullOrWhiteSpace(ExternalSignatureRawId) ||
+        !string.IsNullOrWhiteSpace(ExternalSignaturePackageId);
 
     public string GetNameForCard(string cardType) => CardNames.GetValueOrDefault(cardType) ?? Name;
 
@@ -10946,6 +11159,7 @@ internal sealed record CardSkinOption(
             CardPresentations = presentations,
             CardNames = names,
             ExternalSignatureRawId = ExternalSignatureRawId ?? other.ExternalSignatureRawId,
+            ExternalSignaturePackageId = ExternalSignaturePackageId ?? other.ExternalSignaturePackageId,
             ExternalSignatureModelNames = externalModelNames,
             CardSurfaces = surfaces,
             ProviderRootPath = ProviderRootPath ?? other.ProviderRootPath,

@@ -1,10 +1,12 @@
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Localization;
+using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using STS2SkinChanger.Catalog;
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -29,7 +31,10 @@ internal readonly record struct CardVisualDecision(
     string EffectiveOptionId,
     string? SelectedExternalRawId,
     bool ExternalEnabled,
-    bool ExternalHasCurrent)
+    bool ExternalHasCurrent,
+    string? ExternalCurrentRawId = null,
+    string? WinningGroupId = null,
+    string? SourcePackageId = null)
 {
     public bool SuppressExternal =>
         Mode is CardSignatureMode.ExplicitVanilla or CardSignatureMode.NormalCardPack ||
@@ -47,14 +52,21 @@ internal readonly record struct CardVisualDecision(
         Mode == CardSignatureMode.SelectedExternalSignature && !ExternalEnabled;
 
     public string RenderRefreshKey =>
-        $"{EffectiveOptionId}\n{(int)Mode}\n{SelectedExternalRawId ?? string.Empty}\n{ExternalEnabled}\n{ExternalHasCurrent}";
+        $"{EffectiveOptionId}\n{(int)Mode}\n{SelectedExternalRawId ?? string.Empty}\n{ExternalEnabled}\n{ExternalHasCurrent}\n{ExternalCurrentRawId ?? string.Empty}\n{SourcePackageId ?? string.Empty}";
 }
+
+internal readonly record struct ExternalModHostInfo(
+    string ModId,
+    string DisplayName,
+    IReadOnlyList<Assembly> Assemblies);
 
 internal readonly record struct ExternalSignatureCatalogEntry(
     string OptionId,
     string RawSignatureId,
     string DisplayName,
-    IReadOnlyDictionary<string, string> CoveredModelNames);
+    IReadOnlyDictionary<string, string> CoveredModelNames,
+    string? PackageOptionId = null,
+    string? PackageDisplayName = null);
 
 internal readonly record struct NodePreviewOverride(string CardId, string OptionId);
 
@@ -66,12 +78,15 @@ internal readonly record struct NodePreviewOverride(string CardId, string Option
 internal static class SignatureCardPresentation
 {
     public const string ExternalOptionIdPrefix = "extsig:";
+    public const string ExternalPackageOptionIdPrefix = "extsigpack:";
+    public const string ExternalUnattributedPackageOptionId = "extsigpack:unknown";
     private const string HarmonyOwnerId = "Gurio.SkinChanger.ExternalSignatureCompat";
 
     private static readonly object Sync = new();
     private static readonly HashSet<Assembly> DegradedAssemblies = [];
     private static readonly HashSet<string> LoggedMissingCardResources = new(StringComparer.Ordinal);
     private static readonly HashSet<string> LoggedCardRuntimeFailures = new(StringComparer.Ordinal);
+    private static readonly Dictionary<(string ModelId, string RawId), Assembly> LateRegisteredAssemblies = [];
     private static readonly ConditionalWeakTable<NCard, NodeSignatureState> NodeStates = new();
     private static readonly PropertyInfo? HolderCardNodeProperty =
         AccessTools.Property(typeof(NCardHolder), "CardNode");
@@ -91,6 +106,7 @@ internal static class SignatureCardPresentation
     internal static Action<NCard>? RestoreBaselineHandler { get; set; }
     internal static Func<NCard?, CardModel, CardVisualDecision>? DecisionResolver { get; set; }
     internal static Func<NCard, bool>? NodeReadyCheckForTests { get; set; }
+    internal static Func<IReadOnlyList<ExternalModHostInfo>>? ModHostsResolverForTests { get; set; }
 
     public static bool IsActive
     {
@@ -152,15 +168,71 @@ internal static class SignatureCardPresentation
         }
     }
 
-    public static bool IsExternalSignatureOptionId(string? optionId) =>
+    public static string EncodePackageOptionId(string packageKey)
+    {
+        if (string.IsNullOrWhiteSpace(packageKey) ||
+            packageKey.Equals("unknown", StringComparison.OrdinalIgnoreCase))
+        {
+            return ExternalUnattributedPackageOptionId;
+        }
+
+        return ExternalPackageOptionIdPrefix +
+               Convert.ToHexString(Encoding.UTF8.GetBytes(packageKey)).ToLowerInvariant();
+    }
+
+    public static bool TryDecodePackageOptionId(string? optionId, out string packageKey)
+    {
+        packageKey = string.Empty;
+        if (string.IsNullOrWhiteSpace(optionId) ||
+            !optionId.StartsWith(ExternalPackageOptionIdPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (optionId.Equals(ExternalUnattributedPackageOptionId, StringComparison.OrdinalIgnoreCase))
+        {
+            packageKey = "unknown";
+            return true;
+        }
+
+        var hex = optionId[ExternalPackageOptionIdPrefix.Length..];
+        if (hex.Length == 0 || (hex.Length & 1) != 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var bytes = Convert.FromHexString(hex);
+            packageKey = Encoding.UTF8.GetString(bytes);
+            return packageKey.Length > 0;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    public static bool IsConcreteExternalSignatureOptionId(string? optionId) =>
         TryDecodeOptionId(optionId, out _);
+
+    public static bool IsExternalSignaturePackageOptionId(string? optionId) =>
+        TryDecodePackageOptionId(optionId, out _);
+
+    public static bool IsExternalSignatureOptionId(string? optionId) =>
+        IsConcreteExternalSignatureOptionId(optionId) || IsExternalSignaturePackageOptionId(optionId);
 
     public static CardVisualDecision EvaluateArbitration(
         string individualSelection,
-        Func<string, bool> optionExistsForCard,
+        Func<string, bool> individualOptionExistsForCard,
+        Func<string, bool> priorityOptionCoversCard,
+        Func<string, string?> resolvePackageFallbackRawId,
+        Func<string, string?> resolvePackageIdForRawId,
         IReadOnlyList<CardPriorityCategoryInput> priorityGroups,
         bool externalEnabled,
-        bool externalHasCurrent)
+        bool externalHasCurrent,
+        string? currentRawId = null,
+        string? currentPackageId = null)
     {
         if (individualSelection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
         {
@@ -169,12 +241,15 @@ internal static class SignatureCardPresentation
                 SkinCatalog.BaseOptionId,
                 null,
                 externalEnabled,
-                externalHasCurrent);
+                externalHasCurrent,
+                currentRawId,
+                null,
+                null);
         }
 
         if (!string.IsNullOrWhiteSpace(individualSelection) &&
             !individualSelection.Equals("__inherit__", StringComparison.OrdinalIgnoreCase) &&
-            optionExistsForCard(individualSelection))
+            individualOptionExistsForCard(individualSelection))
         {
             return TryDecodeOptionId(individualSelection, out var rawIndividualId)
                 ? new CardVisualDecision(
@@ -182,39 +257,102 @@ internal static class SignatureCardPresentation
                     individualSelection,
                     rawIndividualId,
                     externalEnabled,
-                    externalHasCurrent)
+                    externalHasCurrent,
+                    currentRawId,
+                    null,
+                    resolvePackageIdForRawId(rawIndividualId))
                 : new CardVisualDecision(
                     CardSignatureMode.NormalCardPack,
                     individualSelection,
                     null,
                     externalEnabled,
-                    externalHasCurrent);
+                    externalHasCurrent,
+                    currentRawId,
+                    null,
+                    null);
         }
 
         HashSet<string>? excluded = null;
+        var currentPackDisabled = false;
+        var currentPackDisabledOnlyLegacy = true;
+
         for (var index = 0; index < priorityGroups.Count; index++)
         {
             var group = priorityGroups[index];
             foreach (var entry in group.Entries)
             {
-                if (entry.Enabled &&
-                    excluded?.Contains(entry.OptionId) != true &&
-                    optionExistsForCard(entry.OptionId))
+                if (!entry.Enabled)
                 {
-                    return TryDecodeOptionId(entry.OptionId, out var rawPriorityId)
-                        ? new CardVisualDecision(
-                            CardSignatureMode.SelectedExternalSignature,
-                            entry.OptionId,
-                            rawPriorityId,
-                            externalEnabled,
-                            externalHasCurrent)
-                        : new CardVisualDecision(
-                            CardSignatureMode.NormalCardPack,
-                            entry.OptionId,
+                    if (IsExternalSignaturePackageOptionId(entry.OptionId) &&
+                        !string.IsNullOrEmpty(currentPackageId) &&
+                        entry.OptionId.Equals(currentPackageId, StringComparison.OrdinalIgnoreCase) &&
+                        priorityOptionCoversCard(entry.OptionId))
+                    {
+                        currentPackDisabled = true;
+                        if (!entry.LegacyFollowWhenUnmatched)
+                        {
+                            currentPackDisabledOnlyLegacy = false;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (excluded?.Contains(entry.OptionId) == true ||
+                    !priorityOptionCoversCard(entry.OptionId))
+                {
+                    continue;
+                }
+
+                if (IsExternalSignaturePackageOptionId(entry.OptionId))
+                {
+                    if (!externalEnabled)
+                    {
+                        continue;
+                    }
+
+                    if (externalHasCurrent &&
+                        !string.IsNullOrEmpty(currentPackageId) &&
+                        !string.IsNullOrEmpty(currentRawId) &&
+                        entry.OptionId.Equals(currentPackageId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new CardVisualDecision(
+                            CardSignatureMode.FollowExternal,
+                            EncodeOptionId(currentRawId),
                             null,
                             externalEnabled,
-                            externalHasCurrent);
+                            externalHasCurrent,
+                            currentRawId,
+                            group.GroupId,
+                            entry.OptionId);
+                    }
+
+                    var fallbackRawId = resolvePackageFallbackRawId(entry.OptionId);
+                    if (!string.IsNullOrEmpty(fallbackRawId))
+                    {
+                        return new CardVisualDecision(
+                            CardSignatureMode.SelectedExternalSignature,
+                            EncodeOptionId(fallbackRawId),
+                            fallbackRawId,
+                            externalEnabled,
+                            externalHasCurrent,
+                            currentRawId,
+                            group.GroupId,
+                            entry.OptionId);
+                    }
+
+                    continue;
                 }
+
+                return new CardVisualDecision(
+                    CardSignatureMode.NormalCardPack,
+                    entry.OptionId,
+                    null,
+                    externalEnabled,
+                    externalHasCurrent,
+                    currentRawId,
+                    group.GroupId,
+                    null);
             }
 
             if (group.ExplicitAllOriginal)
@@ -224,7 +362,10 @@ internal static class SignatureCardPresentation
                     SkinCatalog.BaseOptionId,
                     null,
                     externalEnabled,
-                    externalHasCurrent);
+                    externalHasCurrent,
+                    currentRawId,
+                    group.GroupId,
+                    null);
             }
 
             if (index + 1 < priorityGroups.Count)
@@ -234,12 +375,32 @@ internal static class SignatureCardPresentation
             }
         }
 
+        if (currentPackDisabled && !currentPackDisabledOnlyLegacy)
+        {
+            return new CardVisualDecision(
+                CardSignatureMode.ExplicitVanilla,
+                SkinCatalog.BaseOptionId,
+                null,
+                externalEnabled,
+                externalHasCurrent,
+                currentRawId,
+                null,
+                null);
+        }
+
+        var followOptionId = externalEnabled && externalHasCurrent && !string.IsNullOrEmpty(currentRawId)
+            ? EncodeOptionId(currentRawId)
+            : SkinCatalog.BaseOptionId;
+        var followPackageId = externalEnabled && externalHasCurrent ? currentPackageId : null;
         return new CardVisualDecision(
             CardSignatureMode.FollowExternal,
-            SkinCatalog.BaseOptionId,
+            followOptionId,
             null,
             externalEnabled,
-            externalHasCurrent);
+            externalHasCurrent,
+            currentRawId,
+            null,
+            followPackageId);
     }
 
     public static bool TryBindAssembly(Assembly assembly, IReadOnlyCollection<Type> types)
@@ -291,6 +452,7 @@ internal static class SignatureCardPresentation
             DegradedAssemblies.Clear();
             LoggedMissingCardResources.Clear();
             LoggedCardRuntimeFailures.Clear();
+            LateRegisteredAssemblies.Clear();
         }
 
         _scopeStack?.Clear();
@@ -300,6 +462,7 @@ internal static class SignatureCardPresentation
         RestoreBaselineHandler = null;
         DecisionResolver = null;
         NodeReadyCheckForTests = null;
+        ModHostsResolverForTests = null;
     }
 
     internal static bool BindContractForTests(Assembly assembly) =>
@@ -308,9 +471,13 @@ internal static class SignatureCardPresentation
     public static IReadOnlyList<ExternalSignatureCatalogEntry> CaptureCatalogSnapshot(IEnumerable<CardModel> cards)
     {
         SignatureLibContract? contract;
+        Dictionary<(string ModelId, string RawId), Assembly> lateRegisteredSnapshot;
         lock (Sync)
         {
             contract = _contract;
+            lateRegisteredSnapshot = LateRegisteredAssemblies.Count == 0
+                ? []
+                : new Dictionary<(string ModelId, string RawId), Assembly>(LateRegisteredAssemblies);
         }
 
         if (contract == null)
@@ -318,8 +485,8 @@ internal static class SignatureCardPresentation
             return [];
         }
 
-        var byRawId = new Dictionary<string, (string RawId, string DisplayName, Dictionary<string, string> ModelNames)>(
-            StringComparer.Ordinal);
+        var hosts = BuildHostIndex();
+        var byKey = new Dictionary<(string RawId, string PackageOptionId), (string RawId, string DisplayName, string PackageOptionId, string PackageDisplayName, Dictionary<string, string> ModelNames)>();
         foreach (var card in cards)
         {
             string modelId;
@@ -357,16 +524,30 @@ internal static class SignatureCardPresentation
                 }
 
                 var localizedName = ReadInfoDisplayName(contract, info, rawId);
-                if (!byRawId.TryGetValue(rawId, out var entry))
+                var (packageOptionId, packageDisplayName) = ResolvePackageAttribution(
+                    contract,
+                    card,
+                    modelId,
+                    info,
+                    rawId,
+                    hosts,
+                    lateRegisteredSnapshot);
+                var groupKey = (rawId, packageOptionId);
+                if (!byKey.TryGetValue(groupKey, out var entry))
                 {
-                    entry = (rawId, localizedName, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
-                    byRawId[rawId] = entry;
+                    entry = (
+                        rawId,
+                        localizedName,
+                        packageOptionId,
+                        packageDisplayName,
+                        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+                    byKey[groupKey] = entry;
                 }
                 else if (entry.DisplayName.Equals(entry.RawId, StringComparison.Ordinal) &&
                          !localizedName.Equals(rawId, StringComparison.Ordinal))
                 {
-                    entry = (entry.RawId, localizedName, entry.ModelNames);
-                    byRawId[rawId] = entry;
+                    entry = (entry.RawId, localizedName, entry.PackageOptionId, entry.PackageDisplayName, entry.ModelNames);
+                    byKey[groupKey] = entry;
                 }
 
                 if (!entry.ModelNames.ContainsKey(modelId))
@@ -376,13 +557,17 @@ internal static class SignatureCardPresentation
             }
         }
 
-        return byRawId.Values
+        return byKey.Values
             .Select(entry => new ExternalSignatureCatalogEntry(
                 EncodeOptionId(entry.RawId),
                 entry.RawId,
                 entry.DisplayName,
-                entry.ModelNames))
-            .OrderBy(entry => entry.DisplayName, StringComparer.CurrentCultureIgnoreCase)
+                entry.ModelNames,
+                entry.PackageOptionId,
+                entry.PackageDisplayName))
+            .OrderBy(entry => entry.PackageDisplayName, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(entry => entry.PackageOptionId, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(entry => entry.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(entry => entry.RawSignatureId, StringComparer.Ordinal)
             .ToArray();
     }
@@ -771,12 +956,261 @@ internal static class SignatureCardPresentation
         }
 
         var status = ReadRawCardStatus(model);
+        var packageOptionId = status.Enabled && status.HasCurrent && !string.IsNullOrEmpty(status.CurrentRawId)
+            ? ResolveCurrentPackageOptionId(contract, model, status.CurrentRawId)
+            : null;
+        var effectiveId = status.Enabled && status.HasCurrent && !string.IsNullOrEmpty(status.CurrentRawId)
+            ? EncodeOptionId(status.CurrentRawId)
+            : SkinCatalog.BaseOptionId;
         return new CardVisualDecision(
             CardSignatureMode.FollowExternal,
-            SkinCatalog.BaseOptionId,
+            effectiveId,
             null,
             status.Enabled,
-            status.HasCurrent);
+            status.HasCurrent,
+            status.CurrentRawId,
+            null,
+            packageOptionId);
+    }
+
+    private static string? ResolveCurrentPackageOptionId(
+        SignatureLibContract contract,
+        CardModel model,
+        string currentRawId)
+    {
+        var currentInfo = FindSignatureInfoObject(contract, model, currentRawId);
+        if (currentInfo == null)
+        {
+            return null;
+        }
+
+        Dictionary<(string ModelId, string RawId), Assembly> lateRegisteredSnapshot;
+        lock (Sync)
+        {
+            lateRegisteredSnapshot = LateRegisteredAssemblies.Count == 0
+                ? []
+                : new Dictionary<(string ModelId, string RawId), Assembly>(LateRegisteredAssemblies);
+        }
+
+        string modelId;
+        try
+        {
+            modelId = model.Id.ToString();
+        }
+        catch
+        {
+            return null;
+        }
+
+        var (packageOptionId, _) = ResolvePackageAttribution(
+            contract,
+            model,
+            modelId,
+            currentInfo,
+            currentRawId,
+            BuildHostIndex(),
+            lateRegisteredSnapshot);
+        return packageOptionId;
+    }
+
+    private sealed class ExternalModHostIndex(
+        Dictionary<Assembly, ExternalModHostInfo> byAssembly,
+        Dictionary<string, ExternalModHostInfo> byModId)
+    {
+        public Dictionary<Assembly, ExternalModHostInfo> ByAssembly { get; } = byAssembly;
+        public Dictionary<string, ExternalModHostInfo> ByModId { get; } = byModId;
+    }
+
+    private static ExternalModHostIndex BuildHostIndex()
+    {
+        var byAssembly = new Dictionary<Assembly, ExternalModHostInfo>();
+        var byModId = new Dictionary<string, ExternalModHostInfo>(StringComparer.OrdinalIgnoreCase);
+        var hosts = ModHostsResolverForTests?.Invoke() ?? ReadLoadedModHosts();
+        foreach (var host in hosts)
+        {
+            if (string.IsNullOrWhiteSpace(host.ModId))
+            {
+                continue;
+            }
+
+            var displayName = string.IsNullOrWhiteSpace(host.DisplayName) ? host.ModId : host.DisplayName.Trim();
+            var normalized = new ExternalModHostInfo(host.ModId.Trim(), displayName, host.Assemblies);
+            byModId.TryAdd(normalized.ModId, normalized);
+            foreach (var assembly in normalized.Assemblies)
+            {
+                if (assembly != null)
+                {
+                    byAssembly.TryAdd(assembly, normalized);
+                }
+            }
+        }
+
+        return new ExternalModHostIndex(byAssembly, byModId);
+    }
+
+    private static IReadOnlyList<ExternalModHostInfo> ReadLoadedModHosts()
+    {
+        try
+        {
+            var results = new List<ExternalModHostInfo>();
+            foreach (var mod in ModManager.Mods)
+            {
+                if (mod.state != ModLoadState.Loaded || mod.manifest == null || string.IsNullOrWhiteSpace(mod.manifest.id))
+                {
+                    continue;
+                }
+
+                var id = mod.manifest.id.Trim();
+                var name = !string.IsNullOrWhiteSpace(mod.manifest.name) ? mod.manifest.name.Trim() : id;
+                results.Add(new ExternalModHostInfo(id, name, ModAssemblyLookup.GetAssemblies(mod)));
+            }
+
+            return results;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static (string PackageOptionId, string PackageDisplayName) ResolvePackageAttribution(
+        SignatureLibContract contract,
+        CardModel card,
+        string modelId,
+        object info,
+        string rawId,
+        ExternalModHostIndex hosts,
+        IReadOnlyDictionary<(string ModelId, string RawId), Assembly> lateRegisteredSnapshot)
+    {
+        var infoAssembly = info.GetType().Assembly;
+        var candidateAssembly = infoAssembly != contract.Assembly ? infoAssembly : null;
+        candidateAssembly ??= ReadDelegateDeclaringAssembly(contract, contract.ReadInfoName(info));
+        candidateAssembly ??= ReadDelegateDeclaringAssembly(contract, contract.ReadInfoDescription(info));
+        if (candidateAssembly == null && lateRegisteredSnapshot.TryGetValue((modelId, rawId), out var lateAssembly))
+        {
+            candidateAssembly = lateAssembly;
+        }
+
+        if (candidateAssembly == null && HasInterfaceFromAssembly(card.GetType(), contract.Assembly))
+        {
+            var cardAssembly = card.GetType().Assembly;
+            if (!IsInfrastructureOrGameAssembly(cardAssembly, contract.Assembly))
+            {
+                candidateAssembly = cardAssembly;
+            }
+        }
+
+        if (candidateAssembly != null)
+        {
+            if (TryResolveHostByAssembly(candidateAssembly, hosts, out var matchedHost))
+            {
+                return (EncodePackageOptionId(matchedHost.ModId), matchedHost.DisplayName);
+            }
+
+            if (TryResolveHostByImg(contract.ReadInfoImg(info), hosts, out var imgHost))
+            {
+                return (EncodePackageOptionId(imgHost.ModId), imgHost.DisplayName);
+            }
+
+            var fallbackId = NormalizeAdapterModId(candidateAssembly.GetName().Name);
+            if (!string.IsNullOrWhiteSpace(fallbackId) &&
+                !IsInfrastructureOrGameAssembly(candidateAssembly, contract.Assembly))
+            {
+                return (EncodePackageOptionId(fallbackId), fallbackId);
+            }
+        }
+
+        if (TryResolveHostByImg(contract.ReadInfoImg(info), hosts, out var fallbackImgHost))
+        {
+            return (EncodePackageOptionId(fallbackImgHost.ModId), fallbackImgHost.DisplayName);
+        }
+
+        return (ExternalUnattributedPackageOptionId, ModLocalization.ExternalSignatureUnattributedMarker);
+    }
+
+    private static Assembly? ReadDelegateDeclaringAssembly(SignatureLibContract contract, object? value) =>
+        value is Delegate del && del.Method.DeclaringType?.Assembly is { } asm && asm != contract.Assembly
+            ? asm
+            : null;
+
+    private static bool TryResolveHostByAssembly(
+        Assembly assembly,
+        ExternalModHostIndex hosts,
+        out ExternalModHostInfo host)
+    {
+        if (hosts.ByAssembly.TryGetValue(assembly, out host))
+        {
+            return true;
+        }
+
+        var normalizedName = NormalizeAdapterModId(assembly.GetName().Name);
+        if (!string.IsNullOrWhiteSpace(normalizedName) && hosts.ByModId.TryGetValue(normalizedName, out host))
+        {
+            return true;
+        }
+
+        host = default;
+        return false;
+    }
+
+    private static bool TryResolveHostByImg(
+        string? imgPath,
+        ExternalModHostIndex hosts,
+        out ExternalModHostInfo host)
+    {
+        host = default;
+        if (string.IsNullOrWhiteSpace(imgPath) ||
+            !imgPath.StartsWith("res://", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var rest = imgPath["res://".Length..];
+        var slashIndex = rest.IndexOf('/');
+        if (slashIndex <= 0)
+        {
+            return false;
+        }
+
+        var modSegment = rest[..slashIndex];
+        return hosts.ByModId.TryGetValue(modSegment, out host);
+    }
+
+    private static string? NormalizeAdapterModId(string? assemblyName)
+    {
+        if (string.IsNullOrWhiteSpace(assemblyName))
+        {
+            return null;
+        }
+
+        const string integrationSuffix = ".SignatureIntegration";
+        return assemblyName.EndsWith(integrationSuffix, StringComparison.OrdinalIgnoreCase) &&
+               assemblyName.Length > integrationSuffix.Length
+            ? assemblyName[..^integrationSuffix.Length]
+            : assemblyName;
+    }
+
+    private static bool HasInterfaceFromAssembly(Type candidateType, Assembly interfaceAssembly) =>
+        candidateType.GetInterfaces().Any(iface => iface.Assembly == interfaceAssembly);
+
+    private static bool IsInfrastructureOrGameAssembly(Assembly assembly, Assembly contractAssembly)
+    {
+        if (assembly == contractAssembly ||
+            assembly == typeof(SignatureCardPresentation).Assembly ||
+            assembly == typeof(CardModel).Assembly ||
+            assembly == typeof(Node).Assembly ||
+            assembly == typeof(Harmony).Assembly)
+        {
+            return true;
+        }
+
+        var name = assembly.GetName().Name;
+        return string.IsNullOrWhiteSpace(name) ||
+               name.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("System", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("netstandard", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("mscorlib", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void InvokeAfterReloadWithGuard(
@@ -2011,7 +2445,55 @@ internal static class SignatureCardPresentation
         return __exception;
     }
 
-    private static void AddSignatureByCardIdPostfix() => ScheduleDeferredCatalogSync();
+    private static void AddSignatureByCardIdPostfix(ModelId __0, object? __1)
+    {
+        var contract = GetActiveContract();
+        if (contract != null && __1 != null)
+        {
+            try
+            {
+                var hasMetadataAttribution =
+                    __1.GetType().Assembly != contract.Assembly ||
+                    ReadDelegateDeclaringAssembly(contract, contract.ReadInfoName(__1)) != null ||
+                    ReadDelegateDeclaringAssembly(contract, contract.ReadInfoDescription(__1)) != null;
+                if (!hasMetadataAttribution)
+                {
+                    var rawId = ReadInfoId(contract, __1);
+                    var modelId = __0.ToString();
+                    if (!string.IsNullOrWhiteSpace(rawId) &&
+                        !string.IsNullOrWhiteSpace(modelId) &&
+                        FindCallerAssemblyFromStack(contract.Assembly) is { } callerAssembly)
+                    {
+                        lock (Sync)
+                        {
+                            LateRegisteredAssemblies[(modelId, rawId)] = callerAssembly;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Keep signature registration non-throwing.
+            }
+        }
+
+        ScheduleDeferredCatalogSync();
+    }
+
+    private static Assembly? FindCallerAssemblyFromStack(Assembly contractAssembly)
+    {
+        var frames = new StackTrace(skipFrames: 1, fNeedFileInfo: false).GetFrames();
+        foreach (var frame in frames)
+        {
+            var assembly = frame.GetMethod()?.DeclaringType?.Assembly;
+            if (assembly != null && !IsInfrastructureOrGameAssembly(assembly, contractAssembly))
+            {
+                return assembly;
+            }
+        }
+
+        return null;
+    }
 
     private static void BatchSignatureNodeChangedPostfix() => ExternalRegistryChangedHandler?.Invoke();
 
@@ -2172,6 +2654,10 @@ internal static class SignatureCardPresentation
         private readonly PropertyInfo? _idProperty;
         private readonly FieldInfo? _nameField;
         private readonly PropertyInfo? _nameProperty;
+        private readonly FieldInfo? _descriptionField;
+        private readonly PropertyInfo? _descriptionProperty;
+        private readonly FieldInfo? _imgField;
+        private readonly PropertyInfo? _imgProperty;
         private readonly PropertyInfo? _visibleProperty;
 
         private SignatureLibContract(
@@ -2194,6 +2680,10 @@ internal static class SignatureCardPresentation
             PropertyInfo? idProperty,
             FieldInfo? nameField,
             PropertyInfo? nameProperty,
+            FieldInfo? descriptionField,
+            PropertyInfo? descriptionProperty,
+            FieldInfo? imgField,
+            PropertyInfo? imgProperty,
             PropertyInfo? visibleProperty)
         {
             Assembly = assembly;
@@ -2215,6 +2705,10 @@ internal static class SignatureCardPresentation
             _idProperty = idProperty;
             _nameField = nameField;
             _nameProperty = nameProperty;
+            _descriptionField = descriptionField;
+            _descriptionProperty = descriptionProperty;
+            _imgField = imgField;
+            _imgProperty = imgProperty;
             _visibleProperty = visibleProperty;
         }
 
@@ -2279,6 +2773,16 @@ internal static class SignatureCardPresentation
             _nameField != null
                 ? _nameField.GetValue(info)
                 : _nameProperty?.GetValue(info);
+
+        public object? ReadInfoDescription(object info) =>
+            _descriptionField != null
+                ? _descriptionField.GetValue(info)
+                : _descriptionProperty?.GetValue(info);
+
+        public string? ReadInfoImg(object info) =>
+            _imgField != null
+                ? _imgField.GetValue(info) as string
+                : _imgProperty?.GetValue(info) as string;
 
         public static bool TryDiscover(
             Assembly assembly,
@@ -2370,6 +2874,29 @@ internal static class SignatureCardPresentation
             if (nameProperty != null && !nameProperty.CanRead)
             {
                 nameProperty = null;
+            }
+
+            var descriptionField = infoType.GetField("Description", BindingFlags.Instance | BindingFlags.Public);
+            var descriptionProperty = descriptionField == null
+                ? infoType.GetProperty("Description", BindingFlags.Instance | BindingFlags.Public)
+                : null;
+            if (descriptionProperty != null && !descriptionProperty.CanRead)
+            {
+                descriptionProperty = null;
+            }
+
+            var imgField = infoType.GetField("Img", BindingFlags.Instance | BindingFlags.Public);
+            if (imgField != null && imgField.FieldType != typeof(string))
+            {
+                imgField = null;
+            }
+
+            var imgProperty = imgField == null
+                ? infoType.GetProperty("Img", BindingFlags.Instance | BindingFlags.Public)
+                : null;
+            if (imgProperty != null && (!imgProperty.CanRead || imgProperty.PropertyType != typeof(string)))
+            {
+                imgProperty = null;
             }
 
             if (!TrySinglePublicMethod(afterReloadPeek, "AfterReload(NCard):bool", out var afterReload, out failureReason) ||
@@ -2470,6 +2997,10 @@ internal static class SignatureCardPresentation
                 idProperty,
                 nameField,
                 nameProperty,
+                descriptionField,
+                descriptionProperty,
+                imgField,
+                imgProperty,
                 visibleProperty);
             return true;
         }

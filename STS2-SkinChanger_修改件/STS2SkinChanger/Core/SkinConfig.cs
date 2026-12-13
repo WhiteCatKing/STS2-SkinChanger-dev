@@ -4,7 +4,10 @@ namespace STS2SkinChanger.Core;
 
 internal sealed record CardSkinPriorityEntry(
     string OptionId,
-    bool Enabled);
+    bool Enabled,
+    [property: System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool LegacyFollowWhenUnmatched = false);
 
 internal sealed class CardSkinPreset
 {

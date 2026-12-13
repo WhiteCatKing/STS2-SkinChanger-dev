@@ -1471,9 +1471,37 @@ internal static partial class ModLocalization
             ? CardPriorityPacks[CurrentLanguage].Get(text)
             : Packs[CurrentLanguage].Get(text);
 
+    public const string ExternalSignatureUnattributedMarker = "__extsig_unattributed__";
+
+    private static readonly IReadOnlyDictionary<string, string> ExternalSignatureUnattributedTexts =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["eng"] = "SignatureLib (Unattributed)",
+            ["zhs"] = "异画库（未归属）",
+            ["zht"] = "異畫庫（未歸屬）",
+            ["deu"] = "SignatureLib (Nicht zugeordnet)",
+            ["esp"] = "SignatureLib (Sin atribuir)",
+            ["spa"] = "SignatureLib (Sin atribuir)",
+            ["fra"] = "SignatureLib (Non attribué)",
+            ["ita"] = "SignatureLib (Non attribuito)",
+            ["jpn"] = "SignatureLib（所属不明）",
+            ["kor"] = "SignatureLib (미분류)",
+            ["pol"] = "SignatureLib (Nieprzypisane)",
+            ["ptb"] = "SignatureLib (Sem atribuição)",
+            ["rus"] = "SignatureLib (Без пакета)",
+            ["tha"] = "SignatureLib (ไม่ทราบแพ็ก)",
+            ["tur"] = "SignatureLib (Atanmamış)"
+        };
+
     public static string DisplayOptionName(string name)
     {
         if (name == VakuuVanillaArt.EasterEggId) return GameDefaultEasterEgg();
+        if (name == ExternalSignatureUnattributedMarker)
+        {
+            return ExternalSignatureUnattributedTexts.GetValueOrDefault(
+                CurrentLanguage,
+                ExternalSignatureUnattributedTexts["eng"]);
+        }
         var labels = CardPortraitModePacks[CurrentLanguage];
         return ReplaceSuffix(name, DefaultVariantMarker, Get(ModText.DefaultVariant))
             ?? ReplaceSuffix(name, DifferentialVariantMarker, labels.Differential)

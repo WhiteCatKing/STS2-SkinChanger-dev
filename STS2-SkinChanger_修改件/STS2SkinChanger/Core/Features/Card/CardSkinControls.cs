@@ -208,6 +208,7 @@ internal static class CardSkinControls
         }
 
         CardInspectSkinControls.Sync(inspectScreen);
+        CardInspectSkinControls.SyncSignatureSwitchVisibility(inspectScreen);
     }
 
     private static HBoxContainer? FindToolbarSelector(NCardLibrary screen) =>
@@ -2477,19 +2478,11 @@ internal static class CardInspectSkinControls
         SkinService.SetIndividualCardSkinSelectorPosition(normalized.X, normalized.Y);
     }
 
-    private const string SignatureSwitchHiddenMeta = "sc_hidden_signature_switch";
-
     public static void Sync(NInspectCardScreen screen)
     {
         var selector = screen.GetNodeOrNull<HBoxContainer>(SelectorName);
         var cardNode = screen.GetNodeOrNull<NCard>("Card");
         var card = cardNode?.Model;
-        if (cardNode != null && card != null && selector == null)
-        {
-            SyncSignatureSwitchVisibility(screen, cardNode, card);
-            return;
-        }
-
         if (selector == null || cardNode == null || card == null)
         {
             return;
@@ -2528,54 +2521,24 @@ internal static class CardInspectSkinControls
         SkinWorkshopEntry.RefreshSelectionColor(dropdown);
         selector.SetMeta(UpdatingMeta, false);
         selector.Visible = true;
-        SyncSignatureSwitchVisibility(screen, cardNode, card);
     }
 
-    internal static void SyncSignatureSwitchVisibility(
-        NInspectCardScreen screen,
-        NCard cardNode,
-        CardModel card)
+    internal static void SyncSignatureSwitchVisibility(NInspectCardScreen screen)
     {
+        if (!SignatureCardPresentation.IsActive)
+        {
+            return;
+        }
+
         var signatureSwitch = screen.GetNodeOrNull<CanvasItem>("%SignatureSwitch");
         if (signatureSwitch == null || !GodotObject.IsInstanceValid(signatureSwitch))
         {
             return;
         }
 
-        var decision = SkinService.ResolveCardVisualDecision(card, cardNode);
-        var allowExternalArrow = decision.Mode == CardSignatureMode.FollowExternal;
-        var cardId = card.Id.Entry;
-        var hasMarker = signatureSwitch.HasMeta(SignatureSwitchHiddenMeta);
-        var hiddenForCardId = hasMarker
-            ? signatureSwitch.GetMeta(SignatureSwitchHiddenMeta, string.Empty).AsString()
-            : string.Empty;
-
-        if (allowExternalArrow)
-        {
-            if (hasMarker)
-            {
-                if (decision.ExternalEnabled &&
-                    string.Equals(hiddenForCardId, cardId, StringComparison.OrdinalIgnoreCase))
-                {
-                    signatureSwitch.Visible = true;
-                }
-
-                signatureSwitch.RemoveMeta(SignatureSwitchHiddenMeta);
-            }
-
-            return;
-        }
-
         if (signatureSwitch.Visible)
         {
-            signatureSwitch.SetMeta(SignatureSwitchHiddenMeta, cardId);
             signatureSwitch.Visible = false;
-        }
-        else if (hasMarker &&
-                 (!decision.ExternalEnabled ||
-                  !string.Equals(hiddenForCardId, cardId, StringComparison.OrdinalIgnoreCase)))
-        {
-            signatureSwitch.RemoveMeta(SignatureSwitchHiddenMeta);
         }
     }
 
@@ -2740,14 +2703,12 @@ internal static class CardInspectSkinControls
                 card,
                 optionId,
                 () => CardSkinControls.RefreshCardSkin(cardNode));
-            SyncSignatureSwitchVisibility(screen, cardNode, card);
         }
         catch (Exception exception)
         {
             screen.RemoveMeta(PreviewCardMeta);
             screen.RemoveMeta(PreviewOptionMeta);
             SkinService.ClearInspectNodePreview(cardNode);
-            SyncSignatureSwitchVisibility(screen, cardNode, card);
             ModLog.Error("预览单卡皮肤失败：" + exception);
         }
     }
@@ -2783,13 +2744,6 @@ internal static class CardInspectSkinControls
         catch (Exception exception)
         {
             ModLog.Error("恢复单卡皮肤预览失败：" + exception);
-        }
-        finally
-        {
-            if (cardNode.Model != null)
-            {
-                SyncSignatureSwitchVisibility(screen, cardNode, cardNode.Model);
-            }
         }
     }
 
@@ -2875,8 +2829,11 @@ internal static class CardInspectSkinDisplayPatch
 internal static class CardInspectSkinSetCardPatch
 {
     [HarmonyPriority(Priority.Last)]
-    private static void Postfix(NInspectCardScreen __instance) =>
+    private static void Postfix(NInspectCardScreen __instance)
+    {
+        CardInspectSkinControls.SyncSignatureSwitchVisibility(__instance);
         CardInspectSkinControls.Sync(__instance);
+    }
 }
 
 [FeaturePatch(FeatureIds.Card)]

@@ -51,6 +51,7 @@ internal static partial class SkinService
             Catalog.ReplaceExternalCardSignatureOptions(snapshot);
             _cardLookupCache = new ConditionalWeakTable<CardModel, CardLookup>();
             CardCoverageCache.Clear();
+            MigrateAllExternalCardPrioritiesLocked();
             _lastExternalSignatureCatalog = Catalog;
             _lastExternalSignatureFingerprint = fingerprint;
             CardCatalogGeneration++;
@@ -98,53 +99,78 @@ internal static partial class SkinService
         var externalStatus = SignatureCardPresentation.ReadRawCardStatus(card);
         var nodePreview = SignatureCardPresentation.GetInspectNodePreview(node, card);
 
-        string effectiveIndividual;
-        bool hasOptionForIndividual;
-        CardPriorityCategoryInput[] priorityInputs;
-
         lock (Sync)
         {
             if (Catalog == null)
             {
+                var fallbackId = externalStatus.Enabled &&
+                                 externalStatus.HasCurrent &&
+                                 !string.IsNullOrEmpty(externalStatus.CurrentRawId)
+                    ? SignatureCardPresentation.EncodeOptionId(externalStatus.CurrentRawId)
+                    : SkinCatalog.BaseOptionId;
                 return new CardVisualDecision(
                     CardSignatureMode.FollowExternal,
-                    SkinCatalog.BaseOptionId,
+                    fallbackId,
                     null,
                     externalStatus.Enabled,
-                    externalStatus.HasCurrent);
+                    externalStatus.HasCurrent,
+                    externalStatus.CurrentRawId,
+                    null,
+                    null);
             }
 
             var lookup = GetCardLookup(card);
-            var key = IndividualCardSelectionKey(card);
-            effectiveIndividual = nodePreview is { } preview
-                ? preview.OptionId
-                : CardPreviewSelections.TryGetValue(key, out var previewSelection)
-                    ? previewSelection
-                    : Config.Selections.GetValueOrDefault(key, InheritCardSelectionId);
-            hasOptionForIndividual = !string.IsNullOrWhiteSpace(effectiveIndividual) &&
-                                     !effectiveIndividual.Equals(InheritCardSelectionId, StringComparison.OrdinalIgnoreCase) &&
-                                     !effectiveIndividual.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) &&
-                                     lookup.OptionsById.ContainsKey(effectiveIndividual);
-
-            priorityInputs = lookup.PriorityGroups
-                .Select(group =>
-                {
-                    var groupEntries = GetCardPriorityEntriesInternal(group);
-                    return new CardPriorityCategoryInput(
-                        group.Id,
-                        groupEntries,
-                        IsCategoryExplicitAllOriginalEffectiveLocked(group.Id, groupEntries));
-                })
-                .ToArray();
-
-            var localDecision = SignatureCardPresentation.EvaluateArbitration(
-                effectiveIndividual,
-                optionId => lookup.OptionsById.ContainsKey(optionId),
-                priorityInputs,
-                externalStatus.Enabled,
-                externalStatus.HasCurrent);
-            return localDecision;
+            return ResolveCardVisualDecisionLocked(card, lookup, nodePreview, externalStatus);
         }
+    }
+
+    private static CardVisualDecision ResolveCardVisualDecisionLocked(
+        CardModel card,
+        CardLookup lookup,
+        NodePreviewOverride? nodePreview,
+        (bool Enabled, bool HasCurrent, string? CurrentRawId) externalStatus)
+    {
+        var key = IndividualCardSelectionKey(card);
+        var effectiveIndividual = nodePreview is { } preview
+            ? preview.OptionId
+            : CardPreviewSelections.TryGetValue(key, out var previewSelection)
+                ? previewSelection
+                : Config.Selections.GetValueOrDefault(key, InheritCardSelectionId);
+
+        var priorityInputs = lookup.PriorityGroups
+            .Select(group =>
+            {
+                var groupEntries = GetCardPriorityEntriesInternal(group);
+                return new CardPriorityCategoryInput(
+                    group.Id,
+                    groupEntries,
+                    IsCategoryExplicitAllOriginalEffectiveLocked(group.Id, groupEntries));
+            })
+            .ToArray();
+
+        string? currentPackageId = null;
+        if (externalStatus.Enabled &&
+            externalStatus.HasCurrent &&
+            !string.IsNullOrEmpty(externalStatus.CurrentRawId))
+        {
+            lookup.PackageIdByRawId.TryGetValue(externalStatus.CurrentRawId, out currentPackageId);
+        }
+
+        return SignatureCardPresentation.EvaluateArbitration(
+            effectiveIndividual,
+            optionId => lookup.OptionsById.ContainsKey(optionId),
+            optionId => SignatureCardPresentation.IsExternalSignaturePackageOptionId(optionId)
+                ? lookup.CoveredPackageIds.Contains(optionId)
+                : lookup.OptionsById.ContainsKey(optionId),
+            packageOptionId => lookup.ConcreteExternalByPackage.TryGetValue(packageOptionId, out var list) && list.Count > 0
+                ? list[0].ExternalSignatureRawId
+                : null,
+            rawId => lookup.PackageIdByRawId.GetValueOrDefault(rawId),
+            priorityInputs,
+            externalStatus.Enabled,
+            externalStatus.HasCurrent,
+            externalStatus.CurrentRawId,
+            currentPackageId);
     }
 
     private static void MigrateCardAllOriginalIntentLocked()
@@ -170,7 +196,8 @@ internal static partial class SkinService
 
             if (Config.CardSkinPriorities.TryGetValue(group.Id, out var entries) && entries.Count > 0)
             {
-                if (entries.All(entry => !entry.Enabled))
+                if (entries.All(entry => !entry.Enabled) &&
+                    entries.Any(entry => !SignatureCardPresentation.IsExternalSignatureOptionId(entry.OptionId)))
                 {
                     SetCategoryExplicitAllOriginalLocked(group.Id, true);
                 }
@@ -187,7 +214,9 @@ internal static partial class SkinService
 
         foreach (var pair in Config.CardSkinPriorities)
         {
-            if (pair.Value.Count > 0 && pair.Value.All(entry => !entry.Enabled))
+            if (pair.Value.Count > 0 &&
+                pair.Value.All(entry => !entry.Enabled) &&
+                pair.Value.Any(entry => !SignatureCardPresentation.IsExternalSignatureOptionId(entry.OptionId)))
             {
                 SetCategoryExplicitAllOriginalLocked(pair.Key, true);
             }
@@ -270,7 +299,11 @@ internal static partial class SkinService
         var builder = new StringBuilder();
         foreach (var entry in snapshot)
         {
-            builder.Append(entry.OptionId)
+            builder.Append(entry.PackageOptionId ?? string.Empty)
+                .Append('|')
+                .Append(entry.PackageDisplayName ?? string.Empty)
+                .Append('|')
+                .Append(entry.OptionId)
                 .Append('|')
                 .Append(entry.DisplayName)
                 .Append('\n');
@@ -313,6 +346,13 @@ internal static partial class SkinService
                 foreach (var pair in option.ExternalSignatureModelNames.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
                 {
                     builder.Append(pair.Key).Append('=').Append(pair.Value).Append('\n');
+                    foreach (var concrete in Catalog.GetExternalCardSignatureOptionsForModel(pair.Key))
+                    {
+                        if (string.Equals(concrete.ExternalSignaturePackageId, option.Id, StringComparison.OrdinalIgnoreCase))
+                        {
+                            builder.Append("  ").Append(concrete.Id).Append('=').Append(concrete.Name).Append('\n');
+                        }
+                    }
                 }
             }
 

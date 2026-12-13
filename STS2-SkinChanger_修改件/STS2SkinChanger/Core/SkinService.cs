@@ -2036,7 +2036,8 @@ internal static partial class SkinService
                 .Select(entry => entry with
                 {
                     Enabled = !optionId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) &&
-                              entry.OptionId.Equals(optionId, StringComparison.OrdinalIgnoreCase)
+                              entry.OptionId.Equals(optionId, StringComparison.OrdinalIgnoreCase),
+                    LegacyFollowWhenUnmatched = false
                 })
                 .OrderByDescending(entry => entry.Enabled)
                 .ToArray();
@@ -2112,22 +2113,52 @@ internal static partial class SkinService
                 return [];
             }
 
-            var current = GetEffectiveCardSelection(card, lookup);
+            string currentOptionId;
+            string? currentPackageId;
+            if (SignatureCardPresentation.IsActive)
+            {
+                var decision = ResolveCardVisualDecisionLocked(
+                    card,
+                    lookup,
+                    nodePreview: null,
+                    SignatureCardPresentation.ReadRawCardStatus(card));
+                currentOptionId = decision.EffectiveOptionId;
+                currentPackageId = decision.SourcePackageId;
+            }
+            else
+            {
+                currentOptionId = GetEffectiveCardSelection(card, lookup);
+                currentPackageId = null;
+            }
+
             var displayGroup = lookup.PriorityGroups.FirstOrDefault(group => group.Id.Equals(
                 displayGroupId, StringComparison.OrdinalIgnoreCase)) ?? lookup.Group;
+            var optionsById = displayGroup.Options.ToDictionary(
+                option => option.Id,
+                StringComparer.OrdinalIgnoreCase);
             return GetCardPriorityEntriesInternal(displayGroup)
                 .Select((entry, colorIndex) => (Entry: entry, ColorIndex: colorIndex))
                 .Where(pair =>
-                    lookup.OptionsById.ContainsKey(pair.Entry.OptionId))
+                    optionsById.TryGetValue(pair.Entry.OptionId, out var option) &&
+                    (option.IsExternalSignaturePackage
+                        ? lookup.CoveredPackageIds.Contains(option.Id)
+                        : lookup.OptionsById.ContainsKey(pair.Entry.OptionId)))
                 .Select(pair =>
                 {
-                    var option = lookup.OptionsById[pair.Entry.OptionId].Option;
+                    var option = optionsById[pair.Entry.OptionId];
+                    var displayName = option.IsExternalSignaturePackage
+                        ? option.Name
+                        : lookup.OptionsById[pair.Entry.OptionId].Option.Name;
+                    var isCurrent = option.IsExternalSignaturePackage
+                        ? !string.IsNullOrEmpty(currentPackageId) &&
+                          option.Id.Equals(currentPackageId, StringComparison.OrdinalIgnoreCase)
+                        : option.Id.Equals(currentOptionId, StringComparison.OrdinalIgnoreCase);
                     return new CardSkinSourceState(
                         option.Id,
-                        option.Name,
+                        displayName,
                         pair.Entry.Enabled,
                         pair.ColorIndex,
-                        option.Id.Equals(current, StringComparison.OrdinalIgnoreCase));
+                        isCurrent);
                 })
                 .ToArray();
         }
@@ -2406,7 +2437,9 @@ internal static partial class SkinService
             }
 
             var entries = GetCardPriorityEntriesInternal(group)
-                .Select(entry => entry with { Enabled = entry.OptionId.Equals(optionId, StringComparison.OrdinalIgnoreCase) ? enabled : entry.Enabled })
+                .Select(entry => entry.OptionId.Equals(optionId, StringComparison.OrdinalIgnoreCase)
+                    ? entry with { Enabled = enabled, LegacyFollowWhenUnmatched = false }
+                    : entry)
                 .ToArray();
             return ApplyCardPriority(
                 groupId,
@@ -2461,36 +2494,71 @@ internal static partial class SkinService
 
         var knownIds = group.Options.Select(option => option.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var knownEntries = requestedEntries
+        var requested = requestedEntries
             .Where(entry => knownIds.Contains(entry.OptionId))
             .DistinctBy(entry => entry.OptionId, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        foreach (var option in group.Options.Where(option => knownEntries.All(entry =>
-                     !entry.OptionId.Equals(option.Id, StringComparison.OrdinalIgnoreCase))))
-        {
-            knownEntries.Add(new CardSkinPriorityEntry(option.Id, Enabled: !option.IsExternalSignature));
-        }
-
         var previousEntries = Config.CardSkinPriorities.TryGetValue(group.Id, out var configured)
             ? configured.ToList()
             : null;
         var previousAllOriginal = IsCategoryExplicitAllOriginalLocked(group.Id);
+        var defaultNewExternalEnabled = !(explicitAllOriginalOverride ?? previousAllOriginal);
+        var prependedNewExternal = group.Options
+            .Where(option => option.IsExternalSignaturePackage &&
+                             requested.All(entry => !entry.OptionId.Equals(option.Id, StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(option => option.Id.Equals(
+                SignatureCardPresentation.ExternalUnattributedPackageOptionId,
+                StringComparison.OrdinalIgnoreCase)
+                ? 1
+                : 0)
+            .ThenBy(option => option.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(option => new CardSkinPriorityEntry(
+                option.Id,
+                Enabled: defaultNewExternalEnabled,
+                LegacyFollowWhenUnmatched: false))
+            .ToList();
+        foreach (var option in group.Options.Where(option =>
+                     !option.IsExternalSignature &&
+                     requested.All(entry => !entry.OptionId.Equals(option.Id, StringComparison.OrdinalIgnoreCase))))
+        {
+            requested.Add(new CardSkinPriorityEntry(option.Id, Enabled: true));
+        }
+
+        var nextExplicitAllOriginal = explicitAllOriginalOverride ??
+            (prependedNewExternal.Any(entry => entry.Enabled) || requested.Any(entry => entry.Enabled)
+                ? false
+                : previousAllOriginal);
+        if (nextExplicitAllOriginal)
+        {
+            prependedNewExternal = prependedNewExternal
+                .Select(entry => entry with { LegacyFollowWhenUnmatched = false })
+                .ToList();
+            requested = requested
+                .Select(entry => entry with { LegacyFollowWhenUnmatched = false })
+                .ToList();
+        }
+
+        var activeEntries = prependedNewExternal.Concat(requested).ToList();
         var storedEntries = MergeKnownCardPriorityEntries(
             previousEntries ?? [],
-            knownEntries,
-            knownIds);
+            requested,
+            knownIds,
+            prependedNewExternal);
+        if (nextExplicitAllOriginal)
+        {
+            storedEntries = storedEntries
+                .Select(entry => entry with { LegacyFollowWhenUnmatched = false })
+                .ToList();
+        }
+
         var selectionKey = CardSelectionKey(group.Id);
         var hadPreviousSelection = Config.Selections.TryGetValue(selectionKey, out var previousSelection);
         var previousActivePreset = GetActiveCardSkinPreset(group.Id);
         try
         {
             Config.CardSkinPriorities[group.Id] = storedEntries;
-            var nextExplicitAllOriginal = explicitAllOriginalOverride ??
-                (knownEntries.Any(entry => entry.Enabled)
-                    ? false
-                    : previousAllOriginal);
             SetCategoryExplicitAllOriginalLocked(group.Id, nextExplicitAllOriginal);
-            Config.Selections[selectionKey] = knownEntries.FirstOrDefault(entry => entry.Enabled)?.OptionId ??
+            Config.Selections[selectionKey] = activeEntries.FirstOrDefault(entry => entry.Enabled)?.OptionId ??
                                              SkinCatalog.BaseOptionId;
             SetActiveCardSkinPreset(group.Id, null);
             ClearCardPortraitCache(group.Id);
@@ -3096,7 +3164,7 @@ internal static partial class SkinService
                 return (lookup.Options, []);
             }
 
-            var states = GetCardPriorityStatesInternal(lookup.Group);
+            var states = GetCardPriorityStatesForCardLookupLocked(lookup);
             return (SkinPriorityDisplayPolicy.Project(lookup.Options, option => option.Id, states), states);
         }
     }
@@ -3106,6 +3174,36 @@ internal static partial class SkinService
             GetCardPriorityEntriesInternal(group),
             entry => entry.OptionId,
             entry => entry.Enabled);
+
+    private static IReadOnlyList<SkinPriorityState> GetCardPriorityStatesForCardLookupLocked(CardLookup lookup)
+    {
+        if (lookup.Group == null)
+        {
+            return [];
+        }
+
+        var rawEntries = GetCardPriorityEntriesInternal(lookup.Group);
+        var expanded = new List<SkinPriorityState>(rawEntries.Count);
+        foreach (var entry in rawEntries)
+        {
+            if (SignatureCardPresentation.IsExternalSignaturePackageOptionId(entry.OptionId))
+            {
+                if (lookup.ConcreteExternalByPackage.TryGetValue(entry.OptionId, out var concreteOptions))
+                {
+                    foreach (var concrete in concreteOptions)
+                    {
+                        expanded.Add(new SkinPriorityState(concrete.Id, entry.Enabled));
+                    }
+                }
+
+                continue;
+            }
+
+            expanded.Add(new SkinPriorityState(entry.OptionId, entry.Enabled));
+        }
+
+        return expanded;
+    }
 
     /// <summary>
     /// The saved priority rows that govern a character, monster or event appearance group, or null
@@ -3183,7 +3281,8 @@ internal static partial class SkinService
                 .FirstOrDefault(option => option.Id.Equals(
                     optionId,
                     StringComparison.OrdinalIgnoreCase))
-                ?.Name;
+                ?.Name ??
+                Catalog?.FindExternalCardSignatureOption(optionId)?.Name;
         }
     }
 
@@ -3297,6 +3396,16 @@ internal static partial class SkinService
         CardModel card,
         CardLookup lookup)
     {
+        if (SignatureCardPresentation.IsActive)
+        {
+            var decision = ResolveCardVisualDecisionLocked(
+                card,
+                lookup,
+                nodePreview: null,
+                SignatureCardPresentation.ReadRawCardStatus(card));
+            return (decision.EffectiveOptionId, decision.WinningGroupId);
+        }
+
         var cardSelectionKey = IndividualCardSelectionKey(card);
         var individual = CardPreviewSelections.TryGetValue(cardSelectionKey, out var previewSelection)
             ? previewSelection
@@ -3555,20 +3664,39 @@ internal static partial class SkinService
                 return false;
             }
 
-            var selection = GetCardSelection(groupId);
-            if (selection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) ||
-                SignatureCardPresentation.IsExternalSignatureOptionId(selection))
+            var group = catalog.CardGroups.FirstOrDefault(candidate =>
+                candidate.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase));
+            if (group == null)
             {
-                // "Game default" or external signature for this card group: keep baseline path lookup untouched.
                 return false;
             }
 
+            var entries = GetCardPriorityEntriesInternal(group);
+            if (IsCategoryExplicitAllOriginalEffectiveLocked(group.Id, entries))
+            {
+                return false;
+            }
+
+            var resolvedMatch = entries
+                .Where(entry => entry.Enabled)
+                .Select(entry => group.Options.FirstOrDefault(candidate =>
+                    candidate.Id.Equals(entry.OptionId, StringComparison.OrdinalIgnoreCase)))
+                .Select(option => option == null || option.IsExternalSignature
+                    ? default
+                    : (Option: option, Path: catalog.ResolveCardPortraitPathForOption(groupId, option, resourcePath)))
+                .FirstOrDefault(match => match.Option != null && !string.IsNullOrWhiteSpace(match.Path));
+            if (resolvedMatch.Option == null || string.IsNullOrWhiteSpace(resolvedMatch.Path))
+            {
+                return false;
+            }
+
+            var resolvedPath = resolvedMatch.Path;
             var request = new CardPortraitRequest(
                 groupId,
-                selection,
-                resourcePath,
-                $"{groupId}\n{selection}\nby-path\n{resourcePath}",
-                UseSelectedProvider: false,
+                resolvedMatch.Option.Id,
+                resolvedPath,
+                $"{groupId}\n{resolvedMatch.Option.Id}\nby-path\n{resolvedPath}",
+                UseSelectedProvider: true,
                 WrapAtlas: false);
             var portrait = GetOrLoadCardPortrait(request);
             if (portrait == null)
@@ -4144,8 +4272,16 @@ internal static partial class SkinService
         // Failure to read an intrinsic Mod-card profile is not evidence of skin ownership.
         // In particular, do not fall back to a vanilla path or suppress the framework for it.
         if (!FrameworkCardVisualGuard.TryGetBaselinePortraitPath(card, out var baselinePath))
-            return new CardLookup(poolGroupId, cardType, null, [],
-                new Dictionary<string, CardOptionLookup>(StringComparer.OrdinalIgnoreCase), [])
+            return new CardLookup(
+                poolGroupId,
+                cardType,
+                null,
+                [],
+                new Dictionary<string, CardOptionLookup>(StringComparer.OrdinalIgnoreCase),
+                [],
+                EmptyCardPackageSet,
+                EmptyConcreteExternalByPackage,
+                EmptyPackageByRawId)
             { BaselineUnavailable = true };
         var cardIdentity = ResolveCardMatchIdentity(cardType, baselinePath, poolGroupId);
         var filterGroupId = GetCardFilterGroupId(card);
@@ -4187,11 +4323,16 @@ internal static partial class SkinService
 
         var group = Catalog?.CardGroups.FirstOrDefault(candidate =>
             candidate.Id.Equals(groupId, StringComparison.OrdinalIgnoreCase));
-        var options = group?.Options
+        var normalOptions = group?.Options
+            .Where(option => !option.IsExternalSignature)
             .Select(option => BuildCardOptionLookup(option, cardType, cardModelId, cardIdentity))
             .Where(option => option != null)
             .Cast<CardOptionLookup>()
             .ToArray() ?? [];
+        var concreteExternalOptions = (Catalog?.GetExternalCardSignatureOptionsForModel(cardModelId) ?? [])
+            .Select(option => new CardOptionLookup(option, []))
+            .ToArray();
+        var options = normalOptions.Concat(concreteExternalOptions).ToArray();
         var priorityGroups = new List<CardSkinGroup>();
         if (card.Rarity == CardRarity.Ancient && IsCharacterCardPool(card))
         {
@@ -4200,6 +4341,47 @@ internal static partial class SkinService
             if (characterGroup != null) priorityGroups.Add(characterGroup);
         }
         if (group != null && !priorityGroups.Contains(group)) priorityGroups.Add(group);
+
+        var coveredPackageIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var member in priorityGroups)
+        {
+            foreach (var option in member.Options)
+            {
+                if (option.IsExternalSignaturePackage &&
+                    option.ExternalSignatureModelNames.ContainsKey(cardModelId))
+                {
+                    coveredPackageIds.Add(option.Id);
+                }
+            }
+        }
+
+        var concreteByPackage = new Dictionary<string, IReadOnlyList<CardSkinOption>>(StringComparer.OrdinalIgnoreCase);
+        var concreteBuilder = new Dictionary<string, List<CardSkinOption>>(StringComparer.OrdinalIgnoreCase);
+        var packageIdByRawId = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var concrete in concreteExternalOptions)
+        {
+            var rawId = concrete.Option.ExternalSignatureRawId;
+            var pkgId = concrete.Option.ExternalSignaturePackageId;
+            if (string.IsNullOrEmpty(rawId) || string.IsNullOrEmpty(pkgId))
+            {
+                continue;
+            }
+
+            packageIdByRawId.TryAdd(rawId, pkgId);
+            if (!concreteBuilder.TryGetValue(pkgId, out var list))
+            {
+                list = [];
+                concreteBuilder.Add(pkgId, list);
+            }
+
+            list.Add(concrete.Option);
+        }
+
+        foreach (var pair in concreteBuilder)
+        {
+            concreteByPackage[pair.Key] = pair.Value.ToArray();
+        }
+
         return new CardLookup(
             groupId,
             cardType,
@@ -4208,7 +4390,10 @@ internal static partial class SkinService
             options.ToDictionary(
                 option => option.Option.Id,
                 StringComparer.OrdinalIgnoreCase),
-            priorityGroups);
+            priorityGroups,
+            coveredPackageIds,
+            concreteByPackage,
+            packageIdByRawId);
     }
 
     private static bool CardGroupAffectsCardUncached(
@@ -4300,8 +4485,9 @@ internal static partial class SkinService
             .ToArray();
         var byOption = group.Options.ToDictionary(
             option => option.Id,
-            option => cards.Count(lookup =>
-                lookup.OptionsById.ContainsKey(option.Id)),
+            option => option.IsExternalSignaturePackage
+                ? cards.Count(lookup => lookup.CoveredPackageIds.Contains(option.Id))
+                : cards.Count(lookup => lookup.OptionsById.ContainsKey(option.Id)),
             StringComparer.OrdinalIgnoreCase);
         cached = new CardCoverageState(cards.Length, byOption);
         CardCoverageCache[group.Id] = cached;
@@ -9543,13 +9729,23 @@ internal static partial class SkinService
         }
     }
 
+    private static readonly IReadOnlySet<string> EmptyCardPackageSet =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<CardSkinOption>> EmptyConcreteExternalByPackage =
+        new Dictionary<string, IReadOnlyList<CardSkinOption>>(StringComparer.OrdinalIgnoreCase);
+    private static readonly IReadOnlyDictionary<string, string> EmptyPackageByRawId =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+
     private sealed record CardLookup(
         string GroupId,
         string CardType,
         CardSkinGroup? Group,
         IReadOnlyList<CardSkinOption> Options,
         IReadOnlyDictionary<string, CardOptionLookup> OptionsById,
-        IReadOnlyList<CardSkinGroup> PriorityGroups)
+        IReadOnlyList<CardSkinGroup> PriorityGroups,
+        IReadOnlySet<string> CoveredPackageIds,
+        IReadOnlyDictionary<string, IReadOnlyList<CardSkinOption>> ConcreteExternalByPackage,
+        IReadOnlyDictionary<string, string> PackageIdByRawId)
     {
         public bool BaselineUnavailable { get; init; }
     }
@@ -11556,6 +11752,167 @@ internal static partial class SkinService
         return result;
     }
 
+    private static void MigrateAllExternalCardPrioritiesLocked()
+    {
+        if (Catalog == null)
+        {
+            return;
+        }
+
+        foreach (var group in Catalog.CardGroups)
+        {
+            if (Config.CardSkinPriorities.TryGetValue(group.Id, out var list) && list.Count > 0)
+            {
+                MigrateCardPriorityListLocked(
+                    group.Id,
+                    list,
+                    Config.Selections.GetValueOrDefault(CardSelectionKey(group.Id)));
+            }
+            else if (Config.Selections.TryGetValue(CardSelectionKey(group.Id), out var legacySel) &&
+                     SignatureCardPresentation.IsConcreteExternalSignatureOptionId(legacySel))
+            {
+                var seeded = new List<CardSkinPriorityEntry>();
+                if (MigrateCardPriorityListLocked(group.Id, seeded, legacySel))
+                {
+                    Config.CardSkinPriorities[group.Id] = seeded;
+                }
+            }
+        }
+
+        foreach (var pair in Config.CardSkinPriorities)
+        {
+            if (pair.Value.Count > 0 &&
+                !Catalog.CardGroups.Any(group => group.Id.Equals(pair.Key, StringComparison.OrdinalIgnoreCase)))
+            {
+                MigrateCardPriorityListLocked(pair.Key, pair.Value, null);
+            }
+        }
+
+        foreach (var preset in Config.CardSkinPresets)
+        {
+            foreach (var pair in preset.CardSkinPriorities)
+            {
+                if (pair.Value.Count > 0)
+                {
+                    MigrateCardPriorityListLocked(
+                        pair.Key,
+                        pair.Value,
+                        preset.Selections.GetValueOrDefault(CardSelectionKey(pair.Key)));
+                }
+            }
+        }
+    }
+
+    private static bool MigrateCardPriorityListLocked(
+        string groupId,
+        List<CardSkinPriorityEntry> list,
+        string? legacyCategorySelection)
+    {
+        if (Catalog == null)
+        {
+            return false;
+        }
+
+        var seededFromCategorySelection = false;
+        if (list.Count == 0 &&
+            !string.IsNullOrWhiteSpace(legacyCategorySelection) &&
+            SignatureCardPresentation.IsConcreteExternalSignatureOptionId(legacyCategorySelection))
+        {
+            list.Add(new CardSkinPriorityEntry(legacyCategorySelection, Enabled: true));
+            seededFromCategorySelection = true;
+        }
+
+        if (!list.Any(entry => SignatureCardPresentation.IsConcreteExternalSignatureOptionId(entry.OptionId)))
+        {
+            return seededFromCategorySelection;
+        }
+
+        var existingPackages = list
+            .Where(entry => SignatureCardPresentation.IsExternalSignaturePackageOptionId(entry.OptionId))
+            .Select(entry => entry.OptionId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var slots = new List<(CardSkinPriorityEntry Entry, string? LegacyTargetPackageId)>(list.Count);
+        foreach (var entry in list)
+        {
+            if (!SignatureCardPresentation.TryDecodeOptionId(entry.OptionId, out var rawId))
+            {
+                slots.Add((entry, null));
+                continue;
+            }
+
+            var targetPackages = Catalog.GetExternalPackageIdsForLegacyRawId(groupId, rawId);
+            if (targetPackages.Count == 0)
+            {
+                // Keep uninstalled legacy raw entries intact so returning packs can migrate later.
+                slots.Add((entry, null));
+                continue;
+            }
+
+            foreach (var pkgId in targetPackages)
+            {
+                if (existingPackages.Contains(pkgId))
+                {
+                    continue;
+                }
+
+                slots.Add((entry, pkgId));
+            }
+        }
+
+        var winningSlotByPackage = new Dictionary<string, (int SlotIndex, CardSkinPriorityEntry Entry)>(
+            StringComparer.OrdinalIgnoreCase);
+        for (var index = 0; index < slots.Count; index++)
+        {
+            var (entry, targetPkgId) = slots[index];
+            if (targetPkgId == null)
+            {
+                continue;
+            }
+
+            if (!winningSlotByPackage.TryGetValue(targetPkgId, out var current))
+            {
+                var converted = entry.Enabled
+                    ? new CardSkinPriorityEntry(targetPkgId, Enabled: true, LegacyFollowWhenUnmatched: false)
+                    : new CardSkinPriorityEntry(targetPkgId, Enabled: false, LegacyFollowWhenUnmatched: true);
+                winningSlotByPackage.Add(targetPkgId, (index, converted));
+            }
+            else if (!current.Entry.Enabled && entry.Enabled)
+            {
+                winningSlotByPackage[targetPkgId] = (
+                    index,
+                    new CardSkinPriorityEntry(targetPkgId, Enabled: true, LegacyFollowWhenUnmatched: false));
+            }
+        }
+
+        var result = new List<CardSkinPriorityEntry>(slots.Count);
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var index = 0; index < slots.Count; index++)
+        {
+            var (entry, targetPkgId) = slots[index];
+            if (targetPkgId == null)
+            {
+                if (seenIds.Add(entry.OptionId))
+                {
+                    result.Add(entry);
+                }
+
+                continue;
+            }
+
+            if (winningSlotByPackage.TryGetValue(targetPkgId, out var winner) &&
+                winner.SlotIndex == index &&
+                seenIds.Add(winner.Entry.OptionId))
+            {
+                result.Add(winner.Entry);
+            }
+        }
+
+        list.Clear();
+        list.AddRange(result);
+        return true;
+    }
+
     private static IReadOnlyList<CardSkinPriorityEntry> GetCardPriorityEntriesInternal(
         CardSkinGroup group,
         bool enableAllByDefault = false)
@@ -11564,9 +11921,11 @@ internal static partial class SkinService
             option => option.Id,
             StringComparer.OrdinalIgnoreCase);
         var knownIds = knownOptionsById.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        List<CardSkinPriorityEntry> entries;
+        List<CardSkinPriorityEntry> knownEntries;
+        List<CardSkinPriorityEntry> prependedNewExternal = [];
+        var selectionKey = CardSelectionKey(group.Id);
         var configuredEntries = Config.CardSkinPriorities.TryGetValue(group.Id, out var configured)
-            ? configured
+            ? configured.ToList()
             : [];
         configuredEntries = configuredEntries
             .Select(entry => entry with
@@ -11575,6 +11934,10 @@ internal static partial class SkinService
             })
             .DistinctBy(entry => entry.OptionId, StringComparer.OrdinalIgnoreCase)
             .ToList();
+        MigrateCardPriorityListLocked(
+            group.Id,
+            configuredEntries,
+            Config.Selections.GetValueOrDefault(selectionKey));
         if (configuredEntries.Count > 0)
         {
             if (enableAllByDefault)
@@ -11583,48 +11946,78 @@ internal static partial class SkinService
                     .Select(entry => entry with
                     {
                         Enabled = knownOptionsById.TryGetValue(entry.OptionId, out var opt) &&
-                                  !opt.IsExternalSignature
+                                  !opt.IsExternalSignature,
+                        LegacyFollowWhenUnmatched = false
                     })
                     .ToList();
             }
 
-            entries = configuredEntries
+            knownEntries = configuredEntries
                 .Where(entry => knownIds.Contains(entry.OptionId))
                 .DistinctBy(entry => entry.OptionId, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            var hasConfiguredNormalEntry = entries.Any(entry =>
+            var hasConfiguredNormalEntry = knownEntries.Any(entry =>
                 knownOptionsById.TryGetValue(entry.OptionId, out var opt) && !opt.IsExternalSignature);
-            var hasAnyEnabled = configuredEntries.Any(entry => entry.Enabled);
-            foreach (var option in group.Options.Where(option => entries.All(entry =>
-                         !entry.OptionId.Equals(option.Id, StringComparison.OrdinalIgnoreCase))))
+            var hasAnyNormalEnabled = configuredEntries.Any(entry =>
+                entry.Enabled && !SignatureCardPresentation.IsExternalSignatureOptionId(entry.OptionId));
+            var defaultNewExternalEnabled = !IsCategoryExplicitAllOriginalEffectiveLocked(group.Id, configuredEntries);
+            prependedNewExternal = group.Options
+                .Where(option => option.IsExternalSignaturePackage &&
+                                 knownEntries.All(entry =>
+                                     !entry.OptionId.Equals(option.Id, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(option => option.Id.Equals(
+                    SignatureCardPresentation.ExternalUnattributedPackageOptionId,
+                    StringComparison.OrdinalIgnoreCase)
+                    ? 1
+                    : 0)
+                .ThenBy(option => option.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(option => new CardSkinPriorityEntry(
+                    option.Id,
+                    Enabled: defaultNewExternalEnabled,
+                    LegacyFollowWhenUnmatched: false))
+                .ToList();
+
+            foreach (var option in group.Options.Where(option =>
+                         !option.IsExternalSignature &&
+                         knownEntries.All(entry => !entry.OptionId.Equals(option.Id, StringComparison.OrdinalIgnoreCase))))
             {
-                var defaultEnabled = !option.IsExternalSignature &&
-                                     (hasAnyEnabled ||
-                                      (!IsCategoryExplicitAllOriginalLocked(group.Id) && !hasConfiguredNormalEntry));
-                entries.Add(new CardSkinPriorityEntry(option.Id, Enabled: defaultEnabled));
+                var defaultEnabled = hasAnyNormalEnabled ||
+                                     (!IsCategoryExplicitAllOriginalLocked(group.Id) && !hasConfiguredNormalEntry);
+                knownEntries.Add(new CardSkinPriorityEntry(option.Id, Enabled: defaultEnabled));
             }
         }
         else
         {
-            var selectionKey = CardSelectionKey(group.Id);
             var hasLegacySelection = Config.Selections.TryGetValue(selectionKey, out var legacySelection);
             var selectedId = hasLegacySelection
                 ? Catalog!.ResolveStoredCardSelectionId(group.Id, legacySelection!)
                 : group.Options.FirstOrDefault(option => !option.IsExternalSignature)?.Id ??
                   group.Options.FirstOrDefault()?.Id ??
                   SkinCatalog.BaseOptionId;
-            entries = group.Options
+            var isExplicitBase = hasLegacySelection &&
+                                 selectedId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase);
+            var defaultNewExternalEnabled = !IsCategoryExplicitAllOriginalLocked(group.Id) && !isExplicitBase;
+            prependedNewExternal = group.Options
+                .Where(option => option.IsExternalSignaturePackage)
+                .OrderBy(option => option.Id.Equals(
+                    SignatureCardPresentation.ExternalUnattributedPackageOptionId,
+                    StringComparison.OrdinalIgnoreCase)
+                    ? 1
+                    : 0)
+                .ThenBy(option => option.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(option => new CardSkinPriorityEntry(
+                    option.Id,
+                    Enabled: defaultNewExternalEnabled,
+                    LegacyFollowWhenUnmatched: false))
+                .ToList();
+
+            knownEntries = group.Options
+                .Where(option => !option.IsExternalSignature)
                 .OrderByDescending(option => option.Id.Equals(selectedId, StringComparison.OrdinalIgnoreCase))
                 .Select(option => new CardSkinPriorityEntry(
                     option.Id,
-                    Enabled: !option.IsExternalSignature &&
-                             (enableAllByDefault || !hasLegacySelection ||
-                              !selectedId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))))
+                    Enabled: enableAllByDefault || !hasLegacySelection || !isExplicitBase))
                 .ToList();
-            // Legacy config has only Selections["cards:<group>"] without CardSkinPriorities, and
-            // that legacy selection is currently absent (e.g. disabled) while another pack remains
-            // in the pool: keep the absent selection at the head of configuredEntries so
-            // MergeKnownCardPriorityEntries preserves its original top priority slot for re-enable.
             if (hasLegacySelection &&
                 !string.IsNullOrWhiteSpace(selectedId) &&
                 !selectedId.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase) &&
@@ -11636,9 +12029,11 @@ internal static partial class SkinService
 
         Config.CardSkinPriorities[group.Id] = MergeKnownCardPriorityEntries(
             configuredEntries,
-            entries,
-            knownIds);
-        Config.Selections[CardSelectionKey(group.Id)] =
+            knownEntries,
+            knownIds,
+            prependedNewExternal);
+        var entries = prependedNewExternal.Concat(knownEntries).ToList();
+        Config.Selections[selectionKey] =
             entries.FirstOrDefault(entry => entry.Enabled)?.OptionId ?? SkinCatalog.BaseOptionId;
         return entries;
     }
@@ -11646,11 +12041,17 @@ internal static partial class SkinService
     private static List<CardSkinPriorityEntry> MergeKnownCardPriorityEntries(
         IReadOnlyList<CardSkinPriorityEntry> existingEntries,
         IReadOnlyList<CardSkinPriorityEntry> knownEntries,
-        IReadOnlySet<string> knownIds)
+        IReadOnlySet<string> knownIds,
+        IReadOnlyList<CardSkinPriorityEntry>? prependedNewExternal = null)
     {
         var pendingKnown = new Queue<CardSkinPriorityEntry>(knownEntries);
         var result = new List<CardSkinPriorityEntry>(
-            Math.Max(existingEntries.Count, knownEntries.Count));
+            (prependedNewExternal?.Count ?? 0) + Math.Max(existingEntries.Count, knownEntries.Count));
+        if (prependedNewExternal != null)
+        {
+            result.AddRange(prependedNewExternal);
+        }
+
         var preservedUnknownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var existing in existingEntries)
         {

@@ -622,16 +622,25 @@ internal static partial class SkinService
         if (preset.AllOriginal)
         {
             Config.CardSkinPriorities[group.Id] = GetCardPriorityEntriesInternal(group)
-                .Select(entry => entry with { Enabled = false }).ToList();
+                .Select(entry => entry with { Enabled = false, LegacyFollowWhenUnmatched = false }).ToList();
             SetCategoryExplicitAllOriginalLocked(group.Id, true);
         }
         else if (preset.CardSkinPriorities.TryGetValue(group.Id, out var requestedPriority))
         {
-            Config.CardSkinPriorities[group.Id] = requestedPriority.ToList();
+            var migratedPriority = requestedPriority.ToList();
+            MigrateCardPriorityListLocked(group.Id, migratedPriority, legacyCategorySelection: null);
             var explicitIntent = preset.ExplicitCategoryAllOriginal ??
-                (requestedPriority.Count > 0 &&
-                 requestedPriority.All(entry => !entry.Enabled) &&
-                 requestedPriority.Any(entry => !SignatureCardPresentation.IsExternalSignatureOptionId(entry.OptionId)));
+                (migratedPriority.Count > 0 &&
+                 migratedPriority.All(entry => !entry.Enabled) &&
+                 migratedPriority.Any(entry => !SignatureCardPresentation.IsExternalSignatureOptionId(entry.OptionId)));
+            if (explicitIntent)
+            {
+                migratedPriority = migratedPriority
+                    .Select(entry => entry with { LegacyFollowWhenUnmatched = false })
+                    .ToList();
+            }
+
+            Config.CardSkinPriorities[group.Id] = migratedPriority;
             SetCategoryExplicitAllOriginalLocked(group.Id, explicitIntent);
         }
         else

@@ -44,6 +44,7 @@ internal static class InspectSignatureSwitchClickTests
         TestS2SingleCardOverrideAndHoverPreviewHideAndRestoreArrow();
         TestS3CategoryNormalPackHidesArrowImmediatelyOnOpen();
         TestS4FlipToCardWithoutSignatureAndNoSignatureLibRegression();
+        TestS5InspectEnableSignatureTickboxReHidesSwitch();
         Console.WriteLine("Inspect signature switch click tests passed.");
     }
 
@@ -91,37 +92,37 @@ internal static class InspectSignatureSwitchClickTests
         RectTextures[portraitRect] = externalSigPortrait;
         CardSkinControls.ApplySelectedPortraitToNode(inspectCard, default);
 
-        Require(State(switchControl.Node).Visible,
-            "S1a: FollowExternal 打开大图后 %SignatureSwitch 必须保持可见。");
+        Require(!State(switchControl.Node).Visible,
+            "S1a: 接入异画库后，即使处于 FollowExternal，SetCard 后 %SignatureSwitch 也必须全局隐藏。");
         Require(!State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S1a: FollowExternal 不得写入隐藏 Meta。");
+            "S1a: 全局隐藏不得再写入 sc_hidden_signature_switch 标记。");
         Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.RenderedId == "SigA" &&
                 FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.Visible == true,
             "S1a: 打开大图后应渲染 SigA。");
         Require(ReferenceEquals(RectTextures[portraitRect], externalSigPortrait),
             "S1a: FollowExternal 下 ApplySelectedPortraitToNode 必须让路 %Portrait。");
 
-        // 1st click: SigA -> SigB (exercises BatchSignatureNodeChangedPostfix -> RefreshInspectScreenAfterExternalCatalogChange)
+        // 1st external change: SigA -> SigB (exercises BatchSignatureNodeChangedPostfix -> RefreshInspectScreenAfterExternalCatalogChange)
         _refreshCardSkinCalls = 0;
         env.CatalogRefreshedCalls = 0;
         switchControl.ClickRightArrow();
         Require(env.CatalogRefreshedCalls > 0,
-            "S1a: 点箭头后 BatchSignatureNodeChangedPostfix 应触发目录刷新回调并同步检视大图。");
+            "S1a: 外部切换后 BatchSignatureNodeChangedPostfix 应触发目录刷新回调并同步检视大图。");
         Require(_refreshCardSkinCalls == 0,
             $"S1a: FollowExternal 下检视大图同步不得触发整卡 RefreshCardSkin（实际={_refreshCardSkinCalls}）。");
-        Require(State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S1a: 第 1 次点箭头后 %SignatureSwitch 必须继续保持可见，不能消失。");
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S1a: 第 1 次切换后 %SignatureSwitch 仍保持全局隐藏且无 Meta。");
         Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.RenderedId == "SigB" &&
                 FakeSigLib.FakeNCardHelper.SignatureImg(gridCard)?.RenderedId == "SigB",
-            "S1a: 第 1 次点箭头后检视大图和牌库卡片都必须即时切到 SigB。");
+            "S1a: 第 1 次切换后检视大图和牌库卡片都必须即时切到 SigB。");
 
-        // 2nd click: SigB -> SigA
+        // 2nd external change: SigB -> SigA
         switchControl.ClickRightArrow();
-        Require(State(switchControl.Node).Visible,
-            "S1a: 第 2 次点箭头后 %SignatureSwitch 必须仍保持可见。");
+        Require(!State(switchControl.Node).Visible,
+            "S1a: 第 2 次切换后 %SignatureSwitch 必须仍保持全局隐藏。");
         Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.RenderedId == "SigA" &&
                 FakeSigLib.FakeNCardHelper.SignatureImg(gridCard)?.RenderedId == "SigA",
-            "S1a: 第 2 次点箭头后检视大图和牌库卡片都必须切回 SigA。");
+            "S1a: 第 2 次切换后检视大图和牌库卡片都必须切回 SigA。");
     }
 
     private static void TestS1CategoryEnabledExternalSignaturesWithInheritDropdown()
@@ -129,8 +130,13 @@ internal static class InspectSignatureSwitchClickTests
         using var env = new InspectSignatureTestEnvironment();
 
         var neutralize = MakeCard(new Neutralize(), new SilentCardPool(), "NEUTRALIZE");
-        var id25D = SignatureCardPresentation.EncodeOptionId("Sig25D");
-        var idDaLei = SignatureCardPresentation.EncodeOptionId("SigDaLei");
+        var pack25D = SignatureCardPresentation.EncodePackageOptionId("sig_25d");
+        var packDaLei = SignatureCardPresentation.EncodePackageOptionId("sig_dalei");
+        SignatureCardPresentation.ModHostsResolverForTests = () =>
+        [
+            new ExternalModHostInfo("sig_25d", "Silent 2.5D", []),
+            new ExternalModHostInfo("sig_dalei", "Silent DaLei", [])
+        ];
 
         env.SetupCatalog(
             [neutralize],
@@ -141,16 +147,28 @@ internal static class InspectSignatureSwitchClickTests
                   "CardAllOriginalIntentVersion": 1,
                   "CardSkinPriorities": {
                     "silent": [
-                      { "OptionId": "silent_normal_pack", "Enabled": false },
-                      { "OptionId": "{{id25D}}", "Enabled": true },
-                      { "OptionId": "{{idDaLei}}", "Enabled": true }
+                      { "OptionId": "{{pack25D}}", "Enabled": true },
+                      { "OptionId": "silent_normal_pack", "Enabled": true },
+                      { "OptionId": "{{packDaLei}}", "Enabled": true }
                     ]
                   }
                 }
                 """);
 
-        var sig25D = new FakeSigLib.FakeSignatureInfo { Id = "Sig25D", Name = () => "2.5D" };
-        var sigDaLei = new FakeSigLib.FakeSignatureInfo { Id = "SigDaLei", Name = () => "DaLei" };
+        // Sig25D uses Img res://sig_25d/ attribution; SigDaLei uses Img res://sig_dalei/ attribution.
+        var sig25D = new FakeSigLib.FakeSignatureInfo
+        {
+            Id = "Sig25D",
+            Name = () => "2.5D",
+            Description = () => "2.5D desc",
+            Img = "res://sig_25d/neutralize.png"
+        };
+        var sigDaLei = new FakeSigLib.FakeSignatureInfo
+        {
+            Id = "SigDaLei",
+            Name = () => "DaLei",
+            Img = "res://sig_dalei/neutralize.png"
+        };
         FakeSigLib.FakeSignatureManager.AddSignatureByCardId(neutralize.Id, sig25D);
         FakeSigLib.FakeSignatureManager.AddSignatureByCardId(neutralize.Id, sigDaLei);
         FakeSigLib.FakeSignatureManager.SignatureEnable[neutralize.Id] = true;
@@ -168,16 +186,32 @@ internal static class InspectSignatureSwitchClickTests
         var switchControl = CreateSwitchControl(screen, initialVisible: false);
         State(screen).NamedChildren["Card"] = inspectCard;
 
-        // Open inspect screen: category-selected external signature must hide %SignatureSwitch immediately on SetCard.
+        // Open inspect screen: pack25D > normal > packDaLei with Current=SigDaLei (pushed behind normal) => pack25D takes over (Sig25D), arrow hidden!
         SimulateInspectSetCard(screen, inspectCard, neutralize, switchControl, runExternalSetCardPatch: true);
-        Require(!State(switchControl.Node).Visible,
-            "S1b: 分类已挑定某套外部异画且单卡为跟随分类时，打开大图那一刻 %SignatureSwitch 必须立即收起，不能等点一下才收。");
-        Require(State(switchControl.Node).Meta.TryGetValue("sc_hidden_signature_switch", out var hiddenMeta) &&
-                hiddenMeta.AsString().Equals("NEUTRALIZE", StringComparison.OrdinalIgnoreCase),
-            "S1b: 分类挑定外部异画收起箭头时必须记录当前卡牌隐藏 Meta。");
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S1b: 接入异画库后打开大图 %SignatureSwitch 必须全局隐藏且不写入隐藏 Meta。");
         Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.RenderedId == "Sig25D" &&
                 FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.Visible == true,
-            "S1b: 打开大图时应按分类优先级渲染 Sig25D。");
+            "S1b: Current 所属包排在普通包之后且前方有包 sig_25d 时，应由 sig_25d 接管并渲染 Sig25D。");
+
+        // Reorder packDaLei from #2 to #1 ([pack25D, packDaLei, normal]): pack25D is still ahead so it MUST keep winning!
+        Require(SkinService.MoveCardPriority("silent", packDaLei, -1), "将 sig_dalei 上移到 normal 前应成功。");
+        var decisionStill25D = SkinService.ResolveCardVisualDecision(neutralize, inspectCard);
+        var orderAfterFirstMove = string.Join(", ", SkinService.GetCardPriorityOptions("silent").Select(o => $"{o.OptionId}:{o.Enabled}"));
+        Require(decisionStill25D.Mode == CardSignatureMode.SelectedExternalSignature &&
+                decisionStill25D.SelectedExternalRawId == "Sig25D" &&
+                decisionStill25D.SourcePackageId == pack25D,
+            $"S1b: sig_25d 仍排在 sig_dalei 前时，即使 Current=SigDaLei 也必须按优先级显示 sig_25d（actual={decisionStill25D}; order=[{orderAfterFirstMove}]）。");
+
+        // Reorder packDaLei to #0 ([packDaLei, pack25D, normal]) -> FollowExternal restores SigDaLei cleanly while arrow remains globally hidden.
+        Require(SkinService.MoveCardPriority("silent", packDaLei, -1), "将 sig_dalei 移到最前应成功。");
+        var decisionMoved = SkinService.ResolveCardVisualDecision(neutralize, inspectCard);
+        Require(decisionMoved.Mode == CardSignatureMode.FollowExternal &&
+                decisionMoved.ExternalCurrentRawId == "SigDaLei" &&
+                decisionMoved.SourcePackageId == packDaLei,
+            "S1b: 将 Current 所属包移到 sig_25d 前应恢复 FollowExternal 并显示 SigDaLei。");
+        Require(!State(switchControl.Node).Visible,
+            "S1b: 回到 FollowExternal 后 %SignatureSwitch 仍必须保持全局隐藏。");
     }
 
     private static void TestS2SingleCardOverrideAndHoverPreviewHideAndRestoreArrow()
@@ -212,68 +246,52 @@ internal static class InspectSignatureSwitchClickTests
         State(screen).NamedChildren["Card"] = inspectCard;
 
         SimulateInspectSetCard(screen, inspectCard, neutralize, switchControl, runExternalSetCardPatch: true);
-        Require(State(switchControl.Node).Visible, "S2: 初始 FollowExternal 跟随分类箭头应可见。");
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S2: 接入异画库时，初始 FollowExternal 打开大图后 %SignatureSwitch 应全局隐藏且不写 Meta。");
 
-        // 1) Hover preview single-card "__base__" hides arrow; clearing preview restores it.
+        // 1) Hover preview single-card "__base__" and clear preview -> %SignatureSwitch remains globally hidden without Meta.
         SkinService.SetInspectNodePreview(inspectCard, neutralize.Id.ToString(), SkinCatalog.BaseOptionId);
-        CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, inspectCard, neutralize);
-        Require(!State(switchControl.Node).Visible && State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S2: 悬停预览游戏原版必须隐藏箭头并记录 Meta。");
+        CardInspectSkinControls.SyncSignatureSwitchVisibility(screen);
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S2: 悬停预览游戏原版必须保持箭头隐藏且不写 Meta。");
 
         SkinService.ClearInspectNodePreview(inspectCard);
-        CardInspectSkinControls.SyncSignatureSwitchVisibility(screen, inspectCard, neutralize);
-        Require(State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S2: 退出悬停预览必须立即恢复箭头并清理 Meta。");
+        CardInspectSkinControls.SyncSignatureSwitchVisibility(screen);
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S2: 退出悬停预览回到 FollowExternal 后 %SignatureSwitch 仍必须保持全局隐藏。");
 
-        // 2) Single-card normal pack hides arrow; returning to "__inherit__" restores it without reopening.
+        // 2) Single-card normal pack & returning to "__inherit__" both keep arrow globally hidden; visual switches cleanly.
         Require(SkinService.ApplyCardSelection(neutralize, "silent_normal_pack"), "单卡指定普通卡包失败。");
         CardInspectSkinControls.Sync(screen);
-        Require(!State(switchControl.Node).Visible && State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S2: 单卡指定普通卡包时必须收起箭头。");
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S2: 单卡指定普通卡包时必须收起箭头且无 Meta。");
 
         Require(SkinService.ApplyCardSelection(neutralize, SkinService.InheritCardSelectionId), "恢复跟随分类失败。");
         CardInspectSkinControls.Sync(screen);
-        Require(State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S2: 单卡由普通卡包改回跟随分类后（无需重开大图）箭头必须立即重新出现。");
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S2: 单卡由普通卡包改回跟随分类后 %SignatureSwitch 仍必须保持全局隐藏。");
 
-        // 3) Single-card explicit external signature hides arrow; returning to "__inherit__" restores it immediately.
+        // 3) Single-card explicit external signature -> renders SigDaLei, keeps arrow globally hidden; returning to inherit renders Sig25D.
         Require(SkinService.ApplyCardSelection(neutralize, idDaLei), "单卡指定异画失败。");
+        SignatureCardPresentation.SynchronizeCardNode(inspectCard);
         CardInspectSkinControls.Sync(screen);
-        Require(!State(switchControl.Node).Visible && State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S2: 单卡显式指定一套异画时必须收起箭头。");
-
-        Require(SkinService.ApplyCardSelection(neutralize, SkinService.InheritCardSelectionId), "恢复跟随分类失败。");
-        CardInspectSkinControls.Sync(screen);
-        Require(State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S2: 单卡由指定异画改回跟随分类后箭头必须立即重新出现。");
-
-        // 4) Stale Meta cleanup when SignatureLib disables signatures while still overridden (!allowExternalArrow && !ExternalEnabled).
-        Require(SkinService.ApplyCardSelection(neutralize, SkinCatalog.BaseOptionId), "单卡选原版失败。");
-        CardInspectSkinControls.Sync(screen);
-        Require(!State(switchControl.Node).Visible && State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S2: 单卡选原版必须收起箭头并写入 Meta。");
-
-        FakeSigLib.FakeSignatureManager.SignatureEnable[neutralize.Id] = false;
-        CardInspectSkinControls.Sync(screen);
+        Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.RenderedId == "SigDaLei",
+            "S2: 单卡指定 SigDaLei 后应立即渲染 SigDaLei。");
         Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S2: 异画库自身关闭异画时，停留在接管态同步也必须清理残留 Meta。");
+            "S2: 单卡显式指定一套异画时必须保持箭头隐藏且无 Meta。");
 
-        // 5) Returning to "__inherit__" while SignatureLib has disabled signatures must NOT force arrow visible and must clean Meta.
-        FakeSigLib.FakeSignatureManager.SignatureEnable[neutralize.Id] = true;
         Require(SkinService.ApplyCardSelection(neutralize, SkinService.InheritCardSelectionId), "恢复跟随分类失败。");
+        SignatureCardPresentation.SynchronizeCardNode(inspectCard);
+        CardInspectSkinControls.Sync(screen);
+        Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.RenderedId == "Sig25D" &&
+                !State(switchControl.Node).Visible,
+            "S2: 单卡由指定异画改回跟随分类后应恢复 Current(Sig25D) 且箭头保持隐藏。");
+
+        // 4) SignatureLib disable + reopen with SetCard Postfix keeps arrow hidden cleanly.
+        FakeSigLib.FakeSignatureManager.SignatureEnable[neutralize.Id] = false;
         SimulateInspectSetCard(screen, inspectCard, neutralize, switchControl, runExternalSetCardPatch: true);
-        Require(State(switchControl.Node).Visible, "S2: 重开 FollowExternal 箭头应可见。");
-
-        Require(SkinService.ApplyCardSelection(neutralize, SkinCatalog.BaseOptionId), "单卡再选原版失败。");
-        CardInspectSkinControls.Sync(screen);
-        Require(!State(switchControl.Node).Visible && State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S2: 单卡再选原版必须收起箭头并写入 Meta。");
-
-        FakeSigLib.FakeSignatureManager.SignatureEnable[neutralize.Id] = false;
-        Require(SkinService.ApplyCardSelection(neutralize, SkinService.InheritCardSelectionId), "恢复跟随分类失败。");
-        CardInspectSkinControls.Sync(screen);
         Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S2: 当异画库自身关闭该卡异画时，单卡改回跟随分类不得误把箭头设为可见，且需清理旧 Meta。");
+            "S2: 异画库关闭状态下重开大图，%SignatureSwitch 保持隐藏且无残留 Meta。");
     }
 
     private static void TestS3CategoryNormalPackHidesArrowImmediatelyOnOpen()
@@ -284,7 +302,7 @@ internal static class InspectSignatureSwitchClickTests
         env.SetupCatalog(
             [neutralize],
             normalPack: MakeNormalPack("silent_normal_pack", "SilentNormalPack", ["Neutralize"]),
-            configJson: """{"CardPriorityDefaultsVersion":1,"CardAllOriginalIntentVersion":1,"CardSkinPriorities":{"silent":[{"OptionId":"silent_normal_pack","Enabled":true}]}}""");
+            configJson: """{"CardPriorityDefaultsVersion":1,"CardAllOriginalIntentVersion":1,"CardSkinPriorities":{"silent":[{"OptionId":"silent_normal_pack","Enabled":true},{"OptionId":"extsigpack:unknown","Enabled":true}]}}""");
 
         var sigA = new FakeSigLib.FakeSignatureInfo { Id = "SigA", Name = () => "Sig A" };
         var sigB = new FakeSigLib.FakeSignatureInfo { Id = "SigB", Name = () => "Sig B" };
@@ -310,11 +328,8 @@ internal static class InspectSignatureSwitchClickTests
         // then SignatureLib SetCard Postfix sets Visible=true, then our SetCard Priority.Last Postfix runs!
         SimulateInspectSetCard(screen, inspectCard, neutralize, switchControl, runExternalSetCardPatch: true);
 
-        Require(!State(switchControl.Node).Visible,
-            "S3: 分类启用普通卡包时，打开大图结束（SetCard 后）%SignatureSwitch 必须立即收起，不能等玩家点一下才消失。");
-        Require(State(switchControl.Node).Meta.TryGetValue("sc_hidden_signature_switch", out var hiddenMeta) &&
-                hiddenMeta.AsString().Equals("NEUTRALIZE", StringComparison.OrdinalIgnoreCase),
-            "S3: 分类普通卡包收起箭头时必须记录当前卡牌隐藏 Meta。");
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S3: 分类启用普通卡包时，打开大图结束（SetCard 后）%SignatureSwitch 必须立即收起且不写 Meta。");
         Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.Visible != true,
             "S3: 分类普通卡包接管时外部异画覆盖层必须保持隐藏。");
     }
@@ -330,7 +345,7 @@ internal static class InspectSignatureSwitchClickTests
         env.SetupCatalog(
             cards,
             normalPack: MakeNormalPack("silent_normal_pack", "SilentNormalPack", ["Neutralize"]),
-            configJson: """{"CardPriorityDefaultsVersion":1,"CardAllOriginalIntentVersion":1,"CardSkinPriorities":{"silent":[{"OptionId":"silent_normal_pack","Enabled":true}]}}""");
+            configJson: """{"CardPriorityDefaultsVersion":1,"CardAllOriginalIntentVersion":1,"CardSkinPriorities":{"silent":[{"OptionId":"silent_normal_pack","Enabled":true},{"OptionId":"extsigpack:unknown","Enabled":true}]}}""");
 
         var sigA = new FakeSigLib.FakeSignatureInfo { Id = "SigA", Name = () => "Sig A" };
         FakeSigLib.FakeSignatureManager.AddSignatureByCardId(neutralize.Id, sigA);
@@ -349,22 +364,22 @@ internal static class InspectSignatureSwitchClickTests
         var switchControl = CreateSwitchControl(screen, initialVisible: false);
         State(screen).NamedChildren["Card"] = inspectCard;
 
-        // 1) Under S3 (normal pack enabled for Neutralize):
-        // Open Neutralize -> hidden + Meta; flip to StrikeSilent (no signature) -> stays hidden & clears Meta; flip back -> stays hidden + Meta.
+        // 1) Under S3 (normal pack enabled for Neutralize ahead of external packs):
+        // Open Neutralize -> hidden, no Meta; flip to StrikeSilent (no signature) -> stays hidden; flip back -> stays hidden.
         SimulateInspectSetCard(screen, inspectCard, neutralize, switchControl, runExternalSetCardPatch: true);
-        Require(!State(switchControl.Node).Visible && State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S4(S3): Neutralize 被普通卡包接管时应隐藏并记录 Meta。");
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S4(S3): Neutralize 被普通卡包接管时应隐藏 %SignatureSwitch 且不写 Meta。");
 
         SimulateInspectSetCard(screen, inspectCard, strikeSilent, switchControl, runExternalSetCardPatch: true);
         Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S4(S3): 翻到无异画卡不得冒出箭头，且必须清理前一张卡的隐藏 Meta。");
+            "S4(S3): 翻到无异画卡不得冒出箭头。");
 
         SimulateInspectSetCard(screen, inspectCard, neutralize, switchControl, runExternalSetCardPatch: true);
-        Require(!State(switchControl.Node).Visible && State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
             "S4(S3): 翻回仍被普通卡包接管的 Neutralize 后箭头应继续保持收起。");
 
         // 2) Under S1a (pure FollowExternal):
-        // Open Neutralize -> visible; flip to StrikeSilent (no signature) -> hidden; flip back -> visible.
+        // %SignatureSwitch stays globally hidden whenever bridge is active (even on FollowExternal), no Meta.
         env.SetupCatalog(
             cards,
             normalPack: MakeNormalPack("silent_normal_pack", "SilentNormalPack", ["Neutralize"]),
@@ -372,22 +387,101 @@ internal static class InspectSignatureSwitchClickTests
         SkinService.RefreshExternalCardSignatures(cards);
 
         SimulateInspectSetCard(screen, inspectCard, neutralize, switchControl, runExternalSetCardPatch: true);
-        Require(State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S4(S1a): FollowExternal 下打开 Neutralize 箭头必须可见。");
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S4(S1a): 接入异画库后，即使切回 FollowExternal 打开 Neutralize，%SignatureSwitch 也必须全局隐藏。");
 
         SimulateInspectSetCard(screen, inspectCard, strikeSilent, switchControl, runExternalSetCardPatch: true);
         Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S4(S1a): FollowExternal 下翻到无异画卡不得冒出箭头。");
+            "S4(S1a): 翻到无异画卡保持隐藏。");
 
         SimulateInspectSetCard(screen, inspectCard, neutralize, switchControl, runExternalSetCardPatch: true);
-        Require(State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
-            "S4(S1a): FollowExternal 下翻回 Neutralize 箭头必须正常重新显示。");
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S4(S1a): 翻回 Neutralize 仍保持全局隐藏。");
 
-        // 3) No-SignatureLib regression: unbind bridge & remove %SignatureSwitch -> SetCard postfixes must be clean no-ops.
+        // 3) No-SignatureLib / degraded bridge regression: unbind bridge -> SetCard postfix MUST leave %SignatureSwitch.Visible untouched!
         SignatureCardPresentation.ResetForTests();
+        State(switchControl.Node).Visible = true;
+        SimulateInspectSetCard(screen, inspectCard, neutralize, switchControl, runExternalSetCardPatch: false);
+        Require(!SignatureCardPresentation.IsActive, "未装异画库回归前提下桥接必须保持关闭。");
+        Require(State(switchControl.Node).Visible, "桥接关闭或降级时，SetCard 后置绝对不能隐藏或修改 %SignatureSwitch.Visible。");
         State(screen).NamedChildren.Remove("%SignatureSwitch");
         SimulateInspectSetCard(screen, inspectCard, strikeSilent, switchControl, runExternalSetCardPatch: false);
-        Require(!SignatureCardPresentation.IsActive, "未装异画库回归前提下桥接必须保持关闭。");
+    }
+
+    private static void TestS5InspectEnableSignatureTickboxReHidesSwitch()
+    {
+        using var env = new InspectSignatureTestEnvironment();
+
+        var neutralize = MakeCard(new Neutralize(), new SilentCardPool(), "NEUTRALIZE");
+        var vanillaPortrait = Bare<Texture2D>();
+        CardPortraits[neutralize] = vanillaPortrait;
+
+        env.SetupCatalog(
+            [neutralize],
+            normalPack: MakeNormalPack("silent_normal_pack", "SilentNormalPack", ["Neutralize"]),
+            configJson: """{"CardPriorityDefaultsVersion":1,"CardAllOriginalIntentVersion":1,"CardSkinPriorities":{"silent":[{"OptionId":"silent_normal_pack","Enabled":false}]}}""");
+
+        var sigA = new FakeSigLib.FakeSignatureInfo { Id = "SigA", Name = () => "Sig A" };
+        var sigB = new FakeSigLib.FakeSignatureInfo { Id = "SigB", Name = () => "Sig B" };
+        FakeSigLib.FakeSignatureManager.AddSignatureByCardId(neutralize.Id, sigA);
+        FakeSigLib.FakeSignatureManager.AddSignatureByCardId(neutralize.Id, sigB);
+        FakeSigLib.FakeSignatureManager.SignatureEnable[neutralize.Id] = false;
+        FakeSigLib.FakeSignatureManager.CurrentSignature[neutralize.Id] = sigA;
+
+        env.BindFakeSignatureLib([neutralize]);
+
+        var screen = Bare<NInspectCardScreen>();
+        env.ActiveInspectScreen = screen;
+        var inspectCard = MakeFakeNCard(neutralize, out _);
+        State(inspectCard).Parent = screen;
+        FakeSigLib.ReadyCards.Add(inspectCard);
+        FakeSigLib.ActiveSceneCards.Add(inspectCard);
+        FakeSigLib.FakeNCardHelper.AfterReload(inspectCard);
+
+        var switchControl = CreateSwitchControl(screen, initialVisible: false);
+        State(screen).NamedChildren["Card"] = inspectCard;
+
+        // Open inspect screen with SignatureLib disabled for this card: %SignatureSwitch starts hidden.
+        SimulateInspectSetCard(screen, inspectCard, neutralize, switchControl, runExternalSetCardPatch: true);
+        Require(!State(switchControl.Node).Visible,
+            "S5: 异画库单卡未勾选时打开大图 %SignatureSwitch 应为隐藏。");
+        Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.Visible != true,
+            "S5: 初始未启用异画时外部异画层不应显示。");
+
+        // Simulate SignatureLib's inspect-screen EnableSignatureTickbox toggle ON:
+        // signatureSwitch.Visible = true -> SetSignatureEnable(true) -> switch.SetCard(card) -> NodeHelper.SwitchCardNodeSignature(...)
+        void SimulateTickboxToggle(bool ticked)
+        {
+            State(switchControl.Node).Visible = ticked;
+            FakeSigLib.FakeSignatureManager.SignatureEnable[neutralize.Id] = ticked;
+            switchControl.SetCard(neutralize);
+            FakeSigLib.FakeNodeHelper.SwitchCardNodeSignature(
+                c => c.Model != null && c.Model.Id == neutralize.Id,
+                ticked,
+                screen);
+        }
+
+        env.CatalogRefreshedCalls = 0;
+        SimulateTickboxToggle(true);
+        Require(env.CatalogRefreshedCalls > 0,
+            "S5: 勾选「启用异画」调用 SwitchCardNodeSignature 后应触发目录/检视屏刷新链。");
+        Require(!State(switchControl.Node).Visible && !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch"),
+            "S5: 勾选「启用异画」后即使 SignatureLib 设回 Visible=true，也必须在同一轮内立即重新隐藏 %SignatureSwitch。");
+        Require(FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.RenderedId == "SigA" &&
+                FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.Visible == true,
+            "S5: 勾选「启用异画」后当前大图应立即切换并显示 SigA。");
+
+        // Toggle OFF then ON again -> stays hidden across repeated toggles without switching cards.
+        SimulateTickboxToggle(false);
+        Require(!State(switchControl.Node).Visible && FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.Visible != true,
+            "S5: 取消勾选后 %SignatureSwitch 保持隐藏且关闭外部异画显示。");
+
+        SimulateTickboxToggle(true);
+        Require(!State(switchControl.Node).Visible &&
+                !State(switchControl.Node).Meta.ContainsKey("sc_hidden_signature_switch") &&
+                FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.RenderedId == "SigA" &&
+                FakeSigLib.FakeNCardHelper.SignatureImg(inspectCard)?.Visible == true,
+            "S5: 再次勾选「启用异画」后 %SignatureSwitch 仍必须立即收起且显示 SigA。");
     }
 
     private static void SimulateInspectSetCard(
@@ -679,6 +773,9 @@ internal static class InspectSignatureSwitchClickTests
             }
 
             AccessTools.Field(CatalogType, "_artPackCardGroups")!.SetValue(catalog, new Dictionary<string, CardSkinGroup>(StringComparer.OrdinalIgnoreCase));
+            AccessTools.Field(CatalogType, "_externalCardSignatureOptionsByModel")!.SetValue(catalog, new Dictionary<string, List<CardSkinOption>>(StringComparer.OrdinalIgnoreCase));
+            AccessTools.Field(CatalogType, "_externalCardSignatureOptionsById")!.SetValue(catalog, new Dictionary<string, CardSkinOption>(StringComparer.OrdinalIgnoreCase));
+            AccessTools.Field(CatalogType, "_externalLegacyRawIdToPackagesByGroup")!.SetValue(catalog, new Dictionary<string, Dictionary<string, List<string>>>(StringComparer.OrdinalIgnoreCase));
             return catalog;
         }
 
@@ -745,6 +842,8 @@ internal static class InspectSignatureSwitchClickTests
                 prefix: new HarmonyMethod(typeof(InspectSignatureTestEnvironment), nameof(MockIsInstanceValid)));
             harmony.Patch(AccessTools.Method(typeof(Node), nameof(Node.IsNodeReady)),
                 prefix: new HarmonyMethod(typeof(InspectSignatureTestEnvironment), nameof(MockTrue)));
+            harmony.Patch(AccessTools.Method(typeof(Node), nameof(Node.IsInsideTree)),
+                prefix: new HarmonyMethod(typeof(InspectSignatureTestEnvironment), nameof(MockFalse)));
             harmony.Patch(AccessTools.Method(typeof(GodotObject), nameof(GodotObject.GetInstanceId)),
                 prefix: new HarmonyMethod(typeof(InspectSignatureTestEnvironment), nameof(MockGetInstanceId)));
             harmony.Patch(AccessTools.Method(typeof(GodotObject), nameof(GodotObject.IsQueuedForDeletion)),
@@ -976,6 +1075,8 @@ internal static class InspectSignatureSwitchClickTests
         {
             public string Id = string.Empty;
             public Func<string>? Name;
+            public Func<string>? Description;
+            public string? Img;
             public bool AutoHideDescriptionWhenUnhover(NCardHolder _) => false;
         }
 

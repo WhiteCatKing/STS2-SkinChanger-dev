@@ -15,7 +15,7 @@ using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
-internal static class SignatureCardCompatTests
+public static class SignatureCardCompatTests
 {
     private static readonly Assembly Mod = typeof(Entry).Assembly;
     private static readonly Type ServiceType = Mod.GetType("STS2SkinChanger.Core.SkinService", true)!;
@@ -63,6 +63,7 @@ internal static class SignatureCardCompatTests
             TestDefaultUncheckedReorderAndPresetRoundTrip();
             TestNoSignatureLibNormalCardRegression();
             TestBuildCardOverlaySkipsVirtualOptions();
+            TestTryReplaceCardPortraitTextureByPathAndModelEntry();
             Console.WriteLine("SignatureLib card compat tests passed.");
         }
         finally
@@ -98,35 +99,68 @@ internal static class SignatureCardCompatTests
         var decode = AccessTools.Method(PresentationType, "TryDecodeOptionId")!;
         var idUpper = (string)encode.Invoke(null, ["PackA"])!;
         var idLower = (string)encode.Invoke(null, ["packa"])!;
+        var idB = (string)encode.Invoke(null, ["PackB"])!;
         Require(!string.Equals(idUpper, idLower, StringComparison.OrdinalIgnoreCase),
             "UTF-8 十六进制编码必须防止仅大小写不同的外部异画 ID 被冲突合并。");
         object?[] decodeArgs = [idUpper, null];
         Require((bool)decode.Invoke(null, decodeArgs)! && (string)decodeArgs[1]! == "PackA",
             "外部异画选项 ID 必须无损解码回原始字符串。");
 
-        // All rows of the Section 2 arbitration matrix.
+        var pkgA = SignatureCardPresentation.EncodePackageOptionId("host_a");
+        var pkgB = SignatureCardPresentation.EncodePackageOptionId("host_b");
+        var pkgUnknown = SignatureCardPresentation.ExternalUnattributedPackageOptionId;
+        Require(pkgUnknown == "extsigpack:unknown" &&
+                SignatureCardPresentation.IsExternalSignaturePackageOptionId(pkgA) &&
+                SignatureCardPresentation.IsExternalSignaturePackageOptionId(pkgUnknown) &&
+                !SignatureCardPresentation.IsConcreteExternalSignatureOptionId(pkgA) &&
+                SignatureCardPresentation.IsConcreteExternalSignatureOptionId(idUpper),
+            "包选项 ID 与具体单图 ID 的区分及未知包保留键必须正确。");
+
         var eval = AccessTools.Method(PresentationType, "EvaluateArbitration")!;
-        var modeType = Mod.GetType("STS2SkinChanger.Core.CardSignatureMode", true)!;
         var inputType = Mod.GetType("STS2SkinChanger.Core.CardPriorityCategoryInput", true)!;
+
+        Func<string, string?> defaultFallback = pkgId =>
+            pkgId.Equals(pkgA, StringComparison.OrdinalIgnoreCase) ? "PackA"
+            : pkgId.Equals(pkgB, StringComparison.OrdinalIgnoreCase) ? "PackB"
+            : null;
+        Func<string, string?> defaultPkgForRaw = rawId =>
+            rawId == "PackA" ? pkgA
+            : rawId == "PackB" ? pkgB
+            : pkgUnknown;
 
         object Decision(
             string individual,
-            Func<string, bool> covers,
+            Func<string, bool> individualCovers,
+            Func<string, bool> priorityCovers,
             bool libEnabled,
             bool libHasCurrent,
-            params (string Group, (string Id, bool Enabled)[] Entries, bool ExplicitAllOriginal)[] categories)
+            string? currentRawId,
+            string? currentPackageId,
+            params (string Group, (string Id, bool Enabled, bool Legacy)[] Entries, bool ExplicitAllOriginal)[] categories)
         {
             var list = Array.CreateInstance(inputType, categories.Length);
             for (var i = 0; i < categories.Length; i++)
             {
                 var cat = categories[i];
                 var entryList = new List<CardSkinPriorityEntry>(
-                    cat.Entries.Select(pair => new CardSkinPriorityEntry(pair.Id, pair.Enabled)));
+                    cat.Entries.Select(t => new CardSkinPriorityEntry(t.Id, t.Enabled, t.Legacy)));
                 var input = Activator.CreateInstance(inputType, [cat.Group, entryList, cat.ExplicitAllOriginal])!;
                 list.SetValue(input, i);
             }
 
-            return eval.Invoke(null, [individual, covers, list, libEnabled, libHasCurrent])!;
+            return eval.Invoke(null,
+            [
+                individual,
+                individualCovers,
+                priorityCovers,
+                defaultFallback,
+                defaultPkgForRaw,
+                list,
+                libEnabled,
+                libHasCurrent,
+                currentRawId,
+                currentPackageId
+            ])!;
         }
 
         string ModeName(object decision) => AccessTools.Property(decision.GetType(), "Mode")!.GetValue(decision)!.ToString()!;
@@ -134,69 +168,107 @@ internal static class SignatureCardCompatTests
         bool RenderExt(object decision) => (bool)AccessTools.Property(decision.GetType(), "ShouldRenderExternal")!.GetValue(decision)!;
         string EffectiveId(object decision) => (string)AccessTools.Property(decision.GetType(), "EffectiveOptionId")!.GetValue(decision)!;
         string? SelectedRawId(object decision) => (string?)AccessTools.Property(decision.GetType(), "SelectedExternalRawId")!.GetValue(decision);
+        string? SourcePkgId(object decision) => (string?)AccessTools.Property(decision.GetType(), "SourcePackageId")!.GetValue(decision);
 
         // Row 1: Single-card explicit "__base__" wins over enabled SignatureLib.
-        var d = Decision("__base__", _ => true, libEnabled: true, libHasCurrent: true, ("defect", [("normal:1", true)], false));
+        var d = Decision("__base__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackA", pkgA,
+            ("defect", [("normal:1", true, false)], false));
         Require(ModeName(d) == "ExplicitVanilla" && Suppress(d) && !RenderExt(d),
             "单卡游戏原版必须压住启用中的异画库。");
 
         // Row 2: Explicit all-original category stops priority lookup and suppresses external default.
-        d = Decision("__inherit__", _ => true, libEnabled: true, libHasCurrent: true,
-            ("defect", [("normal:1", false), (idUpper, false)], true),
-            ("ancients", [("normal:anc", true)], false));
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackA", pkgA,
+            ("defect", [("normal:1", false, false), (pkgA, false, false)], true),
+            ("ancients", [("normal:anc", true, false)], false));
         Require(ModeName(d) == "ExplicitVanilla" && Suppress(d),
             "显式全关分类必须立即停止于原版，不能掉回下一分类或外部默认。");
 
-        // Row 3: Priority hits normal card pack -> suppresses SignatureLib even when enabled.
-        d = Decision("__inherit__", _ => true, libEnabled: true, libHasCurrent: true,
-            ("silent", [("normal:s1", true), (idUpper, true)], false));
+        // Row 3: Priority hits normal card pack ahead of external pack -> suppresses SignatureLib even when enabled.
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackA", pkgA,
+            ("silent", [("normal:s1", true, false), (pkgA, true, false)], false));
         Require(ModeName(d) == "NormalCardPack" && EffectiveId(d) == "normal:s1" && Suppress(d),
-            "命中普通卡面包时必须压制异画库。");
+            "命中普通卡面包时必须压制排在其后的异画包。");
 
-        // Row 4: Priority hits external signature A while lib enabled -> renders A even if lib's Current was B.
-        d = Decision("__inherit__", _ => true, libEnabled: true, libHasCurrent: true,
-            ("silent", [(idUpper, true), ("normal:s1", true)], false));
-        Require(ModeName(d) == "SelectedExternalSignature" && SelectedRawId(d) == "PackA" && RenderExt(d) && !Suppress(d),
-            "优先级选中外部异画 A 且库开启时必须指定渲染 A。");
+        // Row 4 (Priority wins for enabled signature packs): A(on), B(on), P(on) with Current=B -> A wins over B!
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackB", pkgB,
+            ("silent", [(pkgA, true, false), (pkgB, true, false), ("normal:s1", true, false)], false));
+        Require(ModeName(d) == "SelectedExternalSignature" && SelectedRawId(d) == "PackA" && SourcePkgId(d) == pkgA && RenderExt(d) && !Suppress(d),
+            "A、B 均启用且 A 排在 B 前、Current=B 时必须按优先级顺序由 A 接管。");
 
-        // Row 5: Priority hits external signature A while lib disabled -> retains A as EffectiveOptionId, suppresses overlay (vanilla).
-        d = Decision("__inherit__", _ => true, libEnabled: false, libHasCurrent: true,
-            ("silent", [(idUpper, true), ("normal:s1", true)], false));
-        Require(ModeName(d) == "SelectedExternalSignature" && EffectiveId(d) == idUpper && Suppress(d) && !RenderExt(d),
-            "异画库关闭时应保留已选外部异画 ID 并暂时显示原版，不改落为普通包或删除选择。");
+        // When B is moved ahead of A (B(on), A(on), P(on)) with Current=B -> FollowExternal (displays B).
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackB", pkgB,
+            ("silent", [(pkgB, true, false), (pkgA, true, false), ("normal:s1", true, false)], false));
+        Require(ModeName(d) == "FollowExternal" && EffectiveId(d) == idB && SelectedRawId(d) == null && SourcePkgId(d) == pkgB && RenderExt(d),
+            "B 排在 A 前且均启用、Current=B 时必须跟随并保留玩家选中的 B。");
 
-        // Row 6: Unmanaged category (all imported external entries default false, ExplicitAllOriginal == false) follows external when enabled.
-        d = Decision("__inherit__", _ => true, libEnabled: true, libHasCurrent: true,
-            ("silent", [(idUpper, false), (idLower, false)], false));
-        Require(ModeName(d) == "FollowExternal" && RenderExt(d) && !Suppress(d),
-            "从未显式设原版的默认未勾选异画分类，未手动干预时应跟随异画库自身状态。");
+        // Row 5 (Priority order A/P/B, Current=B): A still wins before P -> SelectedExternalSignature = PackA.
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackB", pkgB,
+            ("silent", [(pkgA, true, false), ("normal:s1", true, false), (pkgB, true, false)], false));
+        Require(ModeName(d) == "SelectedExternalSignature" && SelectedRawId(d) == "PackA" && SourcePkgId(d) == pkgA && RenderExt(d) && !Suppress(d),
+            "优先级顺序：A、P、B 依次开启且 Current=B 时，必须由排在 P 前的 A 接管。");
 
-        // Row 7: Unmanaged category when lib is disabled -> shows vanilla cleanly.
-        d = Decision("__inherit__", _ => true, libEnabled: false, libHasCurrent: true,
-            ("silent", [(idUpper, false)], false));
-        Require(ModeName(d) == "FollowExternal" && !RenderExt(d),
-            "无有效启用项且库关闭时应保持原版。");
+        // Row 6 (Close B): A(on), B(off), P(on), Current=B -> A takes over!
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackB", pkgB,
+            ("silent", [(pkgA, true, false), (pkgB, false, false), ("normal:s1", true, false)], false));
+        Require(ModeName(d) == "SelectedExternalSignature" && SelectedRawId(d) == "PackA" && SourcePkgId(d) == pkgA && RenderExt(d),
+            "优先级顺序：关 B 留 A 时，原 Current=B 的牌必须由前面的 A 接管，不回落普通包。");
 
-        // Row 8: Uninstalled/non-covering individual override falls through to priority without losing saved config.
-        d = Decision(idUpper, id => id == idLower, libEnabled: true, libHasCurrent: true,
-            ("silent", [(idLower, true)], false));
-        Require(ModeName(d) == "SelectedExternalSignature" && SelectedRawId(d) == "packa",
-            "已保存的外部异画不再覆盖此卡或被卸载时，应顺延回分类优先级。");
+        // Row 7: libEnabled == false skips signature packs and drops to normal pack P;
+        // libEnabled == true with externalHasCurrent == false still lets enabled ahead signature pack A win.
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: false, libHasCurrent: true, "PackA", pkgA,
+            ("silent", [(pkgA, true, false), ("normal:s1", true, false)], false));
+        Require(ModeName(d) == "NormalCardPack" && EffectiveId(d) == "normal:s1" && Suppress(d),
+            "异画库总开关关闭时，启用中的异画包不得拦截普通包，应落到普通包。");
 
-        // Row 9: Explicit category all-original vs single-card override.
-        d = Decision(idUpper, id => id == idUpper, libEnabled: true, libHasCurrent: true,
-            ("silent", [(idUpper, false)], true));
-        Require(ModeName(d) == "SelectedExternalSignature" && SelectedRawId(d) == "PackA" && RenderExt(d),
-            "单卡显式覆盖必须高于分类全关。");
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: false, null, null,
+            ("silent", [(pkgA, true, false), ("normal:s1", true, false)], false));
+        Require(ModeName(d) == "SelectedExternalSignature" && SelectedRawId(d) == "PackA" && SourcePkgId(d) == pkgA && RenderExt(d),
+            "异画库总开关开启且该牌无 Current 时，排在前方的已启用异画包 A 仍应按顺序优先接管。");
 
-        // Config migration & AllOriginal preset clone round-trip.
+        // Row 8 (1b New pack explicit disable vs LegacyFollowWhenUnmatched cross-group veto):
+        // New user explicitly unchecks sole signature pack -> suppressed ExplicitVanilla.
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackA", pkgA,
+            ("silent", [(pkgA, false, false)], false));
+        Require(ModeName(d) == "ExplicitVanilla" && Suppress(d),
+            "新用户显式关掉覆盖本卡的唯一异画包且无普通包时，必须压住异画库，不能从末尾漏回跟随。");
+
+        // Legacy migrated disabled pack (no normal cover) -> allowed to follow unless another group explicitly disables it.
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackB", pkgB,
+            ("silent", [(pkgB, false, true)], false),
+            ("ancients", [(pkgB, false, true)], false));
+        Require(ModeName(d) == "FollowExternal" && EffectiveId(d) == idB,
+            "角色组与先古组均属旧版迁移禁用且无普通包时，兼容位应继续允许末尾跟随异画库。");
+
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackB", pkgB,
+            ("silent", [(pkgB, false, true)], false),
+            ("ancients", [(pkgB, false, false)], false));
+        Require(ModeName(d) == "ExplicitVanilla" && Suppress(d),
+            "角色组为旧版迁移禁用而先古组明确手动禁用时，必须一票否决末尾兼容跟随并显原版。");
+
+        d = Decision("__inherit__", _ => true, _ => true, libEnabled: true, libHasCurrent: true, "PackB", pkgB,
+            ("ancients", [(pkgB, false, false)], false),
+            ("silent", [(pkgB, false, true)], false));
+        Require(ModeName(d) == "ExplicitVanilla" && Suppress(d),
+            "逆序下只要任一组明确禁用，也必须否决末尾兼容跟随。");
+
+        // Row 9 (1b Step 4): Single-card concrete extsig: retains selection + NeedsExternalEnableHint when lib off.
+        d = Decision(idUpper, id => id == idUpper, _ => true, libEnabled: false, libHasCurrent: true, "PackB", pkgB,
+            ("silent", [(pkgB, true, false), ("normal:s1", true, false)], false));
+        Require(ModeName(d) == "SelectedExternalSignature" && EffectiveId(d) == idUpper && Suppress(d) &&
+                (bool)AccessTools.Property(d.GetType(), "IsSelectedExternalDisabled")!.GetValue(d)!,
+            "单卡具体指定 extsig: 在异画库关闭时应保留选择、显示原版并标出 IsSelectedExternalDisabled 提示条件。");
+
+        d = Decision(idUpper, id => id == idLower, _ => true, libEnabled: true, libHasCurrent: true, "PackB", pkgB,
+            ("silent", [(pkgB, true, false), ("normal:s1", true, false)], false));
+        Require(ModeName(d) == "FollowExternal" && EffectiveId(d) == idB,
+            "单卡保存的旧异画不再覆盖此卡时，应顺延回分类优先级。");
+
+        // Unified SkinService pipeline & config migration test
         using var scope = new ServiceFixtureScope();
         var silentCard = MakeCard(new Neutralize(), new SilentCardPool(), "NEUTRALIZE");
         var defectStrike = MakeCard(new StrikeDefect(), new DefectCardPool(), "STRIKE_DEFECT");
         var defectAncient = MakeCard(new BiasedCognition(), new DefectCardPool(), "BIASED_COGNITION");
-        var sharedStrikeA = MakeCard(new StrikeDefect(), new DefectCardPool(), "CUSTOM_STRIKE_A");
-        var sharedStrikeB = MakeCard(new StrikeDefect(), new DefectCardPool(), "CUSTOM_STRIKE_B");
-        var cards = new[] { silentCard, defectStrike, defectAncient, sharedStrikeA, sharedStrikeB };
+        var cards = new[] { silentCard, defectStrike, defectAncient };
         scope.SetCards(cards);
 
         var catalog = scope.CreateEmptyCatalog(cards);
@@ -218,7 +290,6 @@ internal static class SignatureCardCompatTests
         catalog.FinalizeCardGroups(scope.EntriesFromCards(cards));
         scope.SetCatalog(catalog);
 
-        // Simulate legacy config where defect had explicit disabled normal packs + AllOriginal preset in bundle.
         var configJson = """
             {
               "CardPriorityDefaultsVersion": 1,
@@ -246,50 +317,81 @@ internal static class SignatureCardCompatTests
         Require(!SkinService.IsCategoryExplicitAllOriginal("ancients"),
             "仍有启用的分类不得被误判为显式全原版。");
 
-        // Now import external signatures into catalog.
+        var silentPkgOptionId = SignatureCardPresentation.EncodePackageOptionId("sig_silent");
+        var defectPkgOptionId = SignatureCardPresentation.EncodePackageOptionId("sig_defect");
         var silentSigA = new ExternalSignatureCatalogEntry(
             idUpper,
             "PackA",
             "DaLei Silent",
-            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [silentCard.Id.ToString()] = "DaLei Silent" });
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [silentCard.Id.ToString()] = "DaLei Silent" },
+            silentPkgOptionId,
+            "Silent Sig Pack");
         var defectSig = new ExternalSignatureCatalogEntry(
             SignatureCardPresentation.EncodeOptionId("defect_sig"),
             "defect_sig",
             "Defect Sig",
-            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                [defectStrike.Id.ToString()] = "Defect Sig",
-                [sharedStrikeA.Id.ToString()] = "Defect Sig"
-            });
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [defectStrike.Id.ToString()] = "Defect Sig" },
+            defectPkgOptionId,
+            "Defect Sig Pack");
         catalog.ReplaceExternalCardSignatureOptions([silentSigA, defectSig]);
         scope.ResetCardLookupCache();
 
+        // Fresh category without ExplicitAllOriginal -> new signature pack prepended & enabled by default!
         var silentEntries = SkinService.GetCardPriorityOptions("silent");
-        Require(silentEntries.Count == 1 && !silentEntries[0].Enabled,
-            "新导入且无普通卡面的异画分类条目必须默认不勾选。");
+        Require(silentEntries.Count == 1 && silentEntries[0].OptionId == silentPkgOptionId && silentEntries[0].Enabled,
+            "首次出现异画包的分类必须整批置顶并默认启用。");
         Require(!SkinService.IsCategoryExplicitAllOriginal("silent"),
-            "读取仅含默认未勾选异画项的分类列表时，不得写入显式全关意图。");
+            "默认启用新异画包不得写入显式全原版意图。");
 
-        // Disabling last normal/external option vs enabling updates explicit intent cleanly.
-        SkinService.SetCardPriorityEnabled("silent", idUpper, true);
-        Require(!SkinService.IsCategoryExplicitAllOriginal("silent"),
-            "启用任一异画项后显式全关意图必须关闭。");
-        SkinService.SetCardPriorityEnabled("silent", idUpper, false);
+        // Bind fake manager to verify unified arbitration across ResolveCardVisualDecision / ResolveCardSelection / GetCardSkinSources.
+        FakeSignatureLib.Reset();
+        FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(silentCard.Id,
+            new FakeSignatureLib.FakeSignatureInfo { Id = "PackA", Name = () => "DaLei Silent", Img = "res://sig_silent/n.png" });
+        FakeSignatureLib.FakeSignatureManager.SignatureEnable[silentCard.Id] = true;
+        FakeSignatureLib.FakeSignatureManager.CurrentSignature[silentCard.Id] =
+            FakeSignatureLib.FakeSignatureManager.SignatureInfos[silentCard.Id][0];
+        SignatureCardPresentation.ModHostsResolverForTests = () =>
+        [
+            new ExternalModHostInfo("sig_silent", "Silent Sig Pack", []),
+            new ExternalModHostInfo("sig_defect", "Defect Sig Pack", [])
+        ];
+        Require(SignatureCardPresentation.TryBindAssembly(
+            typeof(FakeSignatureLib.FakeSignatureManager).Assembly,
+            [
+                typeof(FakeSignatureLib.FakeSignatureManager),
+                typeof(FakeSignatureLib.FakeNCardHelper),
+                typeof(FakeSignatureLib.FakeNCardHolderPatch),
+                typeof(FakeSignatureLib.FakeSignatureImgNode)
+            ]), "统一仲裁测试绑定失败。");
+
+        var unifiedDecision = SkinService.ResolveCardVisualDecision(silentCard);
+        var resolvedSel = SkinService.GetEffectiveCardSelection(silentCard);
+        var badgeSources = SkinService.GetCardSkinSources(silentCard);
+        Require(unifiedDecision.Mode == CardSignatureMode.FollowExternal &&
+                unifiedDecision.EffectiveOptionId == idUpper &&
+                unifiedDecision.SourcePackageId == silentPkgOptionId &&
+                resolvedSel == idUpper &&
+                badgeSources.Count == 1 &&
+                badgeSources[0].OptionId == silentPkgOptionId,
+            "桥接决策、GetEffectiveCardSelection 与图鉴色标 GetCardSkinSources 必须同源指向当前命中包。");
+
+        // Disabling last option -> ExplicitVanilla; re-enabling clears intent.
+        SkinService.SetCardPriorityEnabled("silent", silentPkgOptionId, false);
         Require(SkinService.IsCategoryExplicitAllOriginal("silent"),
-            "手动关闭最后一个选项后必须记录显式全关意图。");
-        SkinService.SetCardPriorityEnabled("silent", idUpper, true);
+            "手动关闭唯一启用项后必须记录显式全原版意图。");
+        SkinService.SetCardPriorityEnabled("silent", silentPkgOptionId, true);
         Require(!SkinService.IsCategoryExplicitAllOriginal("silent"),
-            "重新开启后必须解除显式全关意图。");
+            "重新开启后必须解除显式全原版意图。");
 
-        // Partial coverage fallback on defect: normal:defect covers StrikeDefect, doesn't cover BiasedCognition (which falls through if defect isn't all-original).
+        // ExplicitAllOriginal category stops BiasedCognition on defect from dropping into ancients.
         SkinService.SetCardPriorityEnabled("defect", "normal:defect", true);
         SkinService.SetCardPriorityEnabled("defect", "normal:defect", false);
-        // Disable all options on defect -> BiasedCognition must ALSO stop at defect ExplicitAllOriginal instead of dropping into ancients.
+        SkinService.SetCardPriorityEnabled("defect", defectPkgOptionId, false);
         var biasedStop = SkinService.ResolveCardVisualDecision(defectAncient);
         Require(biasedStop.Mode == CardSignatureMode.ExplicitVanilla && biasedStop.SuppressExternal,
             "显式全关的角色分类必须拦截其专属先古牌回退到先古分类或外部默认。");
 
-        // Bundle transaction clone & preset round-trip deep-copies CardExplicitAllOriginalGroups cleanly.
+        // Bundle transaction clone deep-copies CardExplicitAllOriginalGroups cleanly.
         var cfgObj = scope.GetConfig();
         var cloned = AccessTools.Method(ConfigType, "CloneForBundleTransaction")!.Invoke(cfgObj, null)!;
         var origList = (List<string>)AccessTools.Property(ConfigType, "CardExplicitAllOriginalGroups")!.GetValue(cfgObj)!;
@@ -299,7 +401,7 @@ internal static class SignatureCardCompatTests
             "配置事务克隆必须保留当前的 CardExplicitAllOriginalGroups 快照。");
         clonedList.Add("ironclad");
         Require(!origList.Contains("ironclad", StringComparer.OrdinalIgnoreCase),
-            "配置事务克隆必须深拷贝 CardExplicitAllOriginalGroups，不能与原配置共用同一个列表实例。");
+            "配置事务克隆必须深拷贝 CardExplicitAllOriginalGroups。");
 
         // When no external library is bound, new fields keep legacy behavior intact.
         SignatureCardPresentation.ResetForTests();
@@ -324,6 +426,24 @@ internal static class SignatureCardCompatTests
 
         try
         {
+            var alphaAsm = BuildHostAssembly("HostAlpha");
+            var betaIntegAsm = BuildHostAssembly("host_beta.SignatureIntegration");
+            var lateStackAsm = BuildHostAssembly("HostLateStack");
+            var gammaNoAsm = BuildHostAssembly("HostGammaUnused");
+            SignatureCardPresentation.ModHostsResolverForTests = () =>
+            [
+                new ExternalModHostInfo("host_alpha", "Alpha Signatures", [alphaAsm]),
+                new ExternalModHostInfo("host_beta", "Beta Signatures", [BuildHostAssembly("host_beta")]),
+                new ExternalModHostInfo("host_gamma", "Gamma Signatures", [gammaNoAsm]),
+                new ExternalModHostInfo("host_late", "Late Signatures", [lateStackAsm])
+            ];
+
+            var pkgAlpha = SignatureCardPresentation.EncodePackageOptionId("host_alpha");
+            var pkgBeta = SignatureCardPresentation.EncodePackageOptionId("host_beta");
+            var pkgGamma = SignatureCardPresentation.EncodePackageOptionId("host_gamma");
+            var pkgLate = SignatureCardPresentation.EncodePackageOptionId("host_late");
+            var pkgUnknown = SignatureCardPresentation.ExternalUnattributedPackageOptionId;
+
             var dirtyCalls = 0;
             var bound = SignatureCardPresentation.TryBindAssembly(
                 typeof(FakeSignatureLib.FakeSignatureManager).Assembly,
@@ -336,75 +456,164 @@ internal static class SignatureCardCompatTests
             Require(bound, "完整能力的异画库契约必须绑定成功。");
             SkinService.WireExternalSignatureBridge();
 
-            // Initially registered nothing -> snapshot empty, generation 0.
             var initialGen = SkinService.CardCatalogGeneration;
             Require(!SkinService.RefreshExternalCardSignatures(cards),
                 "初始空注册快照不应空转增加目录代次。");
             Require(SkinService.CardCatalogGeneration == initialGen,
                 "无变更刷新不得增加 CardCatalogGeneration。");
 
-            // Simulate delayed registrations via AddSignatureByCardId (including two cards with SAME CLR class Name!).
+            // Subclass from alphaAsm + delegate from betaIntegAsm + Img from host_gamma + unattributed fallback.
+            var alphaDelegate = BuildStringDelegate(alphaAsm, "Alpha Name");
+            var betaDescDelegate = BuildStringDelegate(betaIntegAsm, "Beta Desc");
             SignatureCardPresentation.ExternalRegistryChangedHandler = () => dirtyCalls++;
+
+            // Register 112 concrete raw IDs under host_alpha on cardSameA -> must collapse into ONE pack entry!
             FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
                 cardSameA.Id,
-                new FakeSignatureLib.FakeSignatureInfo { Id = "PackA", Name = () => "Pack A" });
+                BuildSubclassSignatureInfo(alphaAsm, "SharedId", alphaDelegate));
             FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
                 cardSameA.Id,
-                new FakeSignatureLib.FakeSignatureInfo { Id = "PackA", Name = () => "Pack A" }); // Duplicate Add triggers coalesced dirty only once.
+                BuildSubclassSignatureInfo(alphaAsm, "SharedId", alphaDelegate)); // Duplicate Add coalesced.
+            for (var i = 1; i < 112; i++)
+            {
+                FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
+                    cardSameA.Id,
+                    new FakeSignatureLib.FakeSignatureInfo
+                    {
+                        Id = $"AlphaRaw_{i:D3}",
+                        Name = alphaDelegate
+                    });
+            }
+
+            // Two arts on ancientCard from host_alpha ("Alpha Two" added before "Alpha One" -> sorted deterministically by DisplayName).
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
+                ancientCard.Id,
+                new FakeSignatureLib.FakeSignatureInfo { Id = "Alpha_z", Name = BuildStringDelegate(alphaAsm, "Alpha Two") });
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
+                ancientCard.Id,
+                new FakeSignatureLib.FakeSignatureInfo { Id = "Alpha_a", Name = BuildStringDelegate(alphaAsm, "Alpha One") });
+
+            // Same RawId "SharedId" on cardSameB owned by host_beta via .SignatureIntegration assembly!
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
+                cardSameB.Id,
+                new FakeSignatureLib.FakeSignatureInfo
+                {
+                    Id = "SharedId",
+                    Name = () => "Beta Shared",
+                    Description = betaDescDelegate
+                });
+
+            // Host_gamma via Img res://host_gamma/... + unattributed cardSameB second art.
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
+                cardSameB.Id,
+                new FakeSignatureLib.FakeSignatureInfo
+                {
+                    Id = "GammaRaw",
+                    Name = () => "Gamma Art",
+                    Img = "res://host_gamma/cards/strike_b.png"
+                });
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
+                cardSameB.Id,
+                new FakeSignatureLib.FakeSignatureInfo { Id = "UnknownRaw", Name = () => "Unknown Art" });
+
+            // Late AddSignatureByCardId stack-frame fallback capture from HostLateStack dynamic method!
+            InvokeLateAddFromAssembly(lateStackAsm, ancientCard.Id,
+                new FakeSignatureLib.FakeSignatureInfo { Id = "LateRaw", Name = () => "Late Art" });
+
             SignatureCardPresentation.FlushDirtyNotificationsIfNeeded();
             SignatureCardPresentation.FlushDirtyNotificationsIfNeeded();
             Require(dirtyCalls == 1, "连续重复 Add 应只触发一次合并通知。");
-
-            // Now add PackA on Ancient and Packa (different case!) on cardSameB.
-            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
-                ancientCard.Id,
-                new FakeSignatureLib.FakeSignatureInfo { Id = "PackA", Name = () => "Pack A" });
-            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
-                cardSameB.Id,
-                new FakeSignatureLib.FakeSignatureInfo { Id = "packa", Name = () => "Pack a" });
 
             Require(SkinService.RefreshExternalCardSignatures(cards),
                 "异画从空变有后必须允许刷新并提升目录代次。");
             var genAfterAdd = SkinService.CardCatalogGeneration;
             Require(genAfterAdd == initialGen + 1, "真实新增异画条目后必须递增 CardCatalogGeneration。");
+            Require(!SkinService.RefreshExternalCardSignatures(cards) && SkinService.CardCatalogGeneration == genAfterAdd,
+                "内容未变的重复同步不得变更目录代次。");
 
-            // Second identical refresh must be a no-op on generation.
-            Require(!SkinService.RefreshExternalCardSignatures(cards),
-                "内容未变的重复同步不应变更目录代次。");
-            Require(SkinService.CardCatalogGeneration == genAfterAdd,
-                "内容未变时目录代次不得递增。");
-
-            // Verify MODEL_STRIKE_A ONLY sees PackA, MODEL_STRIKE_B ONLY sees packa (same CLR class StrikeDefect!), and ancient appears in both defect and ancients.
-            var optsA = SkinService.GetCardOptionsForDisplay(cardSameA).Options;
-            var optsB = SkinService.GetCardOptionsForDisplay(cardSameB).Options;
-            Require(optsA.Count == 1 && optsA[0].ExternalSignatureRawId == "PackA",
-                "同 CLR 类名但不同 ModelId 的卡牌必须按完整 ModelId 隔离异画来源（A 不得看到 packa）。");
-            Require(optsB.Count == 1 && optsB[0].ExternalSignatureRawId == "packa",
-                "同 CLR 类名但不同 ModelId 的卡牌必须按完整 ModelId 隔离异画来源（B 不得看到 PackA）。");
-
-            var ancientDefectOpts = SkinService.GetCardPriorityOptions("defect");
-            var ancientGroupOpts = SkinService.GetCardPriorityOptions("ancients");
-            Require(ancientDefectOpts.Any(o => o.OptionId == SignatureCardPresentation.EncodeOptionId("PackA")) &&
-                    ancientGroupOpts.Any(o => o.OptionId == SignatureCardPresentation.EncodeOptionId("PackA")),
+            // 112 IDs in host_alpha collapse into 1 defect priority pack; host_beta, host_gamma, late, unknown are separate.
+            var defectPacks = SkinService.GetCardPriorityOptions("defect");
+            var ancientPacks = SkinService.GetCardPriorityOptions("ancients");
+            var defectIds = string.Join(",", defectPacks.Select(p => $"{p.OptionId}({p.Name})"));
+            Require(defectPacks.Count(p => p.OptionId == pkgAlpha) == 1 &&
+                    defectPacks.Any(p => p.OptionId == pkgBeta) &&
+                    defectPacks.Any(p => p.OptionId == pkgGamma) &&
+                    defectPacks.Any(p => p.OptionId == pkgLate) &&
+                    defectPacks.Any(p => p.OptionId == pkgUnknown) &&
+                    defectPacks.All(p => SignatureCardPresentation.IsExternalSignaturePackageOptionId(p.OptionId)),
+                $"同宿主 112 个 RawId 必须收拢为 1 个包条目；.SignatureIntegration、res://Img、调用栈捕获与未归属兜底均须正确归包。actual=[{defectIds}], expected=[alpha={pkgAlpha}, beta={pkgBeta}, gamma={pkgGamma}, late={pkgLate}, unknown={pkgUnknown}]");
+            Require(defectPacks[^1].OptionId == pkgUnknown,
+                "未归属兜底条目必须排在置顶新包末尾。");
+            Require(ancientPacks.Any(p => p.OptionId == pkgAlpha) && ancientPacks.Any(p => p.OptionId == pkgLate),
                 "角色专属先古异画牌必须同时进入角色分类与 ancients 分类。");
 
-            // Save per-card selection -> uninstall (empty catalog) -> reinstall restores selection.
-            var packAOptionId = SignatureCardPresentation.EncodeOptionId("PackA");
-            SkinService.ApplyCardSelection(cardSameA, packAOptionId);
-            Require(SkinService.GetCardOverrideSelection(cardSameA) == packAOptionId,
-                "保存外部异画单卡选择应生效。");
+            // Verify cardSameA (SharedId -> pkgAlpha) vs cardSameB (SharedId -> pkgBeta) have zero cross-contamination!
+            var lookupA = InvokeStatic(ServiceType, "GetCardLookup", cardSameA)!;
+            var lookupB = InvokeStatic(ServiceType, "GetCardLookup", cardSameB)!;
+            var pkgMapProp = AccessTools.Property(lookupA.GetType(), "PackageIdByRawId")!;
+            var pkgMapA = (IReadOnlyDictionary<string, string>)pkgMapProp.GetValue(lookupA)!;
+            var pkgMapB = (IReadOnlyDictionary<string, string>)pkgMapProp.GetValue(lookupB)!;
+            Require(pkgMapA["SharedId"] == pkgAlpha && pkgMapB["SharedId"] == pkgBeta,
+                "不同卡牌复用相同 RawId 时必须按 (ModelId, RawId) 隔离归属，不能串包。");
+
+            // Same card with 2 arts in host_alpha -> counted ONCE in GetCardCoverage!
+            var ancientAlphaState = SkinService.GetCardPriorityOptions("ancients").First(o => o.OptionId == pkgAlpha);
+            Require(ancientAlphaState.Coverage == 1,
+                "同一个包在同一张牌有 2 张图时，分类统计只能按 ModelId 去重计数为 1。");
+            var concreteProp = AccessTools.Property(lookupA.GetType(), "ConcreteExternalByPackage")!;
+            var concreteA = (IReadOnlyDictionary<string, IReadOnlyList<CardSkinOption>>)concreteProp.GetValue(lookupA)!;
+            Require(concreteA[pkgAlpha].Count > 0 && !string.IsNullOrEmpty(concreteA[pkgAlpha][0].ExternalSignatureRawId),
+                "同包多图应能解析稳定兜底 RawId。");
+            var ancientLookup = InvokeStatic(ServiceType, "GetCardLookup", ancientCard)!;
+            var concreteAncient = (IReadOnlyDictionary<string, IReadOnlyList<CardSkinOption>>)concreteProp.GetValue(ancientLookup)!;
+            Require(concreteAncient[pkgAlpha].Count == 2 && concreteAncient[pkgAlpha][0].ExternalSignatureRawId == "Alpha_a",
+                "同一包内有多张异画时，接管兜底必须按 (DisplayName, RawId) 稳定取第一张（Alpha One -> Alpha_a）。");
+
+            // Single-card display expands 2 arts from same pack & projects !Enabled dimming state when pack is disabled!
+            var optsAncient = SkinService.GetCardOptionsForDisplay(ancientCard);
+            Require(optsAncient.Options.Count == 3 &&
+                    optsAncient.Options.Any(o => o.ExternalSignatureRawId == "Alpha_a") &&
+                    optsAncient.Options.Any(o => o.ExternalSignatureRawId == "Alpha_z"),
+                "单卡可选列表必须保留包内每一张具体异画供单独指定。");
+            SkinService.SetCardPriorityEnabled("ancients", pkgAlpha, false);
+            SkinService.SetCardPriorityEnabled("defect", pkgAlpha, false);
+            var dimmedDisplay = SkinService.GetCardOptionsForDisplay(ancientCard);
+            var alphaDimmedIdx = dimmedDisplay.Options
+                .Select((o, i) => (o, i))
+                .First(x => x.o.ExternalSignatureRawId == "Alpha_a").i;
+            Require(!dimmedDisplay.States[alphaDimmedIdx].Enabled,
+                "关闭宿主异画包后，单卡下拉中属于该包的所有具体异画均须投影置灰（Enabled=false）状态。");
+
+            // Check GetCardSkinSources deduplicates & keeps exact pack names and color indices.
+            var ancientSources = SkinService.GetCardSkinSources(ancientCard, "ancients");
+            Require(ancientSources.Count(s => s.OptionId == pkgAlpha) == 1,
+                "同一张卡在同一个包内有多张异画时，图鉴来源色标只能计数一次。");
+
+            // Adding another art to existing host_alpha bumps CardCatalogGeneration so new single-card choices refresh.
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
+                ancientCard.Id,
+                new FakeSignatureLib.FakeSignatureInfo { Id = "Alpha_m", Name = BuildStringDelegate(alphaAsm, "Alpha Mid") });
+            Require(SkinService.RefreshExternalCardSignatures(cards) &&
+                    SkinService.CardCatalogGeneration == genAfterAdd + 1,
+                "同包新增异画图即使包列表未变，也必须递增目录代次。");
+
+            // Save per-card concrete extsig selection -> uninstall -> reinstall restores selection cleanly.
+            var alphaOneOptId = SignatureCardPresentation.EncodeOptionId("Alpha_a");
+            SkinService.ApplyCardSelection(ancientCard, alphaOneOptId);
+            Require(SkinService.GetCardOverrideSelection(ancientCard) == alphaOneOptId,
+                "保存外部异画单卡具体选择应生效。");
 
             FakeSignatureLib.Reset();
             Require(SkinService.RefreshExternalCardSignatures(cards), "卸载后目录应同步刷新为空。");
-            Require(SkinService.GetCardOverrideSelection(cardSameA) == SkinService.InheritCardSelectionId,
+            Require(SkinService.GetCardOverrideSelection(ancientCard) == SkinService.InheritCardSelectionId,
                 "外部异画卸载后显示应暂时回退跟随分类，不得报错。");
 
             FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
-                cardSameA.Id,
-                new FakeSignatureLib.FakeSignatureInfo { Id = "PackA", Name = () => "Pack A" });
+                ancientCard.Id,
+                new FakeSignatureLib.FakeSignatureInfo { Id = "Alpha_a", Name = BuildStringDelegate(alphaAsm, "Alpha One") });
             Require(SkinService.RefreshExternalCardSignatures(cards), "重装后目录应恢复外部异画。");
-            Require(SkinService.GetCardOverrideSelection(cardSameA) == packAOptionId,
-                "重装同 ID 外部异画后必须自动恢复先前保存的单卡选择，未丢失配置。");
+            Require(SkinService.GetCardOverrideSelection(ancientCard) == alphaOneOptId,
+                "重装同 ID 外部异画后必须自动恢复先前保存的单卡具体选择，未丢失配置。");
         }
         finally
         {
@@ -493,9 +702,10 @@ internal static class SignatureCardCompatTests
             // Initialize %Signature* layers cleanly as real Reload does when the card enters tree.
             FakeSignatureLib.FakeNCardHelper.AfterReload(nCard);
 
-            // 1. Select NormalCardPack -> suppresses external; even when FakeAuthorSignatureHooks.AfterShow
+            // 1. Move normal:silent ahead of prepended external pack -> suppresses external; even when FakeAuthorSignatureHooks.AfterShow
             // forcibly adds a glass layer despite Prefix returning false, our late HideSignature postfix MUST unwind it!
             SkinService.SetCardPriorityEnabled("silent", "normal:silent", true);
+            SkinService.MoveCardPriority("silent", "normal:silent", -1);
             FakeSignatureLib.FakeNCardHelper.ShowSignature(nCard);
             Require(FakeSignatureLib.FakeNCardHelper.SignatureImg(nCard)?.Visible != true,
                 "选普通卡面包时 ShowSignature 的异画层必须被压制隐藏。");
@@ -989,16 +1199,37 @@ internal static class SignatureCardCompatTests
         FakeSignatureLib.Reset();
 
         var card1 = MakeCard(new Neutralize(), new SilentCardPool(), "NEUTRALIZE");
-        var card2 = MakeCard(new StrikeDefect(), new DefectCardPool(), "STRIKE_DEFECT");
-        CardModel[] cards = [card1, card2];
+        var cardUncovered = MakeCard(new StrikeSilent(), new SilentCardPool(), "STRIKE_SILENT");
+        var cardDefect = MakeCard(new StrikeDefect(), new DefectCardPool(), "STRIKE_DEFECT");
+        CardModel[] cards = [card1, cardUncovered, cardDefect];
         scope.SetCards(cards);
+
+        var normalSilent = new CardSkinOption(
+            "silent_normal",
+            "Silent Normal",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Neutralize"] = "res://n/neutralize.png" },
+            new Dictionary<string, AncientCardPortrait>(StringComparer.OrdinalIgnoreCase));
         var catalog = scope.CreateEmptyCatalog(cards);
+        AddConfiguredGroup(catalog, "silent", normalSilent);
         catalog.FinalizeCardGroups(scope.EntriesFromCards(cards));
         scope.SetCatalog(catalog);
-        scope.SetConfig("""{"CardPriorityDefaultsVersion":1,"CardAllOriginalIntentVersion":1}""");
+
+        var asmDaLei = BuildHostAssembly("HostDaLeiSilent");
+        var asm25D = BuildHostAssembly("Host25DSilent");
+        var asmDefect = BuildHostAssembly("HostDefectSig");
+        var pkgDaLei = SignatureCardPresentation.EncodePackageOptionId("sig_dalei");
+        var pkg25D = SignatureCardPresentation.EncodePackageOptionId("sig_25d");
+        var pkgDefect = SignatureCardPresentation.EncodePackageOptionId("sig_defect");
 
         try
         {
+            SignatureCardPresentation.ModHostsResolverForTests = () =>
+            [
+                new ExternalModHostInfo("sig_dalei", "DaLei Silent", [asmDaLei]),
+                new ExternalModHostInfo("sig_25d", "2.5D Silent", [asm25D]),
+                new ExternalModHostInfo("sig_defect", "Defect Sig", [asmDefect])
+            ];
+
             Require(SignatureCardPresentation.TryBindAssembly(
                 typeof(FakeSignatureLib.FakeSignatureManager).Assembly,
                 [
@@ -1008,63 +1239,167 @@ internal static class SignatureCardCompatTests
                     typeof(FakeSignatureLib.FakeSignatureImgNode)
                 ]), "绑定失败。");
 
-            var infoA = new FakeSignatureLib.FakeSignatureInfo { Id = "DaLeiSig", Name = () => "DaLei" };
-            var infoB = new FakeSignatureLib.FakeSignatureInfo { Id = "25DSig", Name = () => "2.5D" };
+            // 1. Fresh install + absent normal pack at slot #0:
+            // New signature packs prepend at index 0 Enabled=true ABOVE an absent normal pack at slot #0!
+            scope.SetConfig("""
+                {
+                  "CardPriorityDefaultsVersion": 1,
+                  "CardAllOriginalIntentVersion": 1,
+                  "CardSkinPriorities": {
+                    "silent": [
+                      { "OptionId": "absent_normal", "Enabled": true },
+                      { "OptionId": "silent_normal", "Enabled": true }
+                    ]
+                  }
+                }
+                """);
+            var infoA = new FakeSignatureLib.FakeSignatureInfo { Id = "DaLeiSig", Name = BuildStringDelegate(asmDaLei, "DaLei") };
+            var infoB = new FakeSignatureLib.FakeSignatureInfo { Id = "25DSig", Name = BuildStringDelegate(asm25D, "2.5D") };
+            var infoDefect = new FakeSignatureLib.FakeSignatureInfo { Id = "DefSig", Name = BuildStringDelegate(asmDefect, "DefectSig") };
             FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(card1.Id, infoA);
             FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(card1.Id, infoB);
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(cardUncovered.Id, infoA);
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(cardDefect.Id, infoDefect);
             FakeSignatureLib.FakeSignatureManager.SignatureEnable[card1.Id] = true;
             FakeSignatureLib.FakeSignatureManager.CurrentSignature[card1.Id] = infoA;
+            FakeSignatureLib.FakeSignatureManager.SignatureEnable[cardUncovered.Id] = true;
+            FakeSignatureLib.FakeSignatureManager.CurrentSignature[cardUncovered.Id] = infoA;
 
             SkinService.RefreshExternalCardSignatures(cards);
-            var idA = SignatureCardPresentation.EncodeOptionId("DaLeiSig");
-            var idB = SignatureCardPresentation.EncodeOptionId("25DSig");
+            _ = SkinService.GetCardPriorityOptions("silent");
+            var cfg = (SkinConfig)scope.GetConfig();
+            var storedSilentIds = cfg.CardSkinPriorities["silent"].Select(e => e.OptionId).ToArray();
+            var firstAbsentIdx = Array.IndexOf(storedSilentIds, "absent_normal");
+            var firstPkgIdx = Array.FindIndex(storedSilentIds, SignatureCardPresentation.IsExternalSignaturePackageOptionId);
+            Require(firstPkgIdx == 0 && firstAbsentIdx > firstPkgIdx &&
+                    cfg.CardSkinPriorities["silent"].Where(e => SignatureCardPresentation.IsExternalSignaturePackageOptionId(e.OptionId)).All(e => e.Enabled),
+                "首次出现的异画包必须整批置顶并默认启用，且不得排在首槽缺席普通包之后。");
 
-            var silentOptions = SkinService.GetCardPriorityOptions("silent");
-            Require(silentOptions.Count == 2 && silentOptions.All(o => !o.Enabled),
-                "猎人仅含两套异画时初始应全部默认不勾选。");
-            Require(!SkinService.IsCategoryExplicitAllOriginal("silent") &&
-                    SkinService.ResolveCardVisualDecision(card1).Mode == CardSignatureMode.FollowExternal,
-                "初始默认未勾选猎人分类应跟随异画库。");
+            // 2. (b) Migration on Cloud pattern (87/8 split) + legacy disabled external-only does NOT trigger ExplicitAllOriginal!
+            var legacyDaLeiId = SignatureCardPresentation.EncodeOptionId("DaLeiSig");
+            var legacy25DId = SignatureCardPresentation.EncodeOptionId("25DSig");
+            var legacyMixedEnabledId = SignatureCardPresentation.EncodeOptionId("25D_Alt");
+            var legacyUninstalledId = SignatureCardPresentation.EncodeOptionId("AbsentLegacySig");
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
+                card1.Id,
+                new FakeSignatureLib.FakeSignatureInfo { Id = "25D_Alt", Name = BuildStringDelegate(asm25D, "2.5D Alt") });
 
-            // 1. Reorder disabled items ONLY -> MUST NOT flip into explicit all-original!
-            var secondBeforeMove = silentOptions[1].OptionId;
-            Require(SkinService.MoveCardPriority("silent", secondBeforeMove, -1),
-                "调整未勾选项顺序应成功。");
-            Require(SkinService.GetCardPriorityOptions("silent")[0].OptionId == secondBeforeMove,
-                "重排顺序必须保存生效。");
-            Require(!SkinService.IsCategoryExplicitAllOriginal("silent") &&
-                    SkinService.ResolveCardVisualDecision(card1).Mode == CardSignatureMode.FollowExternal,
-                "单纯重排全未勾选分类绝不能把跟随异画库改写成明确全原版。");
+            scope.SetConfig($$"""
+                {
+                  "CardPriorityDefaultsVersion": 1,
+                  "CardSkinPriorities": {
+                    "silent": [
+                      { "OptionId": "silent_normal", "Enabled": true },
+                      { "OptionId": "{{legacyDaLeiId}}", "Enabled": false },
+                      { "OptionId": "{{legacy25DId}}", "Enabled": false }
+                    ],
+                    "defect": [
+                      { "OptionId": "{{SignatureCardPresentation.EncodeOptionId("DefSig")}}", "Enabled": false }
+                    ]
+                  }
+                }
+                """);
+            SkinService.RefreshExternalCardSignatures(cards);
 
-            // 2. Save current untouched-follow preset -> switch category to explicit all-original -> reapply saved preset -> restores FollowExternal!
-            Require(SkinService.CreateCardSkinPreset("silent", "silent_follow"), "保存预设应成功。");
-            SkinService.SetCardPriorityEnabled("silent", idA, true);
-            SkinService.SetCardPriorityEnabled("silent", idA, false);
+            Require(!SkinService.IsCategoryExplicitAllOriginal("defect"),
+                "旧配置若仅含未勾选的外部异画项，绝不能误推断为 ExplicitAllOriginal。");
+            var migratedSilent = ((SkinConfig)scope.GetConfig()).CardSkinPriorities["silent"];
+            Require(migratedSilent.Count == 3 &&
+                    migratedSilent[0].OptionId == "silent_normal" && migratedSilent[0].Enabled &&
+                    migratedSilent[1].OptionId == pkgDaLei && !migratedSilent[1].Enabled && migratedSilent[1].LegacyFollowWhenUnmatched &&
+                    migratedSilent[2].OptionId == pkg25D && !migratedSilent[2].Enabled && migratedSilent[2].LegacyFollowWhenUnmatched,
+                "(b) 迁移必须原地把旧 extsig: 换成对应包 ID，保持原有位置与开关，且仅为旧版禁用项打上 LegacyFollowWhenUnmatched=true。");
+
+            // Covered card1 -> silent_normal; uncovered cardUncovered -> FollowExternal (Cloud 277 vs 8 split!).
+            Require(SkinService.ResolveCardVisualDecision(card1).Mode == CardSignatureMode.NormalCardPack &&
+                    SkinService.ResolveCardVisualDecision(card1).EffectiveOptionId == "silent_normal" &&
+                    SkinService.ResolveCardVisualDecision(cardUncovered).Mode == CardSignatureMode.FollowExternal &&
+                    SkinService.ResolveCardVisualDecision(cardUncovered).ExternalCurrentRawId == "DaLeiSig",
+                "按 Cloud 87/8 结构迁移后，被普通包覆盖的卡维持普通包，未被覆盖的卡继续跟随异画库。");
+
+            // Re-running migration is idempotent.
+            InvokeStatic(typeof(SkinService), "MigrateAllExternalCardPrioritiesLocked");
+            Require(((SkinConfig)scope.GetConfig()).CardSkinPriorities["silent"].SequenceEqual(migratedSilent),
+                "重复迁移必须完全幂等。");
+
+            // LegacyFollowWhenUnmatched preserved across MoveCardPriority & Preset save/apply, omitted when false in JSON, cleared on manual toggle.
+            Require(SkinService.MoveCardPriority("silent", pkg25D, -1) &&
+                    ((SkinConfig)scope.GetConfig()).CardSkinPriorities["silent"].First(e => e.OptionId == pkg25D).LegacyFollowWhenUnmatched,
+                "拖动重排不得清除 LegacyFollowWhenUnmatched 兼容位。");
+            Require(SkinService.CreateCardSkinPreset("silent", "silent_legacy_preset") &&
+                    SkinService.ApplyCardSkinPreset("silent", "silent_legacy_preset"),
+                "保存并重新应用带兼容位的预设应成功。");
+            Require(((SkinConfig)scope.GetConfig()).CardSkinPriorities["silent"].First(e => e.OptionId == pkg25D).LegacyFollowWhenUnmatched,
+                "预设保存与重应用必须保留 LegacyFollowWhenUnmatched 兼容位。");
+
+            SkinService.SetCardPriorityEnabled("silent", pkg25D, false);
+            var afterManualToggle = ((SkinConfig)scope.GetConfig()).CardSkinPriorities["silent"].First(e => e.OptionId == pkg25D);
+            Require(!afterManualToggle.LegacyFollowWhenUnmatched,
+                "用户主动操作切换后必须清除该项 LegacyFollowWhenUnmatched。");
+            var serialized = JsonSerializer.Serialize((SkinConfig)scope.GetConfig());
+            Require(!serialized.Contains("\"LegacyFollowWhenUnmatched\":false", StringComparison.Ordinal),
+                "LegacyFollowWhenUnmatched 为 false 时序列化 JSON 必须省略。");
+
+            // 3. Many-to-one mixed disabled+enabled fold + absent legacy slot + late rawId non-overwrite + ExplicitAllOriginal late pack!
+            scope.SetConfig($$"""
+                {
+                  "CardPriorityDefaultsVersion": 1,
+                  "CardAllOriginalIntentVersion": 1,
+                  "CardSkinPriorities": {
+                    "silent": [
+                      { "OptionId": "{{legacy25DId}}", "Enabled": false },
+                      { "OptionId": "silent_normal", "Enabled": true },
+                      { "OptionId": "{{legacyMixedEnabledId}}", "Enabled": true },
+                      { "OptionId": "{{legacyUninstalledId}}", "Enabled": true }
+                    ]
+                  },
+                  "CardExplicitAllOriginalGroups": ["defect"]
+                }
+                """);
+            AccessTools.Field(ServiceType, "_lastExternalSignatureFingerprint")!.SetValue(null, string.Empty);
+            SkinService.RefreshExternalCardSignatures(cards);
+            var mixedSilent = ((SkinConfig)scope.GetConfig()).CardSkinPriorities["silent"];
+            var silentNormalPos = mixedSilent.FindIndex(e => e.OptionId == "silent_normal");
+            var pkg25DPos = mixedSilent.FindIndex(e => e.OptionId == pkg25D);
+            Require(pkg25DPos > silentNormalPos && mixedSilent[pkg25DPos].Enabled && !mixedSilent[pkg25DPos].LegacyFollowWhenUnmatched &&
+                    mixedSilent.Any(e => e.OptionId == legacyUninstalledId),
+                "多对一混选折叠必须采用首个启用槽位（排在 silent_normal 后），并原样保留尚未重装的旧 ID。");
+
+            // Late second RawId from sig_25d arrives after user moved pkg25D to top -> must NOT overwrite edited position/toggle!
+            SkinService.MoveCardPriority("silent", pkg25D, -pkg25DPos);
+            SkinService.SetCardPriorityEnabled("silent", pkg25D, false);
+            ((SkinConfig)scope.GetConfig()).CardSkinPriorities["silent"].Add(new CardSkinPriorityEntry(legacy25DId, Enabled: true));
+            InvokeStatic(ServiceType, "MigrateAllExternalCardPrioritiesLocked");
+            var editedEntry = ((SkinConfig)scope.GetConfig()).CardSkinPriorities["silent"].First(e => e.OptionId == pkg25D);
+            Require(!editedEntry.Enabled,
+                "已有新包条目并被手调后，迟到的同包旧 ID 绝不能覆盖用户的当前开关与位置。");
+
+            // ExplicitAllOriginal category ("defect") receiving a brand-new signature pack must add it DISABLED.
+            var pkgNewDefect = SignatureCardPresentation.EncodePackageOptionId("sig_defect_new");
+            var asmNewDefect = BuildHostAssembly("HostNewDefectSig");
+            SignatureCardPresentation.ModHostsResolverForTests = () =>
+            [
+                new ExternalModHostInfo("sig_dalei", "DaLei Silent", [asmDaLei]),
+                new ExternalModHostInfo("sig_25d", "2.5D Silent", [asm25D]),
+                new ExternalModHostInfo("sig_defect", "Defect Sig", [asmDefect]),
+                new ExternalModHostInfo("sig_defect_new", "Defect New Sig", [asmNewDefect])
+            ];
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(
+                cardDefect.Id,
+                new FakeSignatureLib.FakeSignatureInfo { Id = "DefSigNew", Name = BuildStringDelegate(asmNewDefect, "DefSigNew") });
+            SkinService.RefreshExternalCardSignatures(cards);
+            var defectNewEntry = SkinService.GetCardPriorityOptions("defect").First(e => e.OptionId == pkgNewDefect);
+            Require(!defectNewEntry.Enabled && SkinService.IsCategoryExplicitAllOriginal("defect"),
+                "显式全原版分类下新出现的异画包必须默认关闭且不得破坏全原版状态。");
+
+            // Category ApplyCardSelection clears LegacyFollowWhenUnmatched; AllOriginal category remains Vanilla!
+            SkinService.ApplyCardSelection("silent", pkgDaLei);
+            Require(((SkinConfig)scope.GetConfig()).CardSkinPriorities["silent"].All(e => !e.LegacyFollowWhenUnmatched),
+                "分类主动选择后应清除 LegacyFollowWhenUnmatched。");
+            SkinService.ApplyCardSelection("silent", SkinCatalog.BaseOptionId);
             Require(SkinService.IsCategoryExplicitAllOriginal("silent") &&
                     SkinService.ResolveCardVisualDecision(card1).Mode == CardSignatureMode.ExplicitVanilla,
-                "手动开启并关闭最后一项后必须成为明确全原版。");
-
-            Require(SkinService.ApplyCardSkinPreset("silent", "silent_follow"), "重新应用预设应成功。");
-            Require(!SkinService.IsCategoryExplicitAllOriginal("silent") &&
-                    SkinService.ResolveCardVisualDecision(card1).Mode == CardSignatureMode.FollowExternal,
-                "保存并重新应用全未勾选跟随预设后，必须恢复跟随异画库而非误判成明确全原版。");
-
-            // 3. Explicit all-original category PLUS a per-card override -> save preset -> enable category -> reapply -> keeps BOTH ExplicitCategoryAllOriginal AND per-card override!
-            SkinService.SetCardPriorityEnabled("silent", idA, true);
-            SkinService.SetCardPriorityEnabled("silent", idA, false);
-            SkinService.ApplyCardSelection(card1, idB);
-            Require(SkinService.CreateCardSkinPreset("silent", "silent_orig_plus_one"), "保存混搭预设应成功。");
-            SkinService.SetCardPriorityEnabled("silent", idA, true);
-            SkinService.ApplyCardSelection(card1, SkinService.InheritCardSelectionId);
-            Require(!SkinService.IsCategoryExplicitAllOriginal("silent"), "启用分类后应清零全原版意图。");
-
-            Require(SkinService.ApplyCardSkinPreset("silent", "silent_orig_plus_one"), "重新应用混搭预设应成功。");
-            Require(SkinService.IsCategoryExplicitAllOriginal("silent"),
-                "应用“分类明确全原版+单卡覆盖”预设后必须保留分类全原版意图。");
-            var card1Decision = SkinService.ResolveCardVisualDecision(card1);
-            Require(card1Decision.Mode == CardSignatureMode.SelectedExternalSignature &&
-                    card1Decision.SelectedExternalRawId == "25DSig",
-                "应用预设后单卡覆盖不得被 AllOriginal 抹掉，仍应优先于分类全原版。");
+                "分类切换回原版后应置 ExplicitAllOriginal 并停止于原版。");
         }
         finally
         {
@@ -1144,26 +1479,356 @@ internal static class SignatureCardCompatTests
         var catalog = scope.CreateEmptyCatalog([card]);
         catalog.FinalizeCardGroups(scope.EntriesFromCards([card]));
         var sigId = SignatureCardPresentation.EncodeOptionId("SigOverlayTest");
+        var pkgId = SignatureCardPresentation.EncodePackageOptionId("sig_overlay_host");
         catalog.ReplaceExternalCardSignatureOptions([
             new ExternalSignatureCatalogEntry(
                 sigId,
                 "SigOverlayTest",
                 "Sig Overlay",
-                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [card.Id.ToString()] = "Sig Overlay" })
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [card.Id.ToString()] = "Sig Overlay" },
+                pkgId,
+                "Sig Overlay Host")
         ]);
+
+        Require(catalog.ResolveStoredCardSelectionId("silent", sigId) == sigId &&
+                catalog.ResolveStoredCardSelectionId("silent", pkgId) == pkgId &&
+                catalog.ResolveStoredCardSelectionId("silent", SignatureCardPresentation.ExternalUnattributedPackageOptionId) == SignatureCardPresentation.ExternalUnattributedPackageOptionId,
+            "ResolveStoredCardSelectionId 必须跳过外部包/单图虚拟选项别名匹配并原样返回其选择键。");
 
         var selections = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["cards:silent"] = sigId,
+            ["cards:silent"] = pkgId,
             ["cards:item:neutralize"] = sigId
         };
         var priorityStacks = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
         {
-            ["silent"] = [sigId]
+            ["silent"] = [pkgId, SignatureCardPresentation.ExternalUnattributedPackageOptionId, sigId]
         };
         var files = catalog.BuildCardOverlay(selections, priorityStacks);
         Require(files.Count == 0,
-            "虚拟外部异画选项绝对不能进入 BuildCardOverlay 或 PCK 资源挂载清单。");
+            "两类虚拟外部异画选项都绝对不能进入 BuildCardOverlay 或 PCK 资源挂载清单。");
+    }
+
+    private static int _coldRasterLoadCount;
+    private static string? _lastColdRasterPath;
+    private static ImageTexture? _mockColdImageTexture;
+
+    private static bool MockIsInstanceValidPrefix(GodotObject __0, ref bool __result)
+    {
+        if (__0 != null)
+        {
+            __result = true;
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool MockLoadRasterImagePrefix(string __1, ref Image __result)
+    {
+        _coldRasterLoadCount++;
+        _lastColdRasterPath = __1;
+        var img = (Image)RuntimeHelpers.GetUninitializedObject(typeof(Image));
+        GC.SuppressFinalize(img);
+        __result = img;
+        return false;
+    }
+
+    private static bool MockCreateFromImagePrefix(ref ImageTexture __result)
+    {
+        __result = _mockColdImageTexture!;
+        return false;
+    }
+
+    private static bool MockGetInstanceIdPrefix(GodotObject __instance, ref ulong __result)
+    {
+        __result = (ulong)RuntimeHelpers.GetHashCode(__instance);
+        return false;
+    }
+
+    private static bool MockTextureDimensionPrefix(ref int __result)
+    {
+        __result = 64;
+        return false;
+    }
+
+    private static bool MockDisposeNoOpPrefix() => false;
+
+    private static ResourceAsset MakeInlineAsset(string resourcePath)
+    {
+        var asset = new ResourceAsset(resourcePath);
+        asset.AddInlineFile(resourcePath, [1, 2, 3, 4]);
+        return asset;
+    }
+
+    private static void TestTryReplaceCardPortraitTextureByPathAndModelEntry()
+    {
+        using var scope = new ServiceFixtureScope();
+        FakeSignatureLib.Reset();
+        var harmony = new Harmony("SkinChanger.Tests.PathPortrait." + Guid.NewGuid().ToString("N"));
+        var nativeBoundary = new Harmony("SkinChanger.Tests.PathPortraitNative");
+        try
+        {
+            nativeBoundary.Patch(typeof(NCard).TypeInitializer!,
+                prefix: new HarmonyMethod(typeof(SignatureCardCompatTests), nameof(SkipStaticInit)));
+
+            harmony.Patch(
+                AccessTools.Method(typeof(GodotObject), nameof(GodotObject.IsInstanceValid))!,
+                prefix: new HarmonyMethod(typeof(SignatureCardCompatTests), nameof(MockIsInstanceValidPrefix)));
+            harmony.Patch(
+                AccessTools.Method(typeof(GodotObject), nameof(GodotObject.GetInstanceId))!,
+                prefix: new HarmonyMethod(typeof(SignatureCardCompatTests), nameof(MockGetInstanceIdPrefix)));
+            harmony.Patch(
+                AccessTools.Method(typeof(Texture2D), nameof(Texture2D.GetWidth))!,
+                prefix: new HarmonyMethod(typeof(SignatureCardCompatTests), nameof(MockTextureDimensionPrefix)));
+            harmony.Patch(
+                AccessTools.Method(typeof(Texture2D), nameof(Texture2D.GetHeight))!,
+                prefix: new HarmonyMethod(typeof(SignatureCardCompatTests), nameof(MockTextureDimensionPrefix)));
+            harmony.Patch(
+                AccessTools.Method(typeof(GodotObject), nameof(GodotObject.Dispose), Type.EmptyTypes)!,
+                prefix: new HarmonyMethod(typeof(SignatureCardCompatTests), nameof(MockDisposeNoOpPrefix)));
+            harmony.Patch(
+                AccessTools.Method(typeof(SkinService), "LoadRasterImageFromBuffer")!,
+                prefix: new HarmonyMethod(typeof(SignatureCardCompatTests), nameof(MockLoadRasterImagePrefix)));
+            harmony.Patch(
+                AccessTools.Method(typeof(ImageTexture), nameof(ImageTexture.CreateFromImage))!,
+                prefix: new HarmonyMethod(typeof(SignatureCardCompatTests), nameof(MockCreateFromImagePrefix)));
+            harmony.Patch(
+                AccessTools.Method(Mod.GetType("STS2SkinChanger.Core.CardPortraitSessionCache", true)!, "EnsureReleasePump")!,
+                prefix: new HarmonyMethod(typeof(SignatureCardCompatTests), nameof(SkipStaticInit)));
+
+            var neutralize = MakeCard(new Neutralize(), new SilentCardPool(), "NEUTRALIZE");
+            var strike = MakeCard(new StrikeSilent(), new SilentCardPool(), "STRIKE_SILENT");
+            const string neutralizePath = "res://images/packed/card_portraits/silent/neutralize.png";
+            const string strikePath = "res://images/packed/card_portraits/silent/strike_silent.png";
+            const string customFullPath = "res://p2/custom_neutralize.png";
+            const string assetOnlyPath = "res://custom_pck/card_portraits/silent/neutralize.png";
+            AccessTools.Field(typeof(CardModel), "_canonicalPortraitPath")?.SetValue(neutralize, neutralizePath);
+            AccessTools.Field(typeof(CardModel), "_canonicalPortraitPath")?.SetValue(strike, strikePath);
+            CardModel[] cards = [neutralize, strike];
+            scope.SetCards(cards);
+
+            var catalog = scope.CreateEmptyCatalog(cards);
+            // 1) Layout-only pack (CardPresentations only, no portraits/assets) -> MUST be skipped.
+            var layoutOnlyPack = new CardSkinOption(
+                "normal:layout_only",
+                "Layout Only",
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                new Dictionary<string, AncientCardPortrait>(StringComparer.OrdinalIgnoreCase),
+                Presentations: new Dictionary<string, CardPresentationDefinition>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Neutralize"] = new(UseAncientLayout: true)
+                });
+            // 2) Portrait path declared but missing resolvable asset -> MUST be skipped.
+            var missingAssetPack = new CardSkinOption(
+                "normal:missing_asset",
+                "Missing Asset",
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Neutralize"] = "res://p1/missing.png" },
+                new Dictionary<string, AncientCardPortrait>(StringComparer.OrdinalIgnoreCase));
+            // 3) Strike-only pack -> does not cover Neutralize.
+            var strikeOnlyPack = new CardSkinOption(
+                "normal:strike_only",
+                "Strike Only",
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["StrikeSilent"] = "res://p1/strike.png" },
+                new Dictionary<string, AncientCardPortrait>(StringComparer.OrdinalIgnoreCase),
+                PckAssets: new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["res://p1/strike.png"] = MakeInlineAsset("res://p1/strike.png")
+                });
+            // 4) Configured NormalPortraits with non-canonical custom path + real inline asset.
+            var fullPack = new CardSkinOption(
+                "normal:full_silent",
+                "Full Silent",
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Neutralize"] = customFullPath,
+                    ["StrikeSilent"] = "res://p2/strike.png"
+                },
+                new Dictionary<string, AncientCardPortrait>(StringComparer.OrdinalIgnoreCase),
+                PckAssets: new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [customFullPath] = MakeInlineAsset(customFullPath),
+                    ["res://p2/strike.png"] = MakeInlineAsset("res://p2/strike.png")
+                });
+            // 5) Asset-only different-path pack (stem match under Assets without NormalPortraits).
+            var assetOnlyPack = new CardSkinOption(
+                "normal:asset_only",
+                "Asset Only",
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                new Dictionary<string, AncientCardPortrait>(StringComparer.OrdinalIgnoreCase),
+                PckAssets: new Dictionary<string, ResourceAsset>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [assetOnlyPath] = MakeInlineAsset(assetOnlyPath)
+                });
+
+            AddConfiguredGroup(catalog, "silent", layoutOnlyPack);
+            AddConfiguredGroup(catalog, "silent", missingAssetPack);
+            AddConfiguredGroup(catalog, "silent", strikeOnlyPack);
+            AddConfiguredGroup(catalog, "silent", fullPack);
+            AddConfiguredGroup(catalog, "silent", assetOnlyPack);
+            catalog.FinalizeCardGroups(scope.EntriesFromCards(cards));
+            scope.SetCatalog(catalog);
+
+            var pkgSilent = SignatureCardPresentation.EncodePackageOptionId("sig_silent");
+            SignatureCardPresentation.ModHostsResolverForTests = () =>
+                [new ExternalModHostInfo("sig_silent", "Silent Sig", [])];
+            FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId(neutralize.Id,
+                new FakeSignatureLib.FakeSignatureInfo { Id = "SigS", Name = () => "Sig S", Img = "res://sig_silent/n.png" });
+            FakeSignatureLib.FakeSignatureManager.SignatureEnable[neutralize.Id] = true;
+            FakeSignatureLib.FakeSignatureManager.CurrentSignature[neutralize.Id] =
+                FakeSignatureLib.FakeSignatureManager.SignatureInfos[neutralize.Id][0];
+            Require(SignatureCardPresentation.TryBindAssembly(
+                typeof(FakeSignatureLib.FakeSignatureManager).Assembly,
+                [
+                    typeof(FakeSignatureLib.FakeSignatureManager),
+                    typeof(FakeSignatureLib.FakeNCardHelper),
+                    typeof(FakeSignatureLib.FakeNCardHolderPatch),
+                    typeof(FakeSignatureLib.FakeSignatureImgNode)
+                ]), "路径测试绑定失败。");
+
+            // Priority: [pkgSilent, layout_only, missing_asset, strike_only, full_silent, asset_only] (cold cache!)
+            scope.SetConfig($$"""
+                {
+                  "CardPriorityDefaultsVersion": 1,
+                  "CardAllOriginalIntentVersion": 1,
+                  "CardSkinPriorities": {
+                    "silent": [
+                      { "OptionId": "{{pkgSilent}}", "Enabled": true },
+                      { "OptionId": "normal:layout_only", "Enabled": true },
+                      { "OptionId": "normal:missing_asset", "Enabled": true },
+                      { "OptionId": "normal:strike_only", "Enabled": true },
+                      { "OptionId": "normal:full_silent", "Enabled": true },
+                      { "OptionId": "normal:asset_only", "Enabled": false }
+                    ]
+                  }
+                }
+                """);
+            SkinService.RefreshExternalCardSignatures(cards);
+
+            var expectedTex = (ImageTexture)RuntimeHelpers.GetUninitializedObject(typeof(ImageTexture));
+            GC.SuppressFinalize(expectedTex);
+            _mockColdImageTexture = expectedTex;
+            _coldRasterLoadCount = 0;
+            _lastColdRasterPath = null;
+
+            // Cold-cache path lookup: skips external, layout-only, missing-asset, strike-only, hits customFullPath on full_silent!
+            Texture2D result = null!;
+            Require(SkinService.TryReplaceCardPortraitTextureByPath(neutralizePath, ref result) &&
+                    ReferenceEquals(result, expectedTex) &&
+                    _coldRasterLoadCount == 1 &&
+                    _lastColdRasterPath == customFullPath,
+                "冷缓存路径查找必须跳过外部异画包、仅布局项与缺资产项，并用解析出的实际异路径 customFullPath 真实加载。");
+
+            // Second lookup hits CardPortraitCache under resolved customFullPath without reloading raster buffer.
+            Require(SkinService.TryReplaceCardPortraitTextureByPath(neutralizePath, ref result) &&
+                    ReferenceEquals(result, expectedTex) &&
+                    _coldRasterLoadCount == 1,
+                "二次调用应命中以实际贴图路径为键的 CardPortraitCache。");
+
+            // Enable asset_only ahead of full_silent -> cold-cache resolves & loads stem-matched assetOnlyPath!
+            SkinService.SetCardPriorityEnabled("silent", "normal:asset_only", true);
+            SkinService.MoveCardPriority("silent", "normal:asset_only", -1);
+            _lastColdRasterPath = null;
+            Require(SkinService.TryReplaceCardPortraitTextureByPath(neutralizePath, ref result) &&
+                    ReferenceEquals(result, expectedTex) &&
+                    _coldRasterLoadCount == 2 &&
+                    _lastColdRasterPath == assetOnlyPath,
+                "前置按 Asset stem 匹配不同路径的普通包后，冷缓存必须解析并使用实际资产路径 assetOnlyPath。");
+
+            // Model-based entrypoint: pkgSilent at #0 follows external for neutralize, so ResolveCardPortraitRequest returns null!
+            var modelReqMethod = AccessTools.Method(typeof(SkinService), "ResolveCardPortraitRequest")!;
+            Require(modelReqMethod.Invoke(null, [neutralize]) == null,
+                "带模型入口 ResolveCardPortraitRequest 在异画包排前时仍走统一仲裁并让出普通贴图请求。");
+
+            // Only external pack (+ unresolvable layout_only / missing_asset) enabled -> path entrypoint returns false.
+            SkinService.SetCardPriorityEnabled("silent", "normal:strike_only", false);
+            SkinService.SetCardPriorityEnabled("silent", "normal:full_silent", false);
+            SkinService.SetCardPriorityEnabled("silent", "normal:asset_only", false);
+            Require(!SkinService.TryReplaceCardPortraitTextureByPath(neutralizePath, ref result),
+                "只有外部包或仅布局/缺资产包启用时，TryReplaceCardPortraitTextureByPath 必须返回 false。");
+
+            // ExplicitAllOriginal -> returns false.
+            SkinService.SetCardPriorityEnabled("silent", "normal:layout_only", false);
+            SkinService.SetCardPriorityEnabled("silent", "normal:missing_asset", false);
+            SkinService.SetCardPriorityEnabled("silent", pkgSilent, false);
+            Require(!SkinService.TryReplaceCardPortraitTextureByPath(neutralizePath, ref result),
+                "显式全原版时 TryReplaceCardPortraitTextureByPath 必须返回 false。");
+            GC.KeepAlive(expectedTex);
+        }
+        finally
+        {
+            _mockColdImageTexture = null;
+            _lastColdRasterPath = null;
+            _coldRasterLoadCount = 0;
+            AccessTools.Field(typeof(SkinService), "CardPortraitCache")?.GetValue(null)?.GetType().GetMethod("Clear")?.Invoke(
+                AccessTools.Field(typeof(SkinService), "CardPortraitCache")?.GetValue(null), null);
+            foreach (var sessionFieldName in new[] { "SessionCardPortraits", "PrivateCardPortraits" })
+            {
+                var sessionObj = AccessTools.Field(typeof(SkinService), sessionFieldName)?.GetValue(null);
+                sessionObj?.GetType().GetMethod("Clear")?.Invoke(sessionObj, null);
+            }
+
+            SignatureCardPresentation.ResetForTests();
+            harmony.UnpatchAll(harmony.Id);
+            nativeBoundary.UnpatchAll(nativeBoundary.Id);
+        }
+    }
+
+    private static bool SkipStaticInit() => false;
+
+    private static readonly Dictionary<Assembly, ModuleBuilder> DynamicHostModules = [];
+
+    private static Assembly BuildHostAssembly(string assemblyName)
+    {
+        var ab = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(assemblyName), AssemblyBuilderAccess.Run);
+        var module = ab.DefineDynamicModule("Main");
+        var marker = module.DefineType("HostMarker", TypeAttributes.Public | TypeAttributes.Sealed).CreateType();
+        DynamicHostModules[marker.Assembly] = module;
+        return marker.Assembly;
+    }
+
+    private static Func<string> BuildStringDelegate(Assembly dynamicAsm, string returnValue)
+    {
+        var module = DynamicHostModules[dynamicAsm];
+        var tb = module.DefineType("HostStrings_" + Guid.NewGuid().ToString("N"), TypeAttributes.Public | TypeAttributes.Sealed);
+        var mb = tb.DefineMethod("GetText", MethodAttributes.Public | MethodAttributes.Static, typeof(string), Type.EmptyTypes);
+        var il = mb.GetILGenerator();
+        il.Emit(OpCodes.Ldstr, returnValue);
+        il.Emit(OpCodes.Ret);
+        var created = tb.CreateType();
+        return created.GetMethod("GetText")!.CreateDelegate<Func<string>>();
+    }
+
+    private static FakeSignatureLib.FakeSignatureInfo BuildSubclassSignatureInfo(
+        Assembly dynamicAsm,
+        string rawId,
+        Func<string> nameDelegate)
+    {
+        var module = DynamicHostModules[dynamicAsm];
+        var tb = module.DefineType("SubSigInfo_" + Guid.NewGuid().ToString("N"), TypeAttributes.Public, typeof(FakeSignatureLib.FakeSignatureInfo));
+        var created = tb.CreateType();
+        var info = (FakeSignatureLib.FakeSignatureInfo)Activator.CreateInstance(created)!;
+        info.Id = rawId;
+        info.Name = nameDelegate;
+        return info;
+    }
+
+    private static void InvokeLateAddFromAssembly(Assembly dynamicAsm, ModelId cardId, FakeSignatureLib.FakeSignatureInfo info)
+    {
+        var module = DynamicHostModules[dynamicAsm];
+        var tb = module.DefineType("LateCaller_" + Guid.NewGuid().ToString("N"), TypeAttributes.Public | TypeAttributes.Sealed);
+        var mb = tb.DefineMethod(
+            "RegisterLate",
+            MethodAttributes.Public | MethodAttributes.Static,
+            typeof(void),
+            [typeof(ModelId), typeof(FakeSignatureLib.FakeSignatureInfo)]);
+        var il = mb.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, typeof(FakeSignatureLib.FakeSignatureManager).GetMethod(nameof(FakeSignatureLib.FakeSignatureManager.AddSignatureByCardId))!);
+        il.Emit(OpCodes.Ret);
+        var created = tb.CreateType();
+        created.GetMethod("RegisterLate")!.Invoke(null, [cardId, info]);
     }
 
     private static Assembly BuildBrokenSignatureLibAssembly()
@@ -1335,6 +2000,9 @@ internal static class SignatureCardCompatTests
                 field.SetValue(catalog, Activator.CreateInstance(typeof(List<>).MakeGenericType(field.FieldType.GenericTypeArguments[0])));
             }
             AccessTools.Field(CatalogType, "_artPackCardGroups")!.SetValue(catalog, new Dictionary<string, CardSkinGroup>(StringComparer.OrdinalIgnoreCase));
+            AccessTools.Field(CatalogType, "_externalCardSignatureOptionsByModel")!.SetValue(catalog, new Dictionary<string, List<CardSkinOption>>(StringComparer.OrdinalIgnoreCase));
+            AccessTools.Field(CatalogType, "_externalCardSignatureOptionsById")!.SetValue(catalog, new Dictionary<string, CardSkinOption>(StringComparer.OrdinalIgnoreCase));
+            AccessTools.Field(CatalogType, "_externalLegacyRawIdToPackagesByGroup")!.SetValue(catalog, new Dictionary<string, Dictionary<string, List<string>>>(StringComparer.OrdinalIgnoreCase));
             return catalog;
         }
 
@@ -1380,7 +2048,7 @@ internal static class SignatureCardCompatTests
         }
     }
 
-    private static class FakeSignatureLib
+    public static class FakeSignatureLib
     {
         public static readonly HashSet<NCard> ReadyCards = [];
 
@@ -1396,10 +2064,12 @@ internal static class SignatureCardCompatTests
             FakeNCardHolderPatch.ThrowOnceInVerify = false;
         }
 
-        public sealed class FakeSignatureInfo
+        public class FakeSignatureInfo
         {
             public string Id = string.Empty;
             public Func<string>? Name;
+            public Func<string>? Description;
+            public string? Img;
             public bool AutoHideUnhover;
             public Exception? ThrowOnApply;
             public bool AutoHideDescriptionWhenUnhover(NCardHolder _) => AutoHideUnhover;
