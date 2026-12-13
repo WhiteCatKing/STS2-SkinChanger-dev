@@ -83,6 +83,7 @@
 - **读档先确认资源就绪**：`OnLoadRunEntering` 在进第一个房间前，调用 `EnsureRunCharacterResourcesReadyOnce`，只针对本机角色和队友需要的提供者，逐个激活。不要改回批量激活，也不要在单机正常读档时多做事。门禁 `run-load-resource-readiness-and-teammate-portraits`。
 - **队友头像**：只有确认是那套皮肤自己的头像时，才锁住（`ConfirmedOwnership`）；`verified_vanilla` 不算确认，不能挡回作者自己写入的头像。
 - **异画库箭头**：唯一隐藏实现仍只保留 `CardInspectSkinControls.SyncSignatureSwitchVisibility`，触发点共两处：① `NInspectCardScreen.SetCard` 后置（`Priority.Last`，排在 SignatureLib 自己的后置之后）；② 检视屏勾选「启用异画」时，SignatureLib 回调内先改 `%SignatureSwitch.Visible` 再调用 `SwitchCardNodeSignature`，经 `BatchSignatureNodeChangedPostfix` → `RefreshInspectScreenAfterExternalCatalogChange` 触发同一隐藏函数。切换器接入异画库时一律隐藏 `%SignatureSwitch`；未接入或桥接降级时不碰。不要在别处另写显隐逻辑。门禁 `inspect-signature-switch-click-and-setcard-sync`。
+- **停用提供者卡牌清理（1.0.45.2）**：仅在 `NCard._Ready`（`Priority.First`）一次性记录干净原版视觉基线，不在 `NCard.UpdateVisuals` 热路径做全量采集；仅当停用且已无别名会话的程序集在行为补丁中确含 `NCard` / `NCardHolder` / `NInspectCardScreen` 回调时，才在 `DeactivateProvider`（卸载行为补丁之后、`SuspendProviderNodes` 之前）丢弃 `NodePool<NCard>._freeObjects`（直接调用 `QueueFree()` 而非 `QueueFreeSafely()`，且不碰 `_usedObjects`）、摘除树上与 `NInspectCardScreen._card` 归属该程序集的子节点并恢复干净基线，待批次结束主线程调用 `FlushPendingDeactivationCardRefreshes` 重写仍在用提供者/编辑器/异画，离树在用卡经 `PendingCardCleanupAssemblies` 在 `ReleasePresentationForReuse` / `ReapplyCardAfterTreeEntry` 补清。门禁 `provider-deactivation-card-cleanup`（`--test-provider-card-cleanup`）。
 
 ## 改完必须做
 

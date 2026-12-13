@@ -1936,6 +1936,7 @@ internal static class ManagedSkinModLoader
                 allObservedTargets,
                 markCoverageComplete: discovery.Mode == ProviderPatchCaptureMode.Full && !initializerFailed);
 
+            CardSkinControls.ClearPendingCardCleanupAssembly(assembly);
             ActiveProviderRuntimes[providerId] = new ActiveProviderRuntime(
                 assembly,
                 behaviorPatches,
@@ -2065,6 +2066,7 @@ internal static class ManagedSkinModLoader
             ("卸载行为补丁", () => UnpatchDeactivatedProviderCallbacks(runtime.Assembly, runtime.Patches)),
             ("停止地区控制器", () =>
                 StopRunEnvironmentControllers(runtime.RunEnvironmentControllers)),
+            ("清理卡牌节点", () => CleanupDeactivatedProviderCards(runtime.Assembly, runtime.Patches)),
             ("停用提供者节点", () =>
             {
                 if (!IsProviderAssemblyActive(runtime.Assembly))
@@ -2099,6 +2101,115 @@ internal static class ManagedSkinModLoader
             .Where(patch => FoolWaifuRuntimeCompat.IsIdentityCallback(patch.Callback));
         UnpatchProviderCallbacks(patches.Concat(restoredIcons)
             .DistinctBy(patch => (patch.Target, patch.Callback, patch.Kind)).ToArray());
+    }
+
+    private static bool HasCardVisualBehaviorPatches(
+        Assembly assembly,
+        IReadOnlyList<ProviderPatch> patches)
+    {
+        foreach (var patch in patches)
+        {
+            if (patch.Callback.DeclaringType?.Assembly != assembly)
+            {
+                continue;
+            }
+
+            if (IsCardVisualNodeType(patch.Target.DeclaringType) ||
+                HasCardVisualNodeParameter(patch.Target) ||
+                HasCardVisualNodeParameter(patch.Callback))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasCardVisualNodeParameter(MethodBase method)
+    {
+        foreach (var parameter in method.GetParameters())
+        {
+            var paramType = parameter.ParameterType;
+            if (paramType.IsByRef)
+            {
+                paramType = paramType.GetElementType();
+            }
+
+            if (IsCardVisualNodeType(paramType))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsCardVisualNodeType(Type? type) =>
+        type != null &&
+        (typeof(NCard).IsAssignableFrom(type) ||
+         typeof(MegaCrit.Sts2.Core.Nodes.Cards.Holders.NCardHolder).IsAssignableFrom(type) ||
+         typeof(MegaCrit.Sts2.Core.Nodes.Screens.NInspectCardScreen).IsAssignableFrom(type));
+
+    private static void CleanupDeactivatedProviderCards(
+        Assembly assembly,
+        IReadOnlyList<ProviderPatch> patches)
+    {
+        if (IsProviderAssemblyActive(assembly) ||
+            !HasCardVisualBehaviorPatches(assembly, patches))
+        {
+            return;
+        }
+
+        var summary = CardSkinControls.CleanupDeactivatedProviderCards(assembly);
+        if (summary.DiscardedIdlePoolCount > 0 ||
+            summary.SanitizedInTreeCount > 0 ||
+            summary.RemovedNodeCount > 0)
+        {
+            ModLog.Info(
+                $"[卡牌清理] 已停用 {assembly.GetName().Name} 的卡牌注入：" +
+                $"丢弃空闲池={summary.DiscardedIdlePoolCount}，清理在用/检视卡={summary.SanitizedInTreeCount}，" +
+                $"移除子节点={summary.RemovedNodeCount}，待主线程刷新={summary.QueuedRefreshCount}。");
+        }
+    }
+
+    internal static bool HasCardVisualBehaviorPatchesForTests(
+        Assembly assembly,
+        IReadOnlyList<(MethodBase Target, MethodInfo Callback)> patches) =>
+        HasCardVisualBehaviorPatches(
+            assembly,
+            patches
+                .Select(pair => new ProviderPatch(
+                    pair.Target,
+                    pair.Callback,
+                    ProviderPatchKind.Postfix,
+                    Priority.Normal,
+                    [],
+                    [],
+                    false))
+                .ToArray());
+
+    internal static bool DeactivateProviderCardInjectionForTests(
+        Assembly assembly,
+        IReadOnlyList<(MethodBase Target, MethodInfo Callback)> patches)
+    {
+        var mapped = patches
+            .Select(pair => new ProviderPatch(
+                pair.Target,
+                pair.Callback,
+                ProviderPatchKind.Postfix,
+                Priority.Normal,
+                [],
+                [],
+                false))
+            .ToArray();
+        if (IsProviderAssemblyActive(assembly) ||
+            !HasCardVisualBehaviorPatches(assembly, mapped))
+        {
+            return false;
+        }
+
+        CleanupDeactivatedProviderCards(assembly, mapped);
+        return true;
     }
 
     private static void RegisterProviderAssembly(string providerId, Assembly assembly)

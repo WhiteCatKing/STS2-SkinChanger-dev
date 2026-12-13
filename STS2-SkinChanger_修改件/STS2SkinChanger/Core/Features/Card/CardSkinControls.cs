@@ -1,10 +1,13 @@
 using Godot;
 using HarmonyLib;
+using System.Collections;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Diagnostics;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.UI;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
@@ -58,6 +61,40 @@ internal static class CardSkinControls
     private static readonly ConditionalWeakTable<NCard, CardPresentationState> PresentationLayouts = new();
     private static readonly ConditionalWeakTable<NCard, CardPreviewState> PreviewModes = new();
     private static readonly ConditionalWeakTable<NCard, CardBuiltInOverlayVisibility> BuiltInOverlays = new();
+    private static readonly ConditionalWeakTable<NCard, CardInitialVisualBaseline> InitialReadyBaselines = new();
+    private static readonly ConditionalWeakTable<NCard, StrongBox<long>> SanitizedFallbackEpochs = new();
+    private static readonly object DeactivationCleanupSync = new();
+    private static readonly HashSet<Assembly> PendingCardCleanupAssemblies = [];
+    private static readonly List<PendingCardRefreshTarget> PendingDeactivationCardRefreshes = [];
+    private static long _cardCleanupEpoch;
+    private static int _hasPendingCardCleanupAssemblies;
+    private static int _hasPendingDeactivationRefreshes;
+    [ThreadStatic]
+    private static bool _isSanitizingTreeReentry;
+    private static readonly Type? NodePoolRootType =
+        typeof(NCard).Assembly.GetType("MegaCrit.Sts2.Core.Nodes.Pooling.NodePool");
+    private static readonly FieldInfo? NodePoolDictionaryField =
+        NodePoolRootType?.GetField("_pools", BindingFlags.Static | BindingFlags.NonPublic);
+    private static readonly FieldInfo? InspectScreenCardField =
+        AccessTools.Field(typeof(NInspectCardScreen), "_card");
+    private static readonly FieldInfo? InspectScreenCardsField =
+        AccessTools.Field(typeof(NInspectCardScreen), "_cards");
+    private static readonly FieldInfo? InspectScreenIndexField =
+        AccessTools.Field(typeof(NInspectCardScreen), "_index");
+    private static readonly MethodInfo? InspectScreenUpdateCardDisplayMethod =
+        AccessTools.Method(typeof(NInspectCardScreen), "UpdateCardDisplay");
+    internal static Func<IEnumerable<NCard>>? ActiveTreeCardsProviderForTests { get; set; }
+    internal static Func<NInspectCardScreen?>? InspectCardScreenProviderForTests { get; set; }
+    internal static Func<NCard, IEnumerable<Node>>? CardDescendantsProviderForTests { get; set; }
+    internal static Action<NCard>? FreeIdlePoolCardActionForTests { get; set; }
+    internal static Action<NInspectCardScreen>? UpdateInspectDisplayForTests { get; set; }
+    internal static Func<NCard, bool>? CardNodeReadyCheckForTests { get; set; }
+    internal static Func<Node, bool>? NodeInsideTreeCheckForTests { get; set; }
+    internal static Func<CanvasItem, bool>? CanvasItemVisibleInTreeCheckForTests { get; set; }
+    internal static Func<NCard, string, CanvasItem?>? CardNodePathLookupForTests { get; set; }
+    internal static Func<Node, string>? NodeClassNameProviderForTests { get; set; }
+    internal static Func<IList?>? IdleCardPoolListProviderForTests { get; set; }
+    internal static Func<NInspectCardScreen, NCard?>? InspectCardLookupForTests { get; set; }
     private static readonly System.Reflection.FieldInfo? BuiltInOverlayField =
         AccessTools.Field(typeof(NCard), "_cardOverlay");
     private static readonly System.Reflection.FieldInfo? HighlightShaderMaterialField =
@@ -596,6 +633,7 @@ internal static class CardSkinControls
         if (PresentationLayouts.TryGetValue(card, out _)) RestoreBaselineLayout(card);
         BaselineLayouts.Remove(card);
         PreviewModes.Remove(card);
+        TrySanitizeCardForPendingAssemblies(card, refreshIfSameModelInTree: false);
     }
 
     private static void TrackAddedPresentationNode(NCard card, Node node)
@@ -678,6 +716,11 @@ internal static class CardSkinControls
 
     internal static void ReapplyCardAfterTreeEntry(NCard card)
     {
+        if (TrySanitizeCardForPendingAssemblies(card, refreshIfSameModelInTree: true))
+        {
+            return;
+        }
+
         // Moving a hand card into its drag/queue holder re-enters the tree without Reload or
         // UpdateVisuals. Exported skin packs also patch this boundary. The first tree entry is
         // before _Ready, so only restore nodes whose current model has a captured native layout.
@@ -2124,7 +2167,7 @@ internal static class CardSkinControls
         CardModel? model,
         IReadOnlyList<CanvasItemState> items)
     {
-        private static readonly string[] NodePaths =
+        internal static readonly string[] NodePaths =
         [
             "%Portrait",
             "%PortraitShadow",
@@ -2145,96 +2188,807 @@ internal static class CardSkinControls
             "%DescriptionLabel"
         ];
 
-        public static CardLayoutState Capture(NCard card)
-        {
-            var states = NodePaths
-                .Select(path => card.GetNodeOrNull<CanvasItem>(path))
-                .Concat(Descendants(card)
-                    .OfType<CanvasItem>()
-                    .Where(item =>
-                        item.Name.ToString().Contains(
-                            "Infection",
-                            StringComparison.OrdinalIgnoreCase) ||
-                        item.Name.ToString().Equals(
-                            "Fire",
-                            StringComparison.OrdinalIgnoreCase)))
-                .Where(item => item != null)
-                .Cast<CanvasItem>()
-                .DistinctBy(item => item.GetInstanceId())
-                .Select(item => new CanvasItemState(
-                    item,
-                    item.Visible,
-                    item.Material,
-                    item.Modulate,
-                    item.SelfModulate,
-                    item.ZIndex,
-                    (item as TextureRect)?.Texture,
-                    (item as TextureRect)?.ExpandMode,
-                    (item as TextureRect)?.StretchMode,
-                    (item as TextureRect)?.FlipH,
-                    (item as TextureRect)?.FlipV,
-                    (item as AnimatedSprite2D)?.IsPlaying()))
-                .ToArray();
-            return new CardLayoutState(card.Model, states);
-        }
+        public static CardLayoutState Capture(NCard card) =>
+            new(card.Model, CaptureNodeStates(card, includeDynamicEffects: true));
 
         public bool BelongsTo(CardModel? currentModel) => ReferenceEquals(model, currentModel);
 
-        public void Restore()
+        public void Restore() => RestoreCanvasItemStates(items);
+    }
+
+    private static CanvasItem? LookupCardNode(NCard card, string path) =>
+        CardNodePathLookupForTests != null
+            ? CardNodePathLookupForTests(card, path)
+            : card.GetNodeOrNull<CanvasItem>(path);
+
+    private static string ResolveNodeClassName(Node node) =>
+        NodeClassNameProviderForTests != null
+            ? NodeClassNameProviderForTests(node)
+            : node.GetClass().ToString();
+
+    private static CanvasItemState[] CaptureNodeStates(
+        NCard card,
+        bool includeDynamicEffects,
+        params CanvasItem?[] extraNodes)
+    {
+        IEnumerable<CanvasItem?> items = CardLayoutState.NodePaths
+            .Select(path => LookupCardNode(card, path));
+        if (includeDynamicEffects)
         {
-            foreach (var state in items)
+            items = items.Concat(Descendants(card)
+                .OfType<CanvasItem>()
+                .Where(item =>
+                    item.Name.ToString().Contains(
+                        "Infection",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    item.Name.ToString().Equals(
+                        "Fire",
+                        StringComparison.OrdinalIgnoreCase)));
+        }
+
+        if (extraNodes.Length > 0)
+        {
+            items = items.Concat(extraNodes);
+        }
+
+        return items
+            .Where(item => item != null && GodotObject.IsInstanceValid(item))
+            .Cast<CanvasItem>()
+            .DistinctBy(item => item.GetInstanceId())
+            .Select(item => new CanvasItemState(
+                item,
+                item.Visible,
+                item.Material,
+                item.Modulate,
+                item.SelfModulate,
+                item.ZIndex,
+                (item as TextureRect)?.Texture,
+                (item as TextureRect)?.ExpandMode,
+                (item as TextureRect)?.StretchMode,
+                (item as TextureRect)?.FlipH,
+                (item as TextureRect)?.FlipV,
+                (item as AnimatedSprite2D)?.IsPlaying()))
+            .ToArray();
+    }
+
+    private static void RestoreCanvasItemStates(IReadOnlyList<CanvasItemState> items)
+    {
+        foreach (var state in items)
+        {
+            if (!GodotObject.IsInstanceValid(state.Item) || state.Item.IsQueuedForDeletion())
             {
-                if (!GodotObject.IsInstanceValid(state.Item))
+                continue;
+            }
+
+            state.Item.Visible = state.Visible;
+            if (state.Material == null || GodotObject.IsInstanceValid(state.Material))
+            {
+                state.Item.Material = state.Material;
+            }
+            state.Item.Modulate = state.Modulate;
+            state.Item.SelfModulate = state.SelfModulate;
+            state.Item.ZIndex = state.ZIndex;
+            if (state.Item is TextureRect textureRect)
+            {
+                if (state.Texture == null || GodotObject.IsInstanceValid(state.Texture))
+                {
+                    textureRect.Texture = state.Texture;
+                }
+                if (state.ExpandMode is { } expandMode)
+                {
+                    textureRect.ExpandMode = expandMode;
+                }
+                if (state.StretchMode is { } stretchMode)
+                {
+                    textureRect.StretchMode = stretchMode;
+                }
+                if (state.FlipH is { } flipH)
+                {
+                    textureRect.FlipH = flipH;
+                }
+                if (state.FlipV is { } flipV)
+                {
+                    textureRect.FlipV = flipV;
+                }
+            }
+            if (state.Item is AnimatedSprite2D animated && state.WasPlaying is { } wasPlaying)
+            {
+                if (wasPlaying)
+                {
+                    animated.Play();
+                }
+                else
+                {
+                    animated.Stop();
+                }
+            }
+            SyncHighlightShaderMaterial(state.Item, state.Material);
+        }
+    }
+
+    internal readonly record struct CardDeactivationCleanupSummary(
+        int DiscardedIdlePoolCount,
+        int SanitizedInTreeCount,
+        int RemovedNodeCount,
+        int QueuedRefreshCount);
+
+    private readonly record struct PendingCardRefreshTarget(
+        WeakReference<NCard> Card,
+        WeakReference<CardModel>? Model);
+
+    private sealed class CardInitialVisualBaseline(
+        CanvasItemState[] items,
+        IReadOnlySet<CanvasItem> reloadManagedMaterialItems)
+    {
+        public CanvasItemState[] Items { get; } = items;
+        public long LastCleanupEpoch { get; set; }
+
+        public void Restore() => RestoreCanvasItemStates(Items);
+
+        public bool HasNonReloadHostDrift()
+        {
+            foreach (var state in Items)
+            {
+                if (!GodotObject.IsInstanceValid(state.Item) || state.Item.IsQueuedForDeletion())
                 {
                     continue;
                 }
 
-                state.Item.Visible = state.Visible;
-                if (state.Material == null || GodotObject.IsInstanceValid(state.Material))
+                if (state.Item.SelfModulate != state.SelfModulate ||
+                    state.Item.ZIndex != state.ZIndex)
                 {
-                    state.Item.Material = state.Material;
+                    return true;
                 }
-                state.Item.Modulate = state.Modulate;
-                state.Item.SelfModulate = state.SelfModulate;
-                state.Item.ZIndex = state.ZIndex;
-                if (state.Item is TextureRect textureRect)
+
+                if (!reloadManagedMaterialItems.Contains(state.Item) &&
+                    !ReferenceEquals(state.Item.Material, state.Material))
                 {
-                    if (state.Texture == null || GodotObject.IsInstanceValid(state.Texture))
-                    {
-                        textureRect.Texture = state.Texture;
-                    }
-                    if (state.ExpandMode is { } expandMode)
-                    {
-                        textureRect.ExpandMode = expandMode;
-                    }
-                    if (state.StretchMode is { } stretchMode)
-                    {
-                        textureRect.StretchMode = stretchMode;
-                    }
-                    if (state.FlipH is { } flipH)
-                    {
-                        textureRect.FlipH = flipH;
-                    }
-                    if (state.FlipV is { } flipV)
-                    {
-                        textureRect.FlipV = flipV;
-                    }
+                    return true;
                 }
-                if (state.Item is AnimatedSprite2D animated && state.WasPlaying is { } wasPlaying)
-                {
-                    if (wasPlaying)
-                    {
-                        animated.Play();
-                    }
-                    else
-                    {
-                        animated.Stop();
-                    }
-                }
-                SyncHighlightShaderMaterial(state.Item, state.Material);
             }
+
+            return false;
         }
     }
+
+    internal static void CaptureInitialCardBaseline(NCard card)
+    {
+        if (!GodotObject.IsInstanceValid(card) || card.IsQueuedForDeletion())
+        {
+            return;
+        }
+
+        if (InitialReadyBaselines.TryGetValue(card, out _))
+        {
+            return;
+        }
+
+        var reloadManaged = new HashSet<CanvasItem>();
+        foreach (var path in new[]
+                 {
+                     "%Frame",
+                     "%TypePlaque",
+                     "%Portrait",
+                     "%AncientPortrait",
+                     "%PortraitCanvasGroup",
+                     "%Highlight"
+                 })
+        {
+            if (LookupCardNode(card, path) is { } item && GodotObject.IsInstanceValid(item))
+            {
+                reloadManaged.Add(item);
+            }
+        }
+
+        var body = LookupCardNode(card, "%CardContainer") ?? card.Body;
+        var highlight = LookupCardNode(card, "%Highlight") ?? card.CardHighlight;
+        if (highlight != null && GodotObject.IsInstanceValid(highlight))
+        {
+            reloadManaged.Add(highlight);
+        }
+
+        var items = CaptureNodeStates(
+            card,
+            includeDynamicEffects: false,
+            body,
+            highlight);
+        var baseline = new CardInitialVisualBaseline(items, reloadManaged)
+        {
+            LastCleanupEpoch = Volatile.Read(ref _cardCleanupEpoch)
+        };
+        InitialReadyBaselines.AddOrUpdate(card, baseline);
+    }
+
+    internal static void ClearPendingCardCleanupAssembly(Assembly assembly)
+    {
+        ArgumentNullException.ThrowIfNull(assembly);
+        lock (DeactivationCleanupSync)
+        {
+            PendingCardCleanupAssemblies.Remove(assembly);
+            Volatile.Write(
+                ref _hasPendingCardCleanupAssemblies,
+                PendingCardCleanupAssemblies.Count > 0 ? 1 : 0);
+        }
+    }
+
+    internal static CardDeactivationCleanupSummary CleanupDeactivatedProviderCards(Assembly deactivatedAssembly)
+    {
+        ArgumentNullException.ThrowIfNull(deactivatedAssembly);
+        long currentEpoch;
+        Assembly[] cleanupAssemblies;
+        lock (DeactivationCleanupSync)
+        {
+            PendingCardCleanupAssemblies.Add(deactivatedAssembly);
+            Volatile.Write(ref _hasPendingCardCleanupAssemblies, 1);
+            _cardCleanupEpoch++;
+            currentEpoch = _cardCleanupEpoch;
+            cleanupAssemblies = [.. PendingCardCleanupAssemblies];
+        }
+
+        var discardedIdlePoolCount = DiscardIdleCardPool();
+        var sanitizedCount = 0;
+        var removedNodes = 0;
+        var queuedRefreshCount = 0;
+        var cleanupSet = new HashSet<Assembly>(cleanupAssemblies);
+        foreach (var card in EnumerateReachableCards())
+        {
+            if (!SanitizeCardCore(
+                    card,
+                    cleanupSet,
+                    currentEpoch,
+                    out var cardRemovedNodes))
+            {
+                continue;
+            }
+
+            sanitizedCount++;
+            removedNodes += cardRemovedNodes;
+            if (QueueCardForDeactivationRefresh(card))
+            {
+                queuedRefreshCount++;
+            }
+        }
+
+        return new CardDeactivationCleanupSummary(
+            discardedIdlePoolCount,
+            sanitizedCount,
+            removedNodes,
+            queuedRefreshCount);
+    }
+
+    internal static void FlushPendingDeactivationCardRefreshes()
+    {
+        if (Volatile.Read(ref _hasPendingDeactivationRefreshes) == 0)
+        {
+            return;
+        }
+
+        if (NGame.Instance != null && !NGame.IsMainThread())
+        {
+            // DeferredDispatch 6 项说明：
+            // 1) 原触发时机：切换批次结束、新选择生效时（RebuildAppearanceOverlay / FocusRuntimeProviderBehaviorsOnGroups 尾部）；
+            // 2) 最早可执行帧：下一主线程空闲帧；
+            // 3) 顺序依赖：必须在 DeactivateProvider 卸载行为补丁与 ActivateSelectedProviders 完成之后执行，让仍在用提供者与编辑器把正当视觉写回；
+            // 4) 能否合并：PendingDeactivationCardRefreshes 已按卡去重，一次排空即可；
+            // 5) 重试上限：无重试（单次主线程排空）；
+            // 6) 取消条件：卡实例失效、已队列释放、离树、不可见、未就绪或 Model 已变更时逐项跳过。
+            DeferredDispatch.CallDeferred(
+                "CardSkinControls.FlushPendingDeactivationCardRefreshes",
+                nameof(CardSkinControls),
+                FlushPendingDeactivationCardRefreshesOnMainThread);
+            return;
+        }
+
+        FlushPendingDeactivationCardRefreshesOnMainThread();
+    }
+
+    private static void FlushPendingDeactivationCardRefreshesOnMainThread()
+    {
+        PendingCardRefreshTarget[] targets;
+        lock (DeactivationCleanupSync)
+        {
+            if (PendingDeactivationCardRefreshes.Count == 0)
+            {
+                Volatile.Write(ref _hasPendingDeactivationRefreshes, 0);
+                return;
+            }
+
+            targets = [.. PendingDeactivationCardRefreshes];
+            PendingDeactivationCardRefreshes.Clear();
+            Volatile.Write(ref _hasPendingDeactivationRefreshes, 0);
+        }
+
+        foreach (var target in targets)
+        {
+            if (!target.Card.TryGetTarget(out var card) ||
+                !GodotObject.IsInstanceValid(card) ||
+                card.IsQueuedForDeletion() ||
+                card.Model == null ||
+                !IsCardNodeReady(card) ||
+                !IsNodeInsideTree(card) ||
+                !IsCanvasItemVisibleInTree(card))
+            {
+                continue;
+            }
+
+            if (target.Model != null &&
+                (!target.Model.TryGetTarget(out var expectedModel) ||
+                 !ReferenceEquals(card.Model, expectedModel)))
+            {
+                continue;
+            }
+
+            if (FindInspectCardScreenForCard(card) is { } inspectScreen)
+            {
+                TryRefreshOpenInspectScreen(inspectScreen);
+                continue;
+            }
+
+            RefreshCardSkin(card);
+        }
+    }
+
+    internal static void ResetProviderCardCleanupStateForTests()
+    {
+        lock (DeactivationCleanupSync)
+        {
+            PendingCardCleanupAssemblies.Clear();
+            PendingDeactivationCardRefreshes.Clear();
+            _cardCleanupEpoch = 0;
+            Volatile.Write(ref _hasPendingCardCleanupAssemblies, 0);
+            Volatile.Write(ref _hasPendingDeactivationRefreshes, 0);
+        }
+
+        ActiveTreeCardsProviderForTests = null;
+        InspectCardScreenProviderForTests = null;
+        CardDescendantsProviderForTests = null;
+        FreeIdlePoolCardActionForTests = null;
+        UpdateInspectDisplayForTests = null;
+        CardNodeReadyCheckForTests = null;
+        NodeInsideTreeCheckForTests = null;
+        CanvasItemVisibleInTreeCheckForTests = null;
+        CardNodePathLookupForTests = null;
+        NodeClassNameProviderForTests = null;
+        IdleCardPoolListProviderForTests = null;
+        InspectCardLookupForTests = null;
+        InitialReadyBaselines.Clear();
+        SanitizedFallbackEpochs.Clear();
+    }
+
+    internal static NCard? ResolveInspectCard(NInspectCardScreen screen) =>
+        InspectCardLookupForTests != null
+            ? InspectCardLookupForTests(screen)
+            : screen.GetNodeOrNull<NCard>("Card");
+
+    private static bool TrySanitizeCardForPendingAssemblies(NCard card, bool refreshIfSameModelInTree)
+    {
+        if (Volatile.Read(ref _hasPendingCardCleanupAssemblies) == 0 ||
+            _isSanitizingTreeReentry ||
+            !GodotObject.IsInstanceValid(card) ||
+            card.IsQueuedForDeletion())
+        {
+            return false;
+        }
+
+        var currentEpoch = Volatile.Read(ref _cardCleanupEpoch);
+        if (InitialReadyBaselines.TryGetValue(card, out var cachedBaseline) &&
+            cachedBaseline.LastCleanupEpoch >= currentEpoch)
+        {
+            return false;
+        }
+
+        if (SanitizedFallbackEpochs.TryGetValue(card, out var fallbackEpoch) &&
+            fallbackEpoch.Value >= currentEpoch)
+        {
+            return false;
+        }
+
+        Assembly[] cleanupAssemblies;
+        lock (DeactivationCleanupSync)
+        {
+            if (PendingCardCleanupAssemblies.Count == 0)
+            {
+                return false;
+            }
+
+            currentEpoch = _cardCleanupEpoch;
+            if (InitialReadyBaselines.TryGetValue(card, out cachedBaseline) &&
+                cachedBaseline.LastCleanupEpoch >= currentEpoch)
+            {
+                return false;
+            }
+
+            if (SanitizedFallbackEpochs.TryGetValue(card, out fallbackEpoch) &&
+                fallbackEpoch.Value >= currentEpoch)
+            {
+                return false;
+            }
+
+            cleanupAssemblies = [.. PendingCardCleanupAssemblies];
+        }
+
+        var cleanupSet = new HashSet<Assembly>(cleanupAssemblies);
+        if (!SanitizeCardCore(card, cleanupSet, currentEpoch, out _))
+        {
+            return false;
+        }
+
+        if (!refreshIfSameModelInTree ||
+            card.Model == null ||
+            !IsCardNodeReady(card) ||
+            !IsNodeInsideTree(card))
+        {
+            return false;
+        }
+
+        _isSanitizingTreeReentry = true;
+        try
+        {
+            if (FindInspectCardScreenForCard(card) is { } inspectScreen)
+            {
+                TryRefreshOpenInspectScreen(inspectScreen);
+            }
+            else
+            {
+                RefreshCardSkin(card);
+            }
+
+            return true;
+        }
+        finally
+        {
+            _isSanitizingTreeReentry = false;
+        }
+    }
+
+    private static bool SanitizeCardCore(
+        NCard card,
+        IReadOnlySet<Assembly> cleanupAssemblies,
+        long currentEpoch,
+        out int removedNodeCount)
+    {
+        removedNodeCount = 0;
+        if (!GodotObject.IsInstanceValid(card) || card.IsQueuedForDeletion())
+        {
+            return false;
+        }
+
+        var hasBaseline = InitialReadyBaselines.TryGetValue(card, out var initialBaseline);
+        var removed = RemoveProviderDescendantRoots(card, cleanupAssemblies);
+        removedNodeCount = removed;
+
+        var needsDriftRestore = false;
+        if (removed == 0 &&
+            hasBaseline &&
+            initialBaseline!.LastCleanupEpoch < currentEpoch &&
+            !PresentationLayouts.TryGetValue(card, out _) &&
+            !HasAnyExternalCardOwnership(card))
+        {
+            needsDriftRestore = initialBaseline.HasNonReloadHostDrift();
+        }
+
+        if (hasBaseline)
+        {
+            if (initialBaseline!.LastCleanupEpoch < currentEpoch)
+            {
+                initialBaseline.LastCleanupEpoch = currentEpoch;
+            }
+        }
+        else
+        {
+            SanitizedFallbackEpochs.AddOrUpdate(card, new StrongBox<long>(currentEpoch));
+        }
+
+        if (removed == 0 && !needsDriftRestore)
+        {
+            return false;
+        }
+
+        if (PresentationLayouts.TryGetValue(card, out _))
+        {
+            RestoreBaselineLayout(card);
+        }
+
+        initialBaseline?.Restore();
+        BaselineLayouts.Remove(card);
+        return true;
+    }
+
+    private static bool HasAnyExternalCardOwnership(NCard card)
+    {
+        var ownership = ExternalCardVisualBridge.GetOwnership(card);
+        return ownership.Portrait || ownership.Frame || ownership.Text;
+    }
+
+    private static int RemoveProviderDescendantRoots(NCard card, IReadOnlySet<Assembly> assemblies)
+    {
+        var roots = new List<Node>();
+        if (CardDescendantsProviderForTests != null)
+        {
+            var candidates = CardDescendantsProviderForTests(card)
+                .Where(node => node != null &&
+                               GodotObject.IsInstanceValid(node) &&
+                               !node.IsQueuedForDeletion() &&
+                               !PresentationNodeOwnership.IsRendererOwned(ResolveNodeClassName(node)))
+                .ToArray();
+            var matchedSet = candidates
+                .Where(node => assemblies.Contains(node.GetType().Assembly))
+                .ToHashSet();
+            foreach (var candidate in matchedSet)
+            {
+                var hasMatchedAncestor = false;
+                for (var p = candidate.GetParent(); p != null && !ReferenceEquals(p, card); p = p.GetParent())
+                {
+                    if (matchedSet.Contains(p))
+                    {
+                        hasMatchedAncestor = true;
+                        break;
+                    }
+                }
+
+                if (!hasMatchedAncestor)
+                {
+                    roots.Add(candidate);
+                }
+            }
+        }
+        else
+        {
+            CollectOutermostProviderRoots(card, assemblies, roots);
+        }
+
+        foreach (var root in roots)
+        {
+            root.GetParent()?.RemoveChild(root);
+            root.QueueFree();
+        }
+
+        return roots.Count;
+    }
+
+    private static void CollectOutermostProviderRoots(
+        Node parent,
+        IReadOnlySet<Assembly> assemblies,
+        List<Node> roots)
+    {
+        foreach (var child in parent.GetChildren())
+        {
+            if (child == null ||
+                !GodotObject.IsInstanceValid(child) ||
+                child.IsQueuedForDeletion() ||
+                PresentationNodeOwnership.IsRendererOwned(ResolveNodeClassName(child)))
+            {
+                continue;
+            }
+
+            if (assemblies.Contains(child.GetType().Assembly))
+            {
+                roots.Add(child);
+                continue;
+            }
+
+            CollectOutermostProviderRoots(child, assemblies, roots);
+        }
+    }
+
+    private static int DiscardIdleCardPool()
+    {
+        IList? freeList;
+        if (IdleCardPoolListProviderForTests != null)
+        {
+            freeList = IdleCardPoolListProviderForTests();
+            if (freeList == null || freeList.Count == 0)
+            {
+                return 0;
+            }
+        }
+        else
+        {
+            if (NodePoolDictionaryField?.GetValue(null) is not IDictionary pools ||
+                !pools.Contains(typeof(NCard)))
+            {
+                return 0;
+            }
+
+            var cardPool = pools[typeof(NCard)];
+            if (cardPool == null)
+            {
+                return 0;
+            }
+
+            var freeObjectsField = cardPool.GetType().GetField(
+                "_freeObjects",
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            if (freeObjectsField?.GetValue(cardPool) is not IList poolFreeList ||
+                poolFreeList.Count == 0)
+            {
+                return 0;
+            }
+
+            freeList = poolFreeList;
+        }
+
+        var cards = new List<NCard>(freeList.Count);
+        foreach (var item in freeList)
+        {
+            if (item is NCard card)
+            {
+                cards.Add(card);
+            }
+        }
+
+        freeList.Clear();
+        var discarded = 0;
+        foreach (var card in cards)
+        {
+            BaselineLayouts.Remove(card);
+            PresentationLayouts.Remove(card);
+            PreviewModes.Remove(card);
+            BuiltInOverlays.Remove(card);
+            InitialReadyBaselines.Remove(card);
+            SanitizedFallbackEpochs.Remove(card);
+            discarded++;
+
+            if (FreeIdlePoolCardActionForTests is { } testFree)
+            {
+                testFree(card);
+                continue;
+            }
+
+            if (!GodotObject.IsInstanceValid(card) || card.IsQueuedForDeletion())
+            {
+                continue;
+            }
+
+            card.GetParent()?.RemoveChild(card);
+            // Must use QueueFree directly: NCard is IPoolable and QueueFreeSafely routes it back to NodePool.Free.
+            card.QueueFree();
+        }
+
+        return discarded;
+    }
+
+    private static IReadOnlyList<NCard> EnumerateReachableCards()
+    {
+        var cards = new List<NCard>();
+        var seen = new HashSet<NCard>(ReferenceEqualityComparer.Instance);
+
+        void AddCard(NCard? card)
+        {
+            if (card != null &&
+                GodotObject.IsInstanceValid(card) &&
+                !card.IsQueuedForDeletion() &&
+                seen.Add(card))
+            {
+                cards.Add(card);
+            }
+        }
+
+        if (ActiveTreeCardsProviderForTests != null)
+        {
+            foreach (var card in ActiveTreeCardsProviderForTests())
+            {
+                AddCard(card);
+            }
+        }
+        else if (Engine.GetMainLoop() is SceneTree tree && GodotObject.IsInstanceValid(tree.Root))
+        {
+            foreach (var node in PresentationNodeOwnership.Walk<Node>(
+                         tree.Root,
+                         static node => node.GetClass().ToString(),
+                         static node => GodotObject.IsInstanceValid(node)
+                             ? node.GetChildren()
+                             : Array.Empty<Node>()))
+            {
+                if (node is NCard card)
+                {
+                    AddCard(card);
+                }
+            }
+        }
+
+        var inspectScreen = InspectCardScreenProviderForTests?.Invoke() ?? NGame.Instance?.InspectCardScreen;
+        if (inspectScreen != null &&
+            (InspectCardScreenProviderForTests != null || GodotObject.IsInstanceValid(inspectScreen)))
+        {
+            var inspectCard = InspectScreenCardField?.GetValue(inspectScreen) as NCard ??
+                              inspectScreen.GetNodeOrNull<NCard>("Card");
+            AddCard(inspectCard);
+        }
+
+        return cards;
+    }
+
+    private static bool QueueCardForDeactivationRefresh(NCard card)
+    {
+        if (card.Model == null)
+        {
+            return false;
+        }
+
+        lock (DeactivationCleanupSync)
+        {
+            for (var i = PendingDeactivationCardRefreshes.Count - 1; i >= 0; i--)
+            {
+                if (!PendingDeactivationCardRefreshes[i].Card.TryGetTarget(out var existing))
+                {
+                    PendingDeactivationCardRefreshes.RemoveAt(i);
+                    continue;
+                }
+
+                if (ReferenceEquals(existing, card))
+                {
+                    PendingDeactivationCardRefreshes[i] = new PendingCardRefreshTarget(
+                        new WeakReference<NCard>(card),
+                        new WeakReference<CardModel>(card.Model));
+                    Volatile.Write(ref _hasPendingDeactivationRefreshes, 1);
+                    return true;
+                }
+            }
+
+            PendingDeactivationCardRefreshes.Add(new PendingCardRefreshTarget(
+                new WeakReference<NCard>(card),
+                new WeakReference<CardModel>(card.Model)));
+            Volatile.Write(ref _hasPendingDeactivationRefreshes, 1);
+            return true;
+        }
+    }
+
+    private static NInspectCardScreen? FindInspectCardScreenForCard(NCard card)
+    {
+        if (InspectCardScreenProviderForTests?.Invoke() is { } testScreen)
+        {
+            var testInspectCard = InspectScreenCardField?.GetValue(testScreen) as NCard;
+            if (ReferenceEquals(testInspectCard, card) || ReferenceEquals(card.GetParent(), testScreen))
+            {
+                return testScreen;
+            }
+        }
+
+        if (NGame.Instance?.InspectCardScreen is { } gameScreen &&
+            GodotObject.IsInstanceValid(gameScreen) &&
+            ReferenceEquals(InspectScreenCardField?.GetValue(gameScreen) as NCard, card))
+        {
+            return gameScreen;
+        }
+
+        return card.GetParent() as NInspectCardScreen;
+    }
+
+    private static void TryRefreshOpenInspectScreen(NInspectCardScreen screen)
+    {
+        if ((InspectCardScreenProviderForTests == null && !GodotObject.IsInstanceValid(screen)) ||
+            !IsNodeInsideTree(screen) ||
+            !IsCanvasItemVisibleInTree(screen))
+        {
+            return;
+        }
+
+        if (InspectScreenCardsField?.GetValue(screen) is not IList cards ||
+            InspectScreenIndexField?.GetValue(screen) is not int index ||
+            index < 0 ||
+            index >= cards.Count)
+        {
+            return;
+        }
+
+        if (UpdateInspectDisplayForTests != null)
+        {
+            UpdateInspectDisplayForTests(screen);
+            return;
+        }
+
+        InspectScreenUpdateCardDisplayMethod?.Invoke(screen, null);
+    }
+
+    private static bool IsCardNodeReady(NCard card) =>
+        CardNodeReadyCheckForTests?.Invoke(card) ?? card.IsNodeReady();
+
+    private static bool IsNodeInsideTree(Node node) =>
+        NodeInsideTreeCheckForTests?.Invoke(node) ?? node.IsInsideTree();
+
+    private static bool IsCanvasItemVisibleInTree(CanvasItem item) =>
+        CanvasItemVisibleInTreeCheckForTests?.Invoke(item) ?? (item.Visible && item.IsVisibleInTree());
 
     private sealed record CanvasItemState(
         CanvasItem Item,
@@ -2814,7 +3568,7 @@ internal static class CardInspectSkinDisplayPatch
         // UpdateCardDisplay writes BigPortrait AFTER NCard.UpdateVisuals, overwriting the
         // selected skin with the game's large portrait. Restore the same winner used by
         // the grid here, after that final write, including upgrade/arrow navigation.
-        if (__instance.GetNodeOrNull<NCard>("Card") is { Model: not null } card)
+        if (CardSkinControls.ResolveInspectCard(__instance) is { Model: not null } card)
         {
             SignatureCardPresentation.SynchronizeCardNode(card);
             CardSkinControls.ApplySelectedPortraitToNode(card, ExternalCardVisualBridge.GetOwnership(card));
@@ -3043,6 +3797,16 @@ internal static class CardLayoutFinalPatch
         CardRefreshDiagnostics.Record(__instance, "editor", __originalMethod);
         CardSkinControls.UpdateLibrarySourceIndicators(__instance);
     }
+}
+
+[FeaturePatch(FeatureIds.Card)]
+[HarmonyPatch(typeof(NCard), nameof(NCard._Ready))]
+internal static class CardReadyBaselineCapturePatch
+{
+    [HarmonyPriority(Priority.First)]
+    private static void Prefix(NCard __instance) =>
+        UiInjectionGuard.Run("CardReadyBaselineCapturePatch.Prefix", () =>
+            CardSkinControls.CaptureInitialCardBaseline(__instance));
 }
 
 [FeaturePatch(FeatureIds.Card)]

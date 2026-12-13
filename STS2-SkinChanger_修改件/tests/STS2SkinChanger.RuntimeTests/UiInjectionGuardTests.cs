@@ -32,6 +32,8 @@ internal static class UiInjectionGuardTests
         "CardPipelineExceptionBoundary",
         // Guarded by CardPipelineExceptionBoundary (third-party exceptions swallowed, own exceptions bubble).
         "CardTreeReentrySkinPatch",
+        // Guarded by CardPipelineExceptionBoundary and UiInjectionGuard.Run (non-UI NCard initial baseline capture).
+        "CardReadyBaselineCapturePatch",
         // Guarded by CombatAppearanceBoundary / in-run creature, HUD & map visuals.
         "CharacterAppearanceCreatureReadyPatch",
         "InRunCharacterAppearanceRuntimePatch",

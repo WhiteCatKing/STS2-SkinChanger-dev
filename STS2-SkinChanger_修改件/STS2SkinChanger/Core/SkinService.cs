@@ -1690,6 +1690,7 @@ internal static partial class SkinService
             // Suppress and clear those writes after every activation so deselected providers
             // cannot keep controlling combat, merchant, rest-site or UI scenes indirectly.
             ManagedCharacterAssetRegistrationGuard.SuppressCurrentRegistrations();
+            STS2SkinChanger.Ui.CardSkinControls.FlushPendingDeactivationCardRefreshes();
             ScheduleRuntimeProviderPackWarm(catalog, activeProviders, reason);
             ModLog.Info(
                 $"已按{reason}将皮肤代码行为收窄到 {nextScope.Count} 个可见外观组；" +
@@ -8216,6 +8217,7 @@ internal static partial class SkinService
             ModLog.Warn("应用皮肤包的外观变体设置失败：" + exception.GetBaseException().Message);
         }
         Mark("预热/变体");
+        STS2SkinChanger.Ui.CardSkinControls.FlushPendingDeactivationCardRefreshes();
         // 把本次选中皮肤的场景排进后台预加载：进战斗/火堆时这些资源已经在缓存里，
         // 不会再出现"切场景先黑一下"的同步读盘尖峰。
         SkinPreloader.Schedule(catalog, effectiveSelections, groups);

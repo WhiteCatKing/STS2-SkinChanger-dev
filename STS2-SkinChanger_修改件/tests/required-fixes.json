@@ -1030,5 +1030,21 @@
     "tests": [
       { "suite": "Runtime", "name": "SettingsScreenEntryTogglesTests", "args": "--test-settings-screen-entry-toggles" }
     ]
+  },
+  {
+    "id": "provider-deactivation-card-cleanup",
+    "title": "NCard._Ready 记录干净原版视觉基线（UpdateVisuals 热路径零采集）；仅在停用确含 NCard/NCardHolder/NInspectCardScreen 回调的程序集时丢弃 NodePool<NCard> 空闲节点、清理树上与检视单例节点并主线程刷新恢复仍在用提供者/编辑器/异画，离树在用卡在复用或再入树时补清",
+    "since": "1.0.45.2",
+    "symbols": [
+      "CardReadyBaselineCapturePatch",
+      "CardSkinControls.CaptureInitialCardBaseline",
+      "CardSkinControls.CleanupDeactivatedProviderCards",
+      "CardSkinControls.FlushPendingDeactivationCardRefreshes",
+      "ManagedSkinModLoader.HasCardVisualBehaviorPatches",
+      "ManagedSkinModLoader.CleanupDeactivatedProviderCards"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "ProviderCardDeactivationCleanupTests", "args": "--test-provider-card-cleanup" }
+    ]
   }
 ]

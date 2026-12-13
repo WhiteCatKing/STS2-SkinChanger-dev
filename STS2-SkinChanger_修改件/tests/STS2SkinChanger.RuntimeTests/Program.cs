@@ -122,6 +122,13 @@ if (args is ["--test-settings-screen-entry-toggles"])
     return;
 }
 
+if (args is ["--test-provider-card-cleanup"])
+{
+    try { ProviderCardDeactivationCleanupTests.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); System.Environment.ExitCode = 1; }
+    return;
+}
+
 if (args is ["--test-relic-bundle-residency"])
 {
     try { RelicBundleResidencyTests.Run(); }
@@ -2050,6 +2057,7 @@ Gate.Run("FakeMerchantMultiplayerSeatTests", () => FakeMerchantMultiplayerSeatTe
 Gate.Run("NonCombatTeammateSkinAndLogConvergenceTests", () => NonCombatTeammateSkinAndLogConvergenceTests.Run());
 Gate.Run("RedHoodRoomOwnershipTests", () => RedHoodRoomOwnershipTests.Run());
 Gate.Run("AncientRuntimeImageTests", () => AncientRuntimeImageTests.Run());
+Gate.Run("ProviderCardDeactivationCleanupTests", () => ProviderCardDeactivationCleanupTests.Run());
 Console.WriteLine("Skin Changer runtime patch target tests passed.");
 Gate.Run("RequiredLibraryVisualGuardTests", () => RequiredLibraryVisualGuardTests.Run(args));
 Gate.Run("WorkshopTests", () => WorkshopTests.Run());
