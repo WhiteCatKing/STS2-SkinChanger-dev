@@ -6019,7 +6019,7 @@ internal static class ManagedSkinModLoader
         }
     }
 
-    private static void RebuildPatchedTargetWrappers(
+    internal static void RebuildPatchedTargetWrappers(
         Harmony harmony,
         IReadOnlyCollection<MethodBase>? targets,
         string scopeLabel)

@@ -478,6 +478,18 @@
     ]
   },
   {
+    "id": "half-hp-provider-isolation",
+    "title": "帝皇蟹与邪教徒按选中皮肤隔离半血换装，静态回调按参数接收目标并放行其他怪物",
+    "since": "1.0.46.1",
+    "symbols": [
+      "HalfHpCrabSkinPatch.SelectedCrabProvidesHurtResources",
+      "CultistHurtSkin.RequiresScopedHurtSkin"
+    ],
+    "tests": [
+      { "suite": "Runtime", "name": "HalfHpProviderIsolationTests", "args": "--test-half-hp-provider-isolation" }
+    ]
+  },
+  {
     "id": "deferred-dispatch-records",
     "title": "延迟回调与轮询经 DeferredDispatch 记录执行帧、连续重入告警与崩溃面包屑（高风险任务先落盘 ENTER，OstyModelPreview.FitModel 仅 ENTER 落盘，空轮询只计次数，HalfHpCrabSkinPatch 无目标 Mod 不启动重试），不改变原有排队位置与异常语义",
     "since": "mech1-step1",

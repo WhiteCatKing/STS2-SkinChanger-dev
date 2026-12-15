@@ -359,6 +359,31 @@ if (args.Length == 2 && args[0] == "--test-insatiable-gameover")
                                      method.Name == "add_TreeExiting"))
         throw new InvalidOperationException("The provider's streamed portrait cleanup was not intercepted.");
 
+    if (HarmonyLib.AccessTools.DeclaredMethod(boss, "GetPortraitPackPath", [typeof(string)]) is { } packPath)
+    {
+        var root = Path.GetDirectoryName(assembly.Location)!;
+        var pack = Directory.EnumerateFiles(Path.Combine(root, "portraits-round2"), "*.pack").First();
+        var compat = typeof(STS2SkinChanger.Core.InsatiableMonsterCompat);
+        var storedRoot = HarmonyLib.AccessTools.DeclaredField(compat, "_root");
+        var priorRoot = storedRoot.GetValue(null);
+        var harmony = new HarmonyLib.Harmony("Gurio.SkinChanger.tests.insatiable-workshop-path");
+        try
+        {
+            storedRoot.SetValue(null, root);
+            harmony.Patch(packPath, prefix: new HarmonyLib.HarmonyMethod(
+                HarmonyLib.AccessTools.DeclaredMethod(compat, "BeforeGetPortraitPackPath")));
+            var resolved = (string?)packPath.Invoke(null, [Path.GetFileNameWithoutExtension(pack)]);
+            if (!string.Equals(pack, resolved, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The provider did not resolve the pack in its installed directory.");
+            Console.WriteLine("Insatiable external portrait path passed using the installed provider DLL and pack directory.");
+        }
+        finally
+        {
+            harmony.Unpatch(packPath, HarmonyLib.HarmonyPatchType.Prefix, harmony.Id);
+            storedRoot.SetValue(null, priorRoot);
+        }
+    }
+
     Console.WriteLine("Insatiable game-over handoff passed using the installed provider DLL.");
     return;
 }
@@ -366,6 +391,12 @@ if (args.Length == 2 && args[0] == "--test-insatiable-gameover")
 if (args.Length == 3 && args[0] == "--test-cultist-isolation")
 {
     CultistSkinIsolationTests.Run(args[1], args[2]);
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--test-half-hp-provider-isolation")
+{
+    HalfHpProviderIsolationTests.Run();
     return;
 }
 
@@ -2026,6 +2057,7 @@ Gate.Run("StatefulCardArtTests", () => StatefulCardArtTests.CheckObservers());
 Gate.Run("GitHubFolderSwapTests", () => GitHubFolderSwapTests.Run());
 Gate.Run("MlmLaunchPlanSyncTests", () => MlmLaunchPlanSyncTests.Run());
 Gate.Run("DeferredDispatchTests", () => DeferredDispatchTests.Run());
+Gate.Run("HalfHpProviderIsolationTests", () => HalfHpProviderIsolationTests.Run());
 Gate.Run("TwinAssemblyBehaviorDelegationTests", () => TwinAssemblyBehaviorDelegationTests.Run());
 Gate.Run("PostReviewFixesTests", () => PostReviewFixesTests.Run());
 Gate.Run("LifecycleCharacterPresentationTests", () => LifecycleCharacterPresentationTests.Run());

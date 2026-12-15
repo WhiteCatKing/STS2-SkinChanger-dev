@@ -8,6 +8,10 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ### 1.0.46 (2026-12-14)
 
+#### 1.0.46.1 (test build)
+
+- Fixed Kaiser Crab's half-health outfit switch and an exception that interrupted the shared half-health callback for monsters. Kaiser Crab and Cultist portraits from the Workshop Monster Makeover mod now follow the active skin selection.
+
 #### 1.0.45.2 (test build)
 
 - Fixed switching away from skins that add card decorations (such as Sorasaki Hina) leaving frames, title banners, and other overlays behind in the Card Library and inspect view, or bleeding them onto other characters' cards such as Ironclad's.

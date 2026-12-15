@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Bindings.MegaSpine;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Vfx.Backgrounds;
 using STS2SkinChanger.Core;
@@ -83,7 +84,7 @@ namespace STS2SkinChanger.Ui.EmperorCrabCompat
             IEnumerable<string> loadedModTokens = null,
             bool? hasPatchType = null)
         {
-            if (hasPatchType ?? (FindType(HalfHpPatchTypeName) != null))
+            if (hasPatchType ?? (FindLegacyHalfHpPatchType() != null))
             {
                 return true;
             }
@@ -307,27 +308,28 @@ namespace STS2SkinChanger.Ui.EmperorCrabCompat
 
             try
             {
-                Type patchType = FindType(HalfHpPatchTypeName);
+                Type patchType = FindLegacyHalfHpPatchType();
                 if (patchType == null)
                 {
                     // 皮肤行为 DLL 还没被 SkinChanger 载入，等下一次重试。
                     return;
                 }
 
-                MethodInfo postfix = AccessTools.Method(patchType, "Postfix", new[] { typeof(Creature) });
-                if (postfix == null)
+                MethodInfo postfix = AccessTools.DeclaredMethod(patchType, "Postfix", new[] { typeof(Creature) });
+                if (postfix == null || !postfix.IsStatic)
                 {
                     _halfHpPrefixMissing = true;
                     GD.PrintErr("[EmperorCrabSkinFix] 找不到 MonsterHurtSpinePatch.Postfix(Creature)");
                     return;
                 }
 
-                _harmony.Patch(
-                    postfix,
-                    prefix: new HarmonyMethod(
-                        typeof(HalfHpCrabSkinPatch).GetMethod(
-                            nameof(BeforeHalfHpPostfix),
-                            BindingFlags.Static | BindingFlags.NonPublic)));
+                _harmony.Patch(postfix,
+                    prefix: new HarmonyMethod(AccessTools.DeclaredMethod(
+                        typeof(HalfHpCrabSkinPatch), nameof(BeforeHalfHpPostfix))));
+                CultistHurtSkin.InstallSharedCallbackGuard(_harmony, postfix);
+                var hpSetter = AccessTools.PropertySetter(typeof(Creature), nameof(Creature.CurrentHp));
+                if (hpSetter != null && Harmony.GetPatchInfo(hpSetter)?.Postfixes.Any(p => p.PatchMethod == postfix) == true)
+                    ManagedSkinModLoader.RebuildPatchedTargetWrappers(_harmony, [hpSetter], "怪物半血换装");
 
                 _halfHpPrefixInstalled = true;
                 StopInstallRetry();
@@ -339,62 +341,45 @@ namespace STS2SkinChanger.Ui.EmperorCrabCompat
             }
         }
 
-        private static bool BeforeHalfHpPostfix(Creature __instance)
+        private static bool BeforeHalfHpPostfix([HarmonyArgument(0)] Creature creature, MethodBase __originalMethod)
         {
+            // The author's Postfix is static. The creature is its first argument, not a receiver.
+            if (creature?.Monster is not (Crusher or Rocket) || creature.Player != null)
+            {
+                return true;
+            }
+
             try
             {
-                if (__instance.Monster is MegaCrit.Sts2.Core.Models.Monsters.DampCultist or
-                    MegaCrit.Sts2.Core.Models.Monsters.CalcifiedCultist) return false;
-
-                if (!ShouldHandle(__instance))
+                if (creature.MaxHp <= 0 || creature.IsDead || creature.CurrentHp > creature.MaxHp / 2 ||
+                    !IsHurtSkinsEnabled(__originalMethod.DeclaringType.Assembly))
                 {
                     return true;
                 }
 
-                // 不管我们这次能不能成功换装，都不能再让原补丁执行：
-                // 它固定用“基础蟹骨架 + 皮肤爆衣图集”的组合，必定贴图全丢。
-                // 换装失败时保持当前皮肤正常外观，至少不会有视觉/卡牌问题。
-                ApplySkinHalfHp(__instance);
-                return false;
+                // The author's crab branch reads a shared path even when another skin is selected.
+                if (SelectedCrabProvidesHurtResources())
+                {
+                    ApplySkinHalfHp(creature);
+                }
             }
             catch (Exception ex)
             {
                 GD.PrintErr("[EmperorCrabSkinFix] 半血爆衣处理异常，跳过原补丁：" + ex);
-                return false;
             }
+
+            return false;
         }
 
-        private static bool ShouldHandle(Creature creature)
-        {
-            if (creature == null || creature.Monster == null || creature.Player != null)
-            {
-                return false;
-            }
+        internal static bool SelectedCrabProvidesHurtResources() =>
+            SkinService.Catalog?.ProviderArchiveContainsFiles(SkinGroupId,
+                SkinService.GetDisplayedSelection(SkinGroupId), HurtDataPath, HurtAtlasPath) == true;
 
-            if (creature.MaxHp <= 0 || creature.IsDead)
-            {
-                return false;
-            }
-
-            string entry = creature.Monster.Id.Entry;
-            if (entry != "CRUSHER" && entry != "ROCKET")
-            {
-                return false;
-            }
-
-            if (creature.CurrentHp > creature.MaxHp / 2)
-            {
-                return false;
-            }
-
-            return IsHurtSkinsEnabled();
-        }
-
-        private static bool IsHurtSkinsEnabled()
+        private static bool IsHurtSkinsEnabled(Assembly assembly)
         {
             try
             {
-                Type settingsType = FindType(HalfHpSettingsTypeName);
+                Type settingsType = assembly.GetType(HalfHpSettingsTypeName, false, false);
                 FieldInfo field = settingsType?.GetField(
                     "EnableHurtSkins",
                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
@@ -701,13 +686,19 @@ namespace STS2SkinChanger.Ui.EmperorCrabCompat
             return null;
         }
 
-        private static Type FindType(string fullName)
+        private static Type FindLegacyHalfHpPatchType()
         {
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
+                var name = assembly.GetName().Name;
+                if (!IsTargetModToken(name) && !string.Equals(name, "HalfHealthSkin", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 try
                 {
-                    Type type = assembly.GetType(fullName, false, false);
+                    Type type = assembly.GetType(HalfHpPatchTypeName, false, false);
                     if (type != null)
                     {
                         return type;

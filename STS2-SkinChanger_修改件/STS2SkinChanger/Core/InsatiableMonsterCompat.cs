@@ -18,6 +18,7 @@ namespace STS2SkinChanger.Core;
 internal static class InsatiableMonsterCompat
 {
     private const string ProviderId = "InsatiableIdleTest";
+    private const string CrabGroupId = "kaiser_crab";
     private const string LinkedPortrait = "InsatiableLinkedDecimillipede";
     private static readonly Harmony Patcher = new(Entry.ModId + ".insatiable-monsters");
     private static string? _root;
@@ -37,7 +38,7 @@ internal static class InsatiableMonsterCompat
 
     internal static void Prepare(Mod mod)
     {
-        if (_ready != null) return;
+        if (_ready != null || !Matches(mod.manifest?.id) || mod.state != ModLoadState.Loaded) return;
         try
         {
             var assembly = mod.assemblies.FirstOrDefault(candidate => Matches(candidate.GetName().Name));
@@ -51,9 +52,10 @@ internal static class InsatiableMonsterCompat
             if (ready == null || mount == null || linked == null || crab == null || portrait == null)
                 throw new MissingMethodException("未找到怪物娘化的立绘入口。");
 
+            var packPath = AccessTools.DeclaredMethod(boss, "GetPortraitPackPath", [typeof(string)]);
             var frame = AccessTools.Constructor(AccessTools.Inner(boss, "FrameStream"), [portrait]);
             var layers = AccessTools.Constructor(AccessTools.Inner(boss, "LayeredClip"), [typeof(AnimatedSprite2D), portrait]);
-            if (frame == null || layers == null)
+            if (packPath == null && (frame == null || layers == null))
                 throw new MissingMethodException("未找到怪物娘化的资源读取入口。");
 
             _root = Path.GetFullPath(mod.path);
@@ -70,9 +72,26 @@ internal static class InsatiableMonsterCompat
                 Patcher.Patch(getPortrait, postfix: new HarmonyMethod(
                     AccessTools.DeclaredMethod(typeof(InsatiableMonsterCompat), nameof(SupplyPreviewPortrait))
                         .MakeGenericMethod(getPortrait.ReturnType)));
-            var route = new HarmonyMethod(typeof(InsatiableMonsterCompat), nameof(RoutePackPath));
-            Patcher.Patch(frame, transpiler: route);
-            Patcher.Patch(layers, transpiler: route);
+            if (packPath != null)
+            {
+                Patcher.Patch(packPath, prefix: new HarmonyMethod(
+                    typeof(InsatiableMonsterCompat), nameof(BeforeGetPortraitPackPath)));
+            }
+            else
+            {
+                var route = new HarmonyMethod(typeof(InsatiableMonsterCompat), nameof(RoutePackPath));
+                Patcher.Patch(frame, transpiler: route);
+                Patcher.Patch(layers, transpiler: route);
+            }
+
+            var readyTargets = new[]
+            {
+                (Target: AccessTools.Method(typeof(NCreature), "_Ready"), Callback: ready),
+                (Target: AccessTools.Method(typeof(NKaiserCrabBossBackground), "_Ready"), Callback: crab)
+            }.Where(pair => pair.Target != null &&
+                Harmony.GetPatchInfo(pair.Target)?.Postfixes.Any(patch => patch.PatchMethod == pair.Callback) == true)
+                .Select(pair => (MethodBase)pair.Target).ToArray();
+            ManagedSkinModLoader.RebuildPatchedTargetWrappers(Patcher, readyTargets, "怪物娘化立绘");
             _crabReady = crab;
             _ready = ready;
             var streamed = AccessTools.DeclaredMethod(boss, "AddStreamedPortrait");
@@ -163,7 +182,7 @@ internal static class InsatiableMonsterCompat
 
             if (creature.GetParent() is NBestiaryLayoutKaiserCrab layout)
             {
-                if (!layout.GetCreatures().Contains(creature) ||
+                if (!IsSelected(CrabGroupId) || !layout.GetCreatures().Contains(creature) ||
                     layout.GetNodeOrNull<NKaiserCrabBossBackground>("%KaiserCrab") is not { } background ||
                     background.GetNodeOrNull<Timer>(CrabTimer) is not { } bodyTimer)
                 {
@@ -218,6 +237,8 @@ internal static class InsatiableMonsterCompat
     {
         var monster = __0.Entity?.Monster;
         if (monster == null || SkinService.Catalog == null) return false;
+        if (monster is Rocket or Crusher) return IsSelected(CrabGroupId);
+        if (CultistHurtSkin.GetGroup(monster) is { } cultistGroup) return IsSelected(cultistGroup);
         var group = ContextualSkinControls.FindGroup(monster.Id.Entry, monster.GetType().Name);
         return group != null && IsSelected(group.Id);
     }
@@ -236,7 +257,7 @@ internal static class InsatiableMonsterCompat
 
     internal static void ReplayBestiaryCrabBody(NKaiserCrabBossBackground background, NCreature? creature)
     {
-        if (_crabReady == null || !IsSelected("kaiser_crab")) return;
+        if (_crabReady == null || !IsSelected(CrabGroupId)) return;
         _crabReady.Invoke(null, [background]);
 
         if (background.GetNodeOrNull<Timer>(CrabTimer) is { } timer &&
@@ -254,7 +275,7 @@ internal static class InsatiableMonsterCompat
             timer.Timeout += RestoreNativeTint;
         }
 
-        if (creature == null) return;
+        if (creature?.Entity?.Monster is not (Rocket or Crusher)) return;
         var slots = _crabSlotOffsets ??= ReadCrabCombatSlots();
         var offset = creature.Entity.Monster is Crusher ? slots.Crusher : slots.Rocket;
         creature.GlobalPosition = background.ToGlobal(offset);
@@ -285,7 +306,7 @@ internal static class InsatiableMonsterCompat
     private static bool BeforeCrab(NKaiserCrabBossBackground __0, out Node? __state)
     {
         __state = null;
-        if (!IsSelected("kaiser_crab") || __0.GetNodeOrNull<Timer>(CrabTimer) != null) return false;
+        if (!IsSelected(CrabGroupId) || __0.GetNodeOrNull<Timer>(CrabTimer) != null) return false;
         __state = __0.GetChildCount() == 0 ? __0 : __0.GetChild(-1);
         return true;
     }
@@ -302,9 +323,9 @@ internal static class InsatiableMonsterCompat
         if (_crabReady == null || NCombatRoom.Instance is not { } room) return;
         try
         {
+            var selected = IsSelected(CrabGroupId);
             foreach (var background in room.FindChildren("*", "", true, false).OfType<NKaiserCrabBossBackground>())
             {
-                var selected = IsSelected("kaiser_crab");
                 var timer = background.GetNodeOrNull<Timer>(CrabTimer);
                 if (timer == null)
                 {
@@ -346,6 +367,12 @@ internal static class InsatiableMonsterCompat
         Matches(SkinService.Catalog?.ResolveGroupVisualProviderId(
             groupId, SkinService.GetDisplayedSelection(groupId)));
 
+    private static bool BeforeGetPortraitPackPath(string __0, ref string __result)
+    {
+        __result = GetPackPath(__0 + ".pack");
+        return false;
+    }
+
     private static IEnumerable<CodeInstruction> RoutePackPath(IEnumerable<CodeInstruction> instructions)
     {
         var combine = AccessTools.Method(typeof(Path), nameof(Path.Combine), [typeof(ReadOnlySpan<string>)]);
@@ -357,9 +384,11 @@ internal static class InsatiableMonsterCompat
         }
     }
 
-    private static string ResolvePackPath(ReadOnlySpan<string> parts) =>
+    private static string ResolvePackPath(ReadOnlySpan<string> parts) => GetPackPath(parts[^1]);
+
+    private static string GetPackPath(string fileName) =>
         Path.Combine(_root ?? throw new InvalidOperationException("怪物娘化目录尚未登记。"),
-            "portraits-round2", Path.GetFileName(parts[^1]));
+            "portraits-round2", Path.GetFileName(fileName));
 
     internal static void Replay(NCreature creature)
     {

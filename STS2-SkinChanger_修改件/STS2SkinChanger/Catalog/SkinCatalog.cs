@@ -2314,6 +2314,12 @@ internal sealed partial class SkinCatalog : IDisposable
             .ToArray();
     }
 
+    internal bool ProviderArchiveContainsFiles(
+        string groupId, string optionId, string firstPath, string secondPath) =>
+        TryGetVisualProviderId(groupId, optionId, out var providerId) &&
+        _cosmeticIndexes.Any(index => index.Mod.Id.Equals(providerId, StringComparison.OrdinalIgnoreCase) &&
+            index.Archive.Contains(firstPath) && index.Archive.Contains(secondPath));
+
     public IReadOnlyList<string> GetRuntimeProviderGroups(string optionId)
     {
         var providerId = ResolveVisualProviderId(optionId);

@@ -1,7 +1,9 @@
+using System.Reflection;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Bindings.MegaSpine;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
@@ -20,6 +22,45 @@ internal static class CultistHurtSkin
     internal static bool IsIndividualGroup(string groupId) =>
         groupId is "damp_cultist" or "calcified_cultist";
 
+    internal static void InstallSharedCallbackGuard(Harmony harmony, MethodInfo callback) =>
+        harmony.Patch(callback, prefix: new HarmonyMethod(
+            AccessTools.DeclaredMethod(typeof(CultistHurtSkin), nameof(BeforeSharedHalfHpPostfix))));
+
+    private static bool BeforeSharedHalfHpPostfix([HarmonyArgument(0)] Creature? creature)
+    {
+        var groupId = GetGroup(creature?.Monster);
+        if (groupId == null) return true;
+
+        // Both cultists read the same legacy path. Stop that shared write if one owns the
+        // split hurt skin or the target is displaying an Insatiable streamed portrait.
+        var other = groupId == "damp_cultist" ? "calcified_cultist" : "damp_cultist";
+        try
+        {
+            return !RequiresScopedHurtSkin(SelectedProvider(groupId), SelectedProvider(other));
+        }
+        catch (Exception error)
+        {
+            CombatAppearanceBoundary.Warn("Cultist half-HP callback routing", error);
+            return true;
+        }
+    }
+
+    internal static bool RequiresScopedHurtSkin(string? selected, string? other) =>
+        InsatiableMonsterCompat.Matches(selected) || IsHurtProvider(selected) || IsHurtProvider(other);
+
+    internal static string? GetGroup(MonsterModel? monster) => monster switch
+    {
+        DampCultist => "damp_cultist",
+        CalcifiedCultist => "calcified_cultist",
+        _ => null
+    };
+
+    private static string? SelectedProvider(string groupId) =>
+        SkinService.Catalog?.ResolveGroupVisualProviderId(groupId, SkinService.GetDisplayedSelection(groupId));
+
+    private static bool IsHurtProvider(string? provider) =>
+        string.Equals(provider, HurtProvider, StringComparison.OrdinalIgnoreCase);
+
     [HarmonyPriority(Priority.Last)]
     private static void Postfix(Creature __instance)
     {
@@ -31,12 +72,7 @@ internal static class CultistHurtSkin
     internal static void Refresh(NCreature creature)
     {
         var entity = creature.Entity;
-        var groupId = entity.Monster switch
-        {
-            DampCultist => "damp_cultist",
-            CalcifiedCultist => "calcified_cultist",
-            _ => null
-        };
+        var groupId = GetGroup(entity.Monster);
         if (groupId == null || entity.IsDead || entity.MaxHp <= 0 || entity.CurrentHp > entity.MaxHp / 2)
             return;
 
@@ -45,9 +81,7 @@ internal static class CultistHurtSkin
             var visuals = creature.Visuals;
             if (visuals?.SpineBody is not { } spine || visuals.HasMeta(AppliedMeta)) return;
 
-            var selection = SkinService.GetDisplayedSelection(groupId);
-            var provider = SkinService.Catalog?.ResolveGroupVisualProviderId(groupId, selection);
-            if (!string.Equals(provider, HurtProvider, StringComparison.OrdinalIgnoreCase) ||
+            if (!IsHurtProvider(SelectedProvider(groupId)) ||
                 !SkinService.SelectedSkinProvidesResource(groupId, HurtResource)) return;
 
             var data = SkinService.GetOrLoadRuntimeResource(groupId, HurtResource, includeProviderDependencies: true);
