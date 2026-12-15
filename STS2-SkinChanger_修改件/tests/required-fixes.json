@@ -399,7 +399,7 @@
   },
   {
     "id": "load-order-risk-notice",
-    "title": "提前加载危险提供者每次启动提醒，检测到 LoadOrderManager 时仅提示不自动移动",
+    "title": "只要有皮肤 Mod 排在切换器前面每次启动都提醒（不列名单只写数量），检测到 LoadOrderManager 时仅提示不自动移动",
     "since": "1.0.36.106",
     "symbols": [
       "LoadOrderRiskDetector",

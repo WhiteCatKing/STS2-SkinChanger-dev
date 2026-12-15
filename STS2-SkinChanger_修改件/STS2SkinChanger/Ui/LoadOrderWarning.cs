@@ -1,3 +1,4 @@
+using System.Globalization;
 using HarmonyLib;
 using Godot;
 using MegaCrit.Sts2.Core.Helpers;
@@ -28,6 +29,8 @@ internal static class LoadOrderWarningController
     internal static bool IsShowingOrPending => _pending || _showingPopup;
     internal static bool IsRestartRequested => _restartRequested;
 
+    internal delegate bool AutoMoveAttempt(IReadOnlyList<Mod> providersAboveSelf, out string? errorMessage);
+
     public static void Schedule()
     {
         if (_shownThisSession)
@@ -39,12 +42,17 @@ internal static class LoadOrderWarningController
         var previousOrder = SkinService.GetLastKnownSkinProviderOrder();
         var providersAboveSelf = ManagedSkinModLoader.SkinProvidersBeforeSelf;
         var hasExternalManager = LoadOrderRiskDetector.IsExternalLoadOrderManagerLoaded(ModManager.Mods);
-        var dangerousProviders = LoadOrderRiskDetector.DetectDangerousProviders(
-            providersAboveSelf,
-            SkinService.Catalog);
-        if (dangerousProviders.Count > 0)
+        IReadOnlyList<DangerousLoadOrderProvider> dangerousProviders = [];
+        if (providersAboveSelf.Count > 0)
         {
-            ModLog.Warn(LoadOrderRiskDetector.FormatRiskLogLine(dangerousProviders));
+            ModLog.Info(LoadOrderRiskDetector.FormatProvidersAboveSelfLogLine(providersAboveSelf));
+            dangerousProviders = LoadOrderRiskDetector.DetectDangerousProviders(
+                providersAboveSelf,
+                SkinService.Catalog);
+            if (dangerousProviders.Count > 0)
+            {
+                ModLog.Warn(LoadOrderRiskDetector.FormatRiskLogLine(dangerousProviders));
+            }
         }
 
         var isFirstInstall = previousOrder == null && !SkinService.HasLoadOrderHistory();
@@ -53,28 +61,6 @@ internal static class LoadOrderWarningController
         var orderChanged = previousOrder != null &&
                            !isLegacySnapshot &&
                            !currentOrder.SequenceEqual(previousOrder, StringComparer.OrdinalIgnoreCase);
-
-        if (dangerousProviders.Count == 0)
-        {
-            if (isUpgradeBaseline)
-            {
-                // Upgraded from a build that did not store an order snapshot. There is nothing to
-                // compare against, so treat this launch as the baseline and stay silent; the next
-                // launch can then honour the AND condition (order changed AND provider before us).
-                SkinService.SetLastKnownSkinProviderOrder(currentOrder);
-                ModLog.Info("已记录当前 Mod 顺序快照（没有上一次快照，不弹出加载顺序询问）。");
-                return;
-            }
-
-            if (isLegacySnapshot)
-            {
-                // Snapshot written by the previous build stored every skin provider including self.
-                // Migrate it to the new "providers above self only" format without prompting.
-                SkinService.SetLastKnownSkinProviderOrder(currentOrder);
-                ModLog.Info("已迁移旧版加载顺序快照为“本 Mod 之前的提供者”格式，不弹出询问。");
-                return;
-            }
-        }
 
         var shouldShowWarning = SkinService.ShouldShowLoadOrderWarning(
             ManagedSkinModLoader.IsBeforeAllSkinProviders);
@@ -97,31 +83,74 @@ internal static class LoadOrderWarningController
             return;
         }
 
-        if (plan.ShouldAutoMove)
+        var (effectivePlan, snapshotToSave) = PreparePlanForDisplay(
+            plan,
+            providersAboveSelf,
+            currentOrder,
+            TryAutoMoveFirstInstall);
+        if (snapshotToSave != null)
         {
-            if (!TryAutoMoveFirstInstall(providersAboveSelf))
-            {
-                return;
-            }
-
-            SkinService.SetLastKnownSkinProviderOrder([]);
-        }
-        else if (plan.SaveSnapshotOnSchedule)
-        {
-            SkinService.SetLastKnownSkinProviderOrder(currentOrder);
+            SkinService.SetLastKnownSkinProviderOrder(snapshotToSave);
         }
 
-        _pendingPlan = plan;
+        _pendingPlan = effectivePlan;
         _reorderTargets = providersAboveSelf.ToArray();
         _pending = true;
-        ModLog.Info(DescribeScheduledPlan(plan, hasExternalManager));
+        ModLog.Info(DescribeScheduledPlan(effectivePlan, hasExternalManager));
         TryShow();
     }
 
-    private static bool TryAutoMoveFirstInstall(IReadOnlyList<Mod> providersAboveSelf)
+    internal static (LoadOrderPromptPlan EffectivePlan, string[]? SnapshotToSave) PreparePlanForDisplay(
+        LoadOrderPromptPlan plan,
+        IReadOnlyList<Mod> providersAboveSelf,
+        string[] currentOrder,
+        AutoMoveAttempt tryAutoMove)
+    {
+        if (plan.ShouldAutoMove)
+        {
+            if (tryAutoMove(providersAboveSelf, out var errorMessage))
+            {
+                return (plan, []);
+            }
+
+            var fallbackPlan = LoadOrderRiskDetector.ResolveAutoMoveFailureFallbackPlan(
+                providersAboveSelf,
+                errorMessage);
+            return (fallbackPlan, currentOrder);
+        }
+
+        return (plan, plan.SaveSnapshotOnSchedule ? currentOrder : null);
+    }
+
+    internal static LoadOrderPromptPlan? TryApplyPlayerRequestedReorder(
+        IReadOnlyList<Mod> reorderTargets,
+        Action<string[]> moveSelfBeforeSkinProviders,
+        Action saveEmptySnapshot)
+    {
+        try
+        {
+            moveSelfBeforeSkinProviders(reorderTargets
+                .Select(mod => mod.manifest?.id ?? string.Empty)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .ToArray());
+            saveEmptySnapshot();
+            return null;
+        }
+        catch (Exception exception)
+        {
+            var errorMessage = exception.GetBaseException().Message;
+            ModLog.Error("按玩家请求调整皮肤 Mod 加载顺序失败：" + errorMessage);
+            return LoadOrderRiskDetector.ResolveAutoMoveFailureFallbackPlan(reorderTargets, errorMessage);
+        }
+    }
+
+    private static bool TryAutoMoveFirstInstall(
+        IReadOnlyList<Mod> providersAboveSelf,
+        out string? errorMessage)
     {
         if (_autoReorderedThisSession)
         {
+            errorMessage = null;
             return true;
         }
 
@@ -132,36 +161,31 @@ internal static class LoadOrderWarningController
                 .Where(id => !string.IsNullOrWhiteSpace(id))
                 .ToArray());
             _autoReorderedThisSession = true;
+            errorMessage = null;
             ModLog.Info(
-                "已自动将皮肤切换器-Skin Changer 移到未手动上移的皮肤 Mod 之前；需要重启游戏后才能开始接管。");
+                "已自动将皮肤切换器-Skin Changer 移到排在前面的皮肤 Mod 之前；需要重启游戏后才能开始接管。");
             return true;
         }
         catch (Exception exception)
         {
-            ModLog.Error("自动调整皮肤 Mod 加载顺序失败：" + exception.GetBaseException().Message);
+            errorMessage = exception.GetBaseException().Message;
+            ModLog.Error("自动调整皮肤 Mod 加载顺序失败：" + errorMessage);
             return false;
         }
     }
 
-    private static string DescribeScheduledPlan(LoadOrderPromptPlan plan, bool hasExternalManager)
-    {
-        var names = string.Join("、", plan.ListedProviders.Select(LoadOrderRiskDetector.GetDisplayName));
-        return plan.Kind switch
+    private static string DescribeScheduledPlan(LoadOrderPromptPlan plan, bool hasExternalManager) =>
+        plan.Kind switch
         {
             LoadOrderPromptKind.FirstInstallAutoMoved =>
-                "已准备显示首次安装的加载顺序提示。",
-            LoadOrderPromptKind.FirstInstallRiskAutoMoved =>
-                "已自动调整首次安装顺序，准备显示提前加载危险提供者的重启提示：" + names,
-            LoadOrderPromptKind.RiskChoice =>
-                "检测到提前加载的危险皮肤提供者，准备弹出风险提示：" + names,
-            LoadOrderPromptKind.RiskWithExternalManager =>
-                "检测到 LoadOrderManager 且存在提前加载的危险皮肤提供者，准备显示手动调整提示（不自动移动）：" + names,
-            LoadOrderPromptKind.OrderWithExternalManager =>
-                "检测到 LoadOrderManager 且有皮肤提供者排在本 Mod 前面，准备显示手动调整提示（不自动移动）：" + names,
+                $"已自动调整首次安装顺序（前置皮肤={plan.ProviderCount}），准备显示重启提示。",
+            LoadOrderPromptKind.ManualWithExternalManager =>
+                $"检测到 LoadOrderManager 且有 {plan.ProviderCount} 个皮肤 Mod 排在本 Mod 前面，准备显示手动调整提示（不自动移动）。",
+            LoadOrderPromptKind.AutoMoveFailedManual =>
+                $"自动调整皮肤 Mod 顺序失败（前置皮肤={plan.ProviderCount}），已退回手动调整提示。",
             _ =>
-                $"检测到皮肤 Mod 排序变更且位于本 Mod 之前（LoadOrderManager={hasExternalManager}），准备询问是否移动本 Mod：{names}"
+                $"检测到 {plan.ProviderCount} 个皮肤 Mod 排在本 Mod 之前（LoadOrderManager={hasExternalManager}），准备显示加载顺序提醒。"
         };
-    }
 
     // Only the providers currently above SkinChanger matter. Ordering changes after SkinChanger
     // (or among unrelated mods) must not trigger the prompt; comparing the full mod list was
@@ -197,6 +221,7 @@ internal static class LoadOrderWarningController
 
     private static async Task ShowWarning(NModalContainer container, LoadOrderPromptPlan plan)
     {
+        var scheduleFallbackPopup = false;
         try
         {
             var popup = NGenericPopup.Create();
@@ -241,12 +266,12 @@ internal static class LoadOrderWarningController
             _shownThisSession = true;
             ModLog.Info(plan.Kind switch
             {
-                LoadOrderPromptKind.RiskChoice or LoadOrderPromptKind.RiskWithExternalManager =>
-                    "已显示提前加载危险皮肤提供者的风险提示框。",
-                LoadOrderPromptKind.OrderWithExternalManager =>
+                LoadOrderPromptKind.ManualWithExternalManager =>
                     "已显示 LoadOrderManager 加载顺序手动调整提示框。",
-                LoadOrderPromptKind.OrderChangedChoice =>
-                    "已显示“是否将本 Mod 移到前面”的加载顺序询问框。",
+                LoadOrderPromptKind.AutoMoveFailedManual =>
+                    "已显示自动排序失败的手动调整提示框。",
+                LoadOrderPromptKind.OrderChoice =>
+                    "已显示“重启并自动排序 / 先不了”加载顺序提示框。",
                 _ =>
                     "已显示需要重启才能生效的加载顺序提示框。"
             });
@@ -262,41 +287,46 @@ internal static class LoadOrderWarningController
             {
                 if (!confirmed)
                 {
-                    if (plan.SaveSnapshotOnDecline)
-                    {
-                        // Save the current order so the same unchanged non-risky order does not prompt again.
-                        SkinService.SetLastKnownSkinProviderOrder(BuildOrderSnapshot());
-                    }
-
-                    ModLog.Info("玩家选择“先不了”，保留当前 Mod 顺序。");
+                    ModLog.Info("玩家选择“先不了”，保留当前 Mod 顺序（排好前下次启动仍会提醒）。");
                     return;
                 }
 
-                try
+                var fallbackPlan = TryApplyPlayerRequestedReorder(
+                    _reorderTargets,
+                    MoveSelfBeforeSkinProviders,
+                    static () => SkinService.SetLastKnownSkinProviderOrder([]));
+                if (fallbackPlan != null)
                 {
-                    MoveSelfBeforeSkinProviders(_reorderTargets
-                        .Select(mod => mod.manifest?.id ?? string.Empty)
-                        .Where(id => !string.IsNullOrWhiteSpace(id))
-                        .ToArray());
-                    SkinService.SetLastKnownSkinProviderOrder([]);
-                }
-                catch (Exception exception)
-                {
-                    ModLog.Error("按玩家请求调整皮肤 Mod 加载顺序失败：" + exception.GetBaseException().Message);
-                    verticalPopup.SetText(
-                        ModLocalization.Get(ModText.LoadOrderTitle),
-                        ModLocalization.Get(ModText.LoadOrderFailure) + "\n\n" +
-                        exception.GetBaseException().Message);
+                    _pendingPlan = fallbackPlan;
+                    _pending = true;
+                    _shownThisSession = false;
+                    scheduleFallbackPopup = true;
                     return;
                 }
 
-                RestartGame(verticalPopup);
+                if (!RestartGame(verticalPopup, out var restartError))
+                {
+                    _pendingPlan = LoadOrderRiskDetector.ResolveAutoMoveFailureFallbackPlan(
+                        _reorderTargets,
+                        restartError);
+                    _pending = true;
+                    _shownThisSession = false;
+                    scheduleFallbackPopup = true;
+                }
                 return;
             }
 
             if (confirmed)
             {
-                RestartGame(verticalPopup);
+                if (!RestartGame(verticalPopup, out var restartError))
+                {
+                    _pendingPlan = LoadOrderRiskDetector.ResolveAutoMoveFailureFallbackPlan(
+                        _reorderTargets,
+                        restartError);
+                    _pending = true;
+                    _shownThisSession = false;
+                    scheduleFallbackPopup = true;
+                }
             }
             else
             {
@@ -315,13 +345,31 @@ internal static class LoadOrderWarningController
         finally
         {
             _showingPopup = false;
-            if (!_restartRequested)
+            if (scheduleFallbackPopup)
+            {
+                ScheduleTryShowFallbackAfterClose();
+            }
+            else if (!_restartRequested)
             {
                 UiInjectionGuard.Run(
                     "MixedCardArtDirectoryNotice.ScheduleTryShowAfterClose.AfterLoadOrder",
                     MixedCardArtDirectoryNotice.ScheduleTryShowAfterClose);
             }
         }
+    }
+
+    private static void ScheduleTryShowFallbackAfterClose()
+    {
+        // [延迟调度] 原触发时机：ShowWarning 内玩家请求自动排序或重启失败后触发退回提示；
+        // 最早可执行帧：本帧末 idle/下一帧（当前确认弹窗关闭与 OpenModal 清空后）；
+        // 顺序依赖：需等原确认弹窗销毁、NModalContainer.OpenModal 释放，再显示退回的单个「知道了」手动调整提示；
+        // 能否合并：可合并（TryShow 内部经 _pending / _shownThisSession 幂等防重）；
+        // 重试上限：无自动重试循环（单次触发即止）；
+        // 取消条件：已请求重启（_restartRequested）、无待显示退回计划（_pendingPlan == null）或本会话已展示。
+        DeferredDispatch.CallDeferred(
+            "LoadOrderWarningController.TryShowFallbackAfterClose",
+            (object?)NModalContainer.Instance ?? "main_menu",
+            static () => UiInjectionGuard.Run("LoadOrderWarningController.TryShow.Fallback", TryShow));
     }
 
     internal static string BuildPromptMessage(LoadOrderPromptPlan plan)
@@ -331,46 +379,78 @@ internal static class LoadOrderWarningController
             return string.Empty;
         }
 
-        var providers = plan.ListedProviders
-            .Select(LoadOrderRiskDetector.GetDisplayName)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.CurrentCultureIgnoreCase)
-            .Select(name => "• " + EscapeBbCode(name))
-            .ToArray();
-        return ModLocalization.Get(messageKey)
-            .Replace("{0}", string.Join("\n", providers), StringComparison.Ordinal);
+        var message = ModLocalization.Get(messageKey)
+            .Replace("{0}", plan.ProviderCount.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Trim();
+        if (!string.IsNullOrWhiteSpace(plan.FailureDetail))
+        {
+            message += "\n\n" + EscapeBbCode(plan.FailureDetail.Trim());
+        }
+
+        return message;
     }
 
-    private static void RestartGame(NVerticalPopup popup)
+    private static bool RestartGame(NVerticalPopup popup, out string? errorMessage)
+    {
+        if (TryRequestRestart(
+                static value => OS.SetRestartOnExit(value),
+                () =>
+                {
+                    popup.QueueFree();
+                    Callable.From(() =>
+                    {
+                        if (NGame.Instance != null)
+                        {
+                            NGame.Instance.Quit();
+                        }
+                        else
+                        {
+                            (Engine.GetMainLoop() as SceneTree)?.Quit();
+                        }
+                    }).CallDeferred();
+                },
+                out errorMessage))
+        {
+            _restartRequested = true;
+            return true;
+        }
+
+        _restartRequested = false;
+        return false;
+    }
+
+    internal static bool TryRequestRestart(
+        Action<bool> setRestartOnExit,
+        Action scheduleQuit,
+        out string? errorMessage)
     {
         try
         {
             // Let Godot relaunch the same exported project after the game's normal shutdown
             // path completes. This is supported by both game versions and avoids depending on
             // PowerShell (which also made the button unusable on macOS).
-            OS.SetRestartOnExit(true);
+            setRestartOnExit(true);
             _restartRequested = true;
+            errorMessage = null;
             ModLog.Info("玩家选择“重启”，正在重启游戏以应用新的 Mod 加载顺序。");
-            popup.QueueFree();
-            Callable.From(() =>
-            {
-                if (NGame.Instance != null)
-                {
-                    NGame.Instance.Quit();
-                }
-                else
-                {
-                    (Engine.GetMainLoop() as SceneTree)?.Quit();
-                }
-            }).CallDeferred();
+            scheduleQuit();
+            return true;
         }
         catch (Exception exception)
         {
-            ModLog.Error("按玩家请求重启游戏失败：" + exception.GetBaseException().Message);
-            popup.SetText(
-                ModLocalization.Get(ModText.LoadOrderTitle),
-                ModLocalization.Get(ModText.LoadOrderFailure) + "\n\n" +
-                exception.GetBaseException().Message);
+            _restartRequested = false;
+            try
+            {
+                setRestartOnExit(false);
+            }
+            catch (Exception revertException)
+            {
+                ModLog.Warn("撤销 OS.SetRestartOnExit 失败：" + revertException.GetBaseException().Message);
+            }
+
+            errorMessage = exception.GetBaseException().Message;
+            ModLog.Error("按玩家请求重启游戏失败：" + errorMessage);
+            return false;
         }
     }
 
@@ -380,8 +460,11 @@ internal static class LoadOrderWarningController
         .Replace('\r', ' ')
         .Replace('\n', ' ');
 
-    internal static bool ShouldPromptForOrderChange(bool orderChanged, int providersAboveCount) =>
-        orderChanged && providersAboveCount > 0;
+    internal static bool ShouldPromptForOrderChange(bool orderChanged, int providersAboveCount)
+    {
+        _ = orderChanged;
+        return providersAboveCount > 0;
+    }
 
     private static void MoveSelfBeforeSkinProviders(string[] actionableProviderIds)
     {

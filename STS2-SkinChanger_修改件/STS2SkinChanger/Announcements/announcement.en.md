@@ -8,6 +8,10 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ### 1.0.46 (2026-12-14)
 
+#### 1.0.46.4 (test build)
+
+- The load order reminder now appears on every launch whenever any skin mod loads before Skin Changer, until the order is fixed, and no longer lists the individual mods. Without Load Order Manager you can restart and reorder automatically in one click; with Load Order Manager, please adjust the order there yourself.
+
 #### 1.0.46.1 (test build)
 
 - Fixed Kaiser Crab's half-health outfit switch and an exception that interrupted the shared half-health callback for monsters. Kaiser Crab and Cultist portraits from the Workshop Monster Makeover mod now follow the active skin selection.

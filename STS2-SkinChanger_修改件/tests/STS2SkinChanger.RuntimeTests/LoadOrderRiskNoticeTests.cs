@@ -272,109 +272,286 @@ internal static class LoadOrderRiskNoticeTests
 
     private static void CheckPromptPlanMatrix()
     {
-        var riskyMod = MakeMod("AI_silent_NSFW_MOD", "AI_silent_NSFW_MOD");
-        var safeMod = MakeMod("SafeSkin", "SafeSkin");
-        var dangerous = new[]
+        var log = AuditLogSilencer.Install();
+        try
         {
-            new DangerousLoadOrderProvider(riskyMod, "AI_silent_NSFW_MOD", LoadOrderRiskReasons.CardPatch)
-        };
+            var riskyMod = MakeMod("AI_silent_NSFW_MOD", "AI_silent_NSFW_MOD");
+            var safeMod = MakeMod("Merchant2CuteII", "Merchant2CuteII");
+            var secondMod = MakeMod("AnotherSkin", "又一个皮肤包");
+            var dangerous = new[]
+            {
+                new DangerousLoadOrderProvider(riskyMod, "AI_silent_NSFW_MOD", LoadOrderRiskReasons.CardPatch)
+            };
 
-        // 1. 危险包 + 排序未变 + 无 LoadOrderManager：每次启动仍必须弹风险提示，给优先并重启。
-        var riskUnchanged = LoadOrderRiskDetector.ResolvePromptPlan(
-            hasExternalLoadOrderManager: false,
-            isFirstInstall: false,
-            isUpgradeBaselineOrLegacySnapshot: false,
-            orderChanged: false,
-            shouldShowWarning: true,
-            providersAboveSelf: [riskyMod, safeMod],
-            dangerousProviders: dangerous);
-        Require(riskUnchanged.Kind == LoadOrderPromptKind.RiskChoice &&
-                riskUnchanged.MessageKey == ModText.LoadOrderRiskMessage &&
-                riskUnchanged.ShowRestartButton &&
-                !riskUnchanged.ShouldAutoMove &&
-                !riskUnchanged.SaveSnapshotOnDecline &&
-                riskUnchanged.ListedProviders.SequenceEqual([riskyMod]),
-            "有危险包且未装 LoadOrderManager 时，即便排序未变也必须每次启动提醒并提供重启按钮。");
+            // 1. 仅有一个非危险皮肤包排在前面：装/不装 Load Order Manager 都要弹；装了时不给重启按钮、不自动挪。
+            var nonRiskWithoutManager = LoadOrderRiskDetector.ResolvePromptPlan(
+                hasExternalLoadOrderManager: false,
+                isFirstInstall: false,
+                isUpgradeBaselineOrLegacySnapshot: false,
+                orderChanged: false,
+                shouldShowWarning: true,
+                providersAboveSelf: [safeMod],
+                dangerousProviders: []);
+            Require(nonRiskWithoutManager.Kind == LoadOrderPromptKind.OrderChoice &&
+                    nonRiskWithoutManager.MessageKey == ModText.LoadOrderChoiceMessage &&
+                    nonRiskWithoutManager.ProviderCount == 1 &&
+                    nonRiskWithoutManager.ShowRestartButton &&
+                    !nonRiskWithoutManager.ShouldAutoMove,
+                "前面只有一个非危险皮肤包且未装 Load Order Manager 时，必须弹出「重启并自动排序 / 先不了」。");
 
-        // 2. 危险包 + 排序未变 + 有 LoadOrderManager：每次启动提醒，不自动移动、不给优先并重启，只给知道了。
-        var riskWithManager = LoadOrderRiskDetector.ResolvePromptPlan(
-            hasExternalLoadOrderManager: true,
-            isFirstInstall: false,
-            isUpgradeBaselineOrLegacySnapshot: false,
-            orderChanged: false,
-            shouldShowWarning: true,
-            providersAboveSelf: [riskyMod, safeMod],
-            dangerousProviders: dangerous);
-        Require(riskWithManager.Kind == LoadOrderPromptKind.RiskWithExternalManager &&
-                riskWithManager.MessageKey == ModText.LoadOrderRiskWithManagerMessage &&
-                !riskWithManager.ShowRestartButton &&
-                !riskWithManager.ShouldAutoMove &&
-                riskWithManager.ListedProviders.SequenceEqual([riskyMod]),
-            "检测到 LoadOrderManager 且有危险包时，必须改为指导在 Load Order Manager 中拖动且不做自动移动、不显示优先并重启。");
+            var nonRiskWithManager = LoadOrderRiskDetector.ResolvePromptPlan(
+                hasExternalLoadOrderManager: true,
+                isFirstInstall: false,
+                isUpgradeBaselineOrLegacySnapshot: false,
+                orderChanged: false,
+                shouldShowWarning: true,
+                providersAboveSelf: [safeMod],
+                dangerousProviders: []);
+            Require(nonRiskWithManager.Kind == LoadOrderPromptKind.ManualWithExternalManager &&
+                    nonRiskWithManager.MessageKey == ModText.LoadOrderWithManagerMessage &&
+                    nonRiskWithManager.ProviderCount == 1 &&
+                    !nonRiskWithManager.ShowRestartButton &&
+                    !nonRiskWithManager.ShouldAutoMove,
+                "前面只有一个非危险皮肤包且装了 Load Order Manager 时，必须弹出仅「知道了」的手动调整提示，不给重启按钮、不自动挪。");
 
-        // 3. 首次安装 + 有 LoadOrderManager + 无危险包：不做自动移动、不给优先并重启。
-        var firstInstallWithManager = LoadOrderRiskDetector.ResolvePromptPlan(
-            hasExternalLoadOrderManager: true,
-            isFirstInstall: true,
-            isUpgradeBaselineOrLegacySnapshot: false,
-            orderChanged: false,
-            shouldShowWarning: true,
-            providersAboveSelf: [safeMod],
-            dangerousProviders: []);
-        Require(firstInstallWithManager.Kind == LoadOrderPromptKind.OrderWithExternalManager &&
-                firstInstallWithManager.MessageKey == ModText.LoadOrderWithManagerMessage &&
-                !firstInstallWithManager.ShowRestartButton &&
-                !firstInstallWithManager.ShouldAutoMove,
-            "检测到 LoadOrderManager 时，首次安装也不能自动移动或显示优先并重启。");
+            // 2. 升级基线、旧格式快照、已有快照且顺序未变，以及旧版 SuppressLoadOrderWarning(=shouldShowWarning:false)：全部仍要弹。
+            foreach (var (label, isUpgradeOrLegacy, orderChanged, shouldShow) in new[]
+            {
+                ("升级基线/旧格式快照", true, false, true),
+                ("已有快照且顺序未变", false, false, true),
+                ("旧版不再提示状态", false, false, false),
+                ("排序变更", false, true, true)
+            })
+            {
+                var plan = LoadOrderRiskDetector.ResolvePromptPlan(
+                    hasExternalLoadOrderManager: false,
+                    isFirstInstall: false,
+                    isUpgradeBaselineOrLegacySnapshot: isUpgradeOrLegacy,
+                    orderChanged: orderChanged,
+                    shouldShowWarning: shouldShow,
+                    providersAboveSelf: [safeMod, secondMod],
+                    dangerousProviders: []);
+                Require(plan.Kind == LoadOrderPromptKind.OrderChoice &&
+                        plan.MessageKey == ModText.LoadOrderChoiceMessage &&
+                        plan.ProviderCount == 2 &&
+                        plan.ShowRestartButton &&
+                        !plan.ShouldAutoMove,
+                    $"{label}下只要有皮肤 Mod 排在前面就必须弹出提示。");
+            }
 
-        // 4. 首次安装 + 无 LoadOrderManager + 无危险包：保留原有自动移动与提示流程。
-        var firstInstallOriginal = LoadOrderRiskDetector.ResolvePromptPlan(
-            hasExternalLoadOrderManager: false,
-            isFirstInstall: true,
-            isUpgradeBaselineOrLegacySnapshot: false,
-            orderChanged: false,
-            shouldShowWarning: true,
-            providersAboveSelf: [safeMod],
-            dangerousProviders: []);
-        Require(firstInstallOriginal.Kind == LoadOrderPromptKind.FirstInstallAutoMoved &&
-                firstInstallOriginal.MessageKey == ModText.LoadOrderMessage &&
-                firstInstallOriginal.ShowRestartButton &&
-                firstInstallOriginal.ShouldAutoMove,
-            "无 LoadOrderManager 且无危险包的首次安装必须原样保留自动移动与重启提示。");
+            // 3. 同一顺序连续两次启动（第一次选「先不了」后）：第二次仍然弹。
+            var launch1 = LoadOrderRiskDetector.ResolvePromptPlan(
+                hasExternalLoadOrderManager: false,
+                isFirstInstall: false,
+                isUpgradeBaselineOrLegacySnapshot: false,
+                orderChanged: true,
+                shouldShowWarning: true,
+                providersAboveSelf: [safeMod],
+                dangerousProviders: []);
+            var (_, launch1Snapshot) = LoadOrderWarningController.PreparePlanForDisplay(
+                launch1,
+                [safeMod],
+                ["Merchant2CuteII"],
+                static (IReadOnlyList<Mod> _, out string? err) => { err = null; return true; });
+            Require(launch1.Kind == LoadOrderPromptKind.OrderChoice &&
+                    launch1Snapshot != null &&
+                    launch1Snapshot.SequenceEqual(["Merchant2CuteII"]),
+                "第一次启动应弹出询问并正常记录快照供日志/后续比对。");
 
-        // 5. 无危险包 + 排序未变：保持静默，行为不变。
-        var safeUnchanged = LoadOrderRiskDetector.ResolvePromptPlan(
-            hasExternalLoadOrderManager: false,
-            isFirstInstall: false,
-            isUpgradeBaselineOrLegacySnapshot: false,
-            orderChanged: false,
-            shouldShowWarning: true,
-            providersAboveSelf: [safeMod],
-            dangerousProviders: []);
-        Require(safeUnchanged.Kind == LoadOrderPromptKind.None && !safeUnchanged.ShouldAutoMove,
-            "无危险包且排序未变时不得弹出提示。");
+            var launch2 = LoadOrderRiskDetector.ResolvePromptPlan(
+                hasExternalLoadOrderManager: false,
+                isFirstInstall: false,
+                isUpgradeBaselineOrLegacySnapshot: false,
+                orderChanged: false,
+                shouldShowWarning: true,
+                providersAboveSelf: [safeMod],
+                dangerousProviders: []);
+            Require(launch2.Kind == LoadOrderPromptKind.OrderChoice &&
+                    launch2.MessageKey == ModText.LoadOrderChoiceMessage &&
+                    launch2.ShowRestartButton,
+                "点过「先不了」且顺序不变时，下一次启动仍必须继续弹出提醒。");
 
-        // 6. 无危险包 + 排序变更 + 无 LoadOrderManager：保持原有询问框行为。
-        var safeChanged = LoadOrderRiskDetector.ResolvePromptPlan(
-            hasExternalLoadOrderManager: false,
-            isFirstInstall: false,
-            isUpgradeBaselineOrLegacySnapshot: false,
-            orderChanged: true,
-            shouldShowWarning: true,
-            providersAboveSelf: [safeMod],
-            dangerousProviders: []);
-        Require(safeChanged.Kind == LoadOrderPromptKind.OrderChangedChoice &&
-                safeChanged.MessageKey == ModText.LoadOrderChoiceMessage &&
-                safeChanged.ShowRestartButton &&
-                !safeChanged.ShouldAutoMove &&
-                safeChanged.SaveSnapshotOnDecline,
-            "无危险包且排序变更时必须保留原有选择询问框。");
+            // 4. 前面没有皮肤 Mod：不弹。
+            var orderedClean = LoadOrderRiskDetector.ResolvePromptPlan(
+                hasExternalLoadOrderManager: false,
+                isFirstInstall: false,
+                isUpgradeBaselineOrLegacySnapshot: false,
+                orderChanged: true,
+                shouldShowWarning: true,
+                providersAboveSelf: [],
+                dangerousProviders: []);
+            Require(orderedClean.Kind == LoadOrderPromptKind.None &&
+                    orderedClean.MessageKey == null &&
+                    orderedClean.ProviderCount == 0 &&
+                    !orderedClean.ShowRestartButton &&
+                    !orderedClean.ShouldAutoMove &&
+                    orderedClean.SaveSnapshotOnSchedule,
+                "前面没有皮肤 Mod 时不得弹出提示。");
 
-        var renderedRisk = LoadOrderWarningController.BuildPromptMessage(riskUnchanged);
-        var renderedManager = LoadOrderWarningController.BuildPromptMessage(riskWithManager);
-        Require(renderedRisk.Contains("AI_silent_NSFW_MOD", StringComparison.Ordinal) &&
-                renderedManager.Contains("Load Order Manager", StringComparison.Ordinal),
-            "渲染后的提示正文应列出危险包名并在存在 LoadOrderManager 时指引使用 Load Order Manager。");
+            // 5. 首次安装：没装 Load Order Manager 时自动挪；装了时不挪，只给手动提示。
+            var firstInstallNoManager = LoadOrderRiskDetector.ResolvePromptPlan(
+                hasExternalLoadOrderManager: false,
+                isFirstInstall: true,
+                isUpgradeBaselineOrLegacySnapshot: false,
+                orderChanged: false,
+                shouldShowWarning: true,
+                providersAboveSelf: [riskyMod, safeMod],
+                dangerousProviders: dangerous);
+            var autoMoveCalled = false;
+            var (firstInstallPrepared, firstInstallSnapshot) = LoadOrderWarningController.PreparePlanForDisplay(
+                firstInstallNoManager,
+                [riskyMod, safeMod],
+                ["AI_silent_NSFW_MOD", "Merchant2CuteII"],
+                (IReadOnlyList<Mod> _, out string? err) =>
+                {
+                    autoMoveCalled = true;
+                    err = null;
+                    return true;
+                });
+            Require(firstInstallNoManager.Kind == LoadOrderPromptKind.FirstInstallAutoMoved &&
+                    firstInstallNoManager.MessageKey == ModText.LoadOrderMessage &&
+                    firstInstallNoManager.ShowRestartButton &&
+                    firstInstallNoManager.ShouldAutoMove &&
+                    autoMoveCalled &&
+                    firstInstallPrepared.Kind == LoadOrderPromptKind.FirstInstallAutoMoved &&
+                    firstInstallSnapshot != null &&
+                    firstInstallSnapshot.Length == 0,
+                "未装 Load Order Manager 的首次安装必须自动移动并显示不列名单的重启提示。");
+
+            var firstInstallWithManager = LoadOrderRiskDetector.ResolvePromptPlan(
+                hasExternalLoadOrderManager: true,
+                isFirstInstall: true,
+                isUpgradeBaselineOrLegacySnapshot: false,
+                orderChanged: false,
+                shouldShowWarning: true,
+                providersAboveSelf: [safeMod],
+                dangerousProviders: []);
+            var autoMoveCalledWithManager = false;
+            var (managerPrepared, _) = LoadOrderWarningController.PreparePlanForDisplay(
+                firstInstallWithManager,
+                [safeMod],
+                ["Merchant2CuteII"],
+                (IReadOnlyList<Mod> _, out string? err) =>
+                {
+                    autoMoveCalledWithManager = true;
+                    err = null;
+                    return true;
+                });
+            Require(firstInstallWithManager.Kind == LoadOrderPromptKind.ManualWithExternalManager &&
+                    firstInstallWithManager.MessageKey == ModText.LoadOrderWithManagerMessage &&
+                    !firstInstallWithManager.ShowRestartButton &&
+                    !firstInstallWithManager.ShouldAutoMove &&
+                    !autoMoveCalledWithManager &&
+                    managerPrepared.Kind == LoadOrderPromptKind.ManualWithExternalManager,
+                "检测到 Load Order Manager 时，首次安装也不能自动移动或显示重启按钮。");
+
+            // 6. 自动排序失败：首次与非首次都必须退回单个「知道了」的手动调整提示，不重启。
+            var (firstInstallFailedPlan, failedSnapshot) = LoadOrderWarningController.PreparePlanForDisplay(
+                firstInstallNoManager,
+                [safeMod],
+                ["Merchant2CuteII"],
+                static (IReadOnlyList<Mod> _, out string? err) =>
+                {
+                    err = "simulated write error";
+                    return false;
+                });
+            Require(firstInstallFailedPlan.Kind == LoadOrderPromptKind.AutoMoveFailedManual &&
+                    firstInstallFailedPlan.MessageKey == ModText.LoadOrderFailure &&
+                    !firstInstallFailedPlan.ShowRestartButton &&
+                    !firstInstallFailedPlan.ShouldAutoMove &&
+                    failedSnapshot != null &&
+                    failedSnapshot.SequenceEqual(["Merchant2CuteII"]),
+                "首次自动排序失败时必须退回单个「知道了」的手动调整提示，不得静默返回。");
+
+            var savedEmptyOnSuccess = false;
+            var reorderFailedPlan = LoadOrderWarningController.TryApplyPlayerRequestedReorder(
+                [safeMod],
+                static _ => throw new IOException("disk locked"),
+                () => savedEmptyOnSuccess = true);
+            Require(!savedEmptyOnSuccess &&
+                    reorderFailedPlan != null &&
+                    reorderFailedPlan.Kind == LoadOrderPromptKind.AutoMoveFailedManual &&
+                    reorderFailedPlan.MessageKey == ModText.LoadOrderFailure &&
+                    !reorderFailedPlan.ShowRestartButton &&
+                    !reorderFailedPlan.ShouldAutoMove &&
+                    reorderFailedPlan.FailureDetail == "disk locked",
+                "玩家点击「重启并自动排序」失败时必须退回单个「知道了」的手动调整提示，且不得清空快照或重启。");
+
+            // 7. 弹窗正文只写数量不列 Mod 名、无多余空行；完整名单只写入 godot.log。
+            var renderedChoice = LoadOrderWarningController.BuildPromptMessage(nonRiskWithoutManager);
+            var renderedFirstInstall = LoadOrderWarningController.BuildPromptMessage(firstInstallPrepared);
+            var renderedManager = LoadOrderWarningController.BuildPromptMessage(nonRiskWithManager);
+            var renderedFailure = LoadOrderWarningController.BuildPromptMessage(reorderFailedPlan!);
+            foreach (var rendered in new[] { renderedChoice, renderedFirstInstall, renderedManager, renderedFailure })
+            {
+                Require(!rendered.Contains("Merchant2CuteII", StringComparison.Ordinal) &&
+                        !rendered.Contains("AI_silent_NSFW_MOD", StringComparison.Ordinal) &&
+                        !rendered.Contains("•", StringComparison.Ordinal) &&
+                        !rendered.Contains("\n\n\n", StringComparison.Ordinal) &&
+                        !rendered.StartsWith('\n') &&
+                        !rendered.EndsWith('\n'),
+                    "弹窗正文不得列出具体 Mod 名、列表符号或多余空行：" + rendered);
+            }
+
+            Require(renderedChoice.Contains("1", StringComparison.Ordinal) &&
+                    renderedFirstInstall.Contains("2", StringComparison.Ordinal) &&
+                    renderedManager.Contains("1", StringComparison.Ordinal) &&
+                    renderedManager.Contains("Load Order Manager", StringComparison.Ordinal) &&
+                    renderedFailure.Contains("disk locked", StringComparison.Ordinal),
+                "弹窗正文必须包含前置皮肤 Mod 数量，LoadOrderManager 文案需含 Load Order Manager，失败退回需含失败原因。");
+
+            var fullLogLine = LoadOrderRiskDetector.FormatProvidersAboveSelfLogLine([safeMod, secondMod]);
+            Require(fullLogLine.Contains("共 2 个", StringComparison.Ordinal) &&
+                    fullLogLine.Contains("Merchant2CuteII", StringComparison.Ordinal) &&
+                    fullLogLine.Contains("又一个皮肤包 (AnotherSkin)", StringComparison.Ordinal),
+                "godot.log 必须输出排在前面的全部皮肤 Mod 完整名单：" + fullLogLine);
+
+            // 8. 重启调度失败回滚：必须清 _restartRequested、撤销 OS.SetRestartOnExit(false)，且关掉退回框后不得拦住混放目录提示。
+            var restartOnExitCalls = new List<bool>();
+            var restartFailed = !LoadOrderWarningController.TryRequestRestart(
+                restartOnExitCalls.Add,
+                static () => throw new InvalidOperationException("quit scheduling failed"),
+                out var restartError);
+            Require(restartFailed &&
+                    !LoadOrderWarningController.IsRestartRequested &&
+                    restartError == "quit scheduling failed" &&
+                    restartOnExitCalls.SequenceEqual([true, false]),
+                "重启调度异常时必须清除 IsRestartRequested 并撤销 OS.SetRestartOnExit(false)。");
+
+            var mixedNoticeState = new MixedCardArtDirectoryNoticeState();
+            mixedNoticeState.Report([
+                new MixedCardArtDirectoryConflict("unused", "mixed_pack", ["Active"], ["Disabled"])
+            ]);
+            mixedNoticeState.MarkMainMenuReached();
+            var mixedShownAfterFallbackClose = mixedNoticeState.TryTakeForMainMenu(
+                out var mixedConflicts,
+                deferDisplay: false,
+                suppressDisplay: LoadOrderWarningController.IsRestartRequested);
+            Require(mixedShownAfterFallbackClose && mixedConflicts.Count == 1,
+                "重启失败退回框关闭后，不得继续拦截 MixedCardArtDirectoryNotice。");
+
+            var revertThrowCalls = new List<bool>();
+            var revertThrowResult = LoadOrderWarningController.TryRequestRestart(
+                value =>
+                {
+                    revertThrowCalls.Add(value);
+                    if (!value)
+                    {
+                        throw new InvalidOperationException("cannot revert");
+                    }
+                },
+                static () => throw new InvalidOperationException("quit failed"),
+                out var revertThrowError);
+            Require(!revertThrowResult &&
+                    !LoadOrderWarningController.IsRestartRequested &&
+                    revertThrowError == "quit failed" &&
+                    revertThrowCalls.SequenceEqual([true, false]),
+                "撤销 SetRestartOnExit(false) 自身抛错时必须吞掉并仍清标记返回 false。");
+        }
+        finally
+        {
+            log.UnpatchAll(log.Id);
+        }
     }
 
     private static void CheckLocalizationCoverage()
@@ -384,38 +561,96 @@ internal static class LoadOrderRiskNoticeTests
             "eng", "zhs", "zht", "deu", "esp", "spa", "fra", "ita",
             "jpn", "kor", "pol", "ptb", "rus", "tha", "tur"
         ];
-        ModText[] keys =
+        ModText[] countTemplateKeys =
         [
-            ModText.LoadOrderRiskMessage,
-            ModText.LoadOrderRiskWithManagerMessage,
-            ModText.LoadOrderWithManagerMessage,
-            ModText.LoadOrderRiskFirstInstallMessage
+            ModText.LoadOrderChoiceMessage,
+            ModText.LoadOrderMessage,
+            ModText.LoadOrderWithManagerMessage
         ];
-        var previousLanguage = ModLocalization.CurrentLanguage;
-        var setLanguage = AccessTools.PropertySetter(typeof(ModLocalization), nameof(ModLocalization.CurrentLanguage)) ??
-                          AccessTools.Field(typeof(ModLocalization), "<CurrentLanguage>k__BackingField") as MemberInfo;
+        ModText[] requiredButtonAndTitleKeys =
+        [
+            ModText.LoadOrderTitle,
+            ModText.PrioritizeAndRestart,
+            ModText.LoadOrderDecline,
+            ModText.Acknowledge,
+            ModText.LoadOrderFailure
+        ];
+
+        foreach (var removedName in new[]
+                 {
+                     "LoadOrderRiskMessage",
+                     "LoadOrderRiskWithManagerMessage",
+                     "LoadOrderRiskFirstInstallMessage"
+                 })
+        {
+            Require(!Enum.GetNames<ModText>().Contains(removedName, StringComparer.Ordinal),
+                $"已弃用的风险文案键 {removedName} 应清理，不得留作死键。");
+        }
+
+        var currentLanguageGetter = AccessTools.PropertyGetter(typeof(ModLocalization), nameof(ModLocalization.CurrentLanguage)) ??
+                                    throw new InvalidOperationException("找不到 ModLocalization.CurrentLanguage getter。");
+        var harmony = new Harmony("Tests.LoadOrderRiskNotice.Localization");
         try
         {
+            harmony.Patch(
+                currentLanguageGetter,
+                prefix: new HarmonyMethod(typeof(LoadOrderRiskNoticeTests), nameof(StubCurrentLanguage)));
             foreach (var lang in languages)
             {
-                if (setLanguage is PropertyInfo prop) prop.SetValue(null, lang);
-                else if (setLanguage is MethodInfo setter) setter.Invoke(null, [lang]);
-                else if (setLanguage is FieldInfo field) field.SetValue(null, lang);
+                _stubLanguage = lang;
 
-                foreach (var key in keys)
+                foreach (var key in countTemplateKeys)
                 {
                     var text = ModLocalization.Get(key);
-                    Require(!string.IsNullOrWhiteSpace(text) && text.Contains("{0}", StringComparison.Ordinal),
-                        $"语言 {lang} 的 {key} 文案不能为空且必须包含 {{0}} 占位符。");
+                    Require(!string.IsNullOrWhiteSpace(text) &&
+                            text.Contains("{0}", StringComparison.Ordinal) &&
+                            !text.Contains("\n{0}", StringComparison.Ordinal) &&
+                            !text.Contains("•", StringComparison.Ordinal) &&
+                            !text.Contains("\n\n\n", StringComparison.Ordinal) &&
+                            !text.StartsWith('\n') &&
+                            !text.EndsWith('\n'),
+                        $"语言 {lang} 的 {key} 必须带 {{0}} 数量占位符且不含名单格式或多余空行。");
+                }
+
+                var managerText = ModLocalization.Get(ModText.LoadOrderWithManagerMessage);
+                Require(managerText.Contains("Load Order Manager", StringComparison.Ordinal),
+                    $"语言 {lang} 的 LoadOrderWithManagerMessage 必须保留 Load Order Manager 名称。");
+
+                foreach (var key in requiredButtonAndTitleKeys)
+                {
+                    Require(!string.IsNullOrWhiteSpace(ModLocalization.Get(key)),
+                        $"语言 {lang} 的 {key} 不能为空。");
+                }
+
+                if (lang == "zhs")
+                {
+                    Require(ModLocalization.Get(ModText.PrioritizeAndRestart) == "重启并自动排序",
+                        "简中按钮 PrioritizeAndRestart 必须为「重启并自动排序」。");
+                    Require(ModLocalization.Get(ModText.LoadOrderChoiceMessage) ==
+                            "检测到 {0} 个皮肤 Mod 排在皮肤切换器前面。皮肤切换器需要排在所有皮肤 Mod 前面才能正常接管，否则可能出现卡图、商人或角色外观错乱，联机时手牌消失等问题。\n\n点「重启并自动排序」会自动调整顺序并重启游戏。排好之前，每次启动都会提醒。",
+                        "简中 LoadOrderChoiceMessage 与定稿不一致。");
+                    Require(ModLocalization.Get(ModText.LoadOrderMessage) ==
+                            "检测到 {0} 个皮肤 Mod 排在皮肤切换器前面，已自动把皮肤切换器调到它们前面，重启游戏后生效。",
+                        "简中 LoadOrderMessage 与定稿不一致。");
+                    Require(ModLocalization.Get(ModText.LoadOrderWithManagerMessage) ==
+                            "检测到 {0} 个皮肤 Mod 排在皮肤切换器前面。皮肤切换器需要排在所有皮肤 Mod 前面才能正常接管，否则可能出现卡图、商人或角色外观错乱，联机时手牌消失等问题。\n\n检测到已加载 Load Order Manager，请在 Load Order Manager 里把皮肤切换器拖到所有皮肤 Mod 前面（拖到列表靠上最省事），然后重启游戏。排好之前，每次启动都会提醒。",
+                        "简中 LoadOrderWithManagerMessage 与定稿不一致。");
                 }
             }
         }
         finally
         {
-            if (setLanguage is PropertyInfo prop) prop.SetValue(null, previousLanguage);
-            else if (setLanguage is MethodInfo setter) setter.Invoke(null, [previousLanguage]);
-            else if (setLanguage is FieldInfo field) field.SetValue(null, previousLanguage);
+            _stubLanguage = "eng";
+            harmony.UnpatchAll(harmony.Id);
         }
+    }
+
+    private static string _stubLanguage = "eng";
+
+    private static bool StubCurrentLanguage(ref string __result)
+    {
+        __result = _stubLanguage;
+        return false;
     }
 
     private static Mod MakeMod(

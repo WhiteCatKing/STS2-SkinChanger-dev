@@ -58,7 +58,7 @@
 1.0.36.106 新增（2026-11-21）：
 - **对局清理不得让别人手里的卡图失效**：`CardPortraitSessionCache.Clear()` 只放掉自己的引用；贴图确实不可达后才在游戏线程 `Dispose`（`TrackForGameThreadRelease` / `DrainRetiredTextures`）。**不要改回清理时直接 `Dispose` 所有发出去的贴图**，否则第三方跨局缓存（AI_silent）会拿到已释放对象，联机断线重进后手牌消失、出牌卡在左上角。防终结器线程崩溃的保护仍然有效。测试：`CardPortraitSessionTests`。
 - **卡牌管线异常隔离**（`CardPipelineExceptionBoundary`）：`NCard._EnterTree / _Ready / UpdateVisuals / Reload` 上的 finalizer，抛出点在第三方 Mod 时让调用方继续，同一程序集 + 方法只记一条 `[卡牌管线]` 日志；游戏本体和切换器自己的异常原样抛出。测试：`CardPipelineExceptionTests`。
-- **加载顺序风险提醒**（`LoadOrderRiskDetector`）：排在切换器前面的皮肤包，如果给卡面挂了全局补丁、或带和游戏本体同名的共享图集文件，每次启动都提醒；检测到 Load Order Manager 时只提示，不自动移动。测试：`LoadOrderRiskNoticeTests`。
+- **加载顺序提醒（1.0.46.4 改版）**：只要 `ManagedSkinModLoader.SkinProvidersBeforeSelf` 非空（任意识别出的皮肤 Mod 排在切换器前面，不再区分危险包、不再按顺序快照/旧版不再提示/升级基线静默），每次启动都弹窗提醒；正文只写数量 `{0}` 不列 Mod 名，完整名单与危险原因标签写进 `godot.log`。检测到 `LoadOrderManager` 时（含首次安装）不自动移动、不显示重启按钮，只给「知道了」请玩家手动拖到前面；未检测到时，非首次给「重启并自动排序 / 先不了」，首次自动移到全部前置皮肤 Mod 前面后提示重启，自动排序失败时退回单个「知道了」手动调整提示且不重启。测试：`LoadOrderRiskNoticeTests`。
 
 1.0.37.4 / 1.0.38 新增（2026-11-22）：
 - **正式版图鉴「切换 / 其他图鉴」入口保护**（`Core/VakuuVanillaArt.cs` 的 `VakuuVanillaArtPatch.Prepare()`）：测试版独有方法 `Vakuu.ConfigureBackgroundScene` 在正式版缺失时由 `Prepare()` 整类跳过，不能仅靠 `TargetMethods()` 空产出，否则 Harmony 抛异常导致整个 `ancient` 模块回滚、图鉴入口消失。测试：`EntryPatchIsolationTests`、`--test-vakuu-vanilla`（`VakuuVanillaArtTests`，需游戏 PCK）。

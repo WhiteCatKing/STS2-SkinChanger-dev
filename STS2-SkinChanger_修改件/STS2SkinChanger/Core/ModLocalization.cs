@@ -117,10 +117,7 @@ internal enum ModText
     CompanionFollowOwner,
     LoadOrderChoiceMessage,
     LoadOrderDecline,
-    LoadOrderRiskMessage,
-    LoadOrderRiskWithManagerMessage,
     LoadOrderWithManagerMessage,
-    LoadOrderRiskFirstInstallMessage,
     EventTextOnlySuffix,
     SettingsShowPauseAppearanceEntry,
     SettingsShowPauseBackgroundEntry
@@ -308,10 +305,10 @@ internal static partial class ModLocalization
                 "Size",
                 "Reset",
                 "Skin Changer load order",
-                "The skin mods below were found before Skin Changer, so Skin Changer has been moved before them automatically:\n{0}\n\n[color=#F0C951][b]Restart the game for skin management to take effect.[/b][/color]",
+                "Detected {0} skin mod(s) loading before Skin Changer, so Skin Changer has been moved before them automatically. Restart the game for it to take effect.",
                 "Got it",
                 "Don't show again",
-                "Restart",
+                "Reorder & Restart",
                 "Adjusting the load order or restarting failed. The setting was not ignored. Move Skin Changer before every skin mod manually in Mod Manager, then restart the game.",
                 "Default"),
             ["zhs"] = new(
@@ -326,10 +323,10 @@ internal static partial class ModLocalization
                 "大小",
                 "重置",
                 "皮肤切换器-Skin Changer 加载顺序",
-                "检测到以下皮肤 Mod 排在本 Mod 前面，本 Mod 已自动移到它们之前：\n{0}\n\n[color=#F0C951][b]请重启游戏，使皮肤接管生效。[/b][/color]",
+                "检测到 {0} 个皮肤 Mod 排在皮肤切换器前面，已自动把皮肤切换器调到它们前面，重启游戏后生效。",
                 "知道了",
                 "不再提示",
-                "重启",
+                "重启并自动排序",
                 "自动调整顺序或重启失败，设置没有被静默忽略。请在 Mod 管理界面手动把皮肤切换器-Skin Changer 移到所有皮肤 Mod 之前，然后重启游戏。",
                 "默认"),
             ["zht"] = new(
@@ -344,10 +341,10 @@ internal static partial class ModLocalization
                 "大小",
                 "重設",
                 "外觀切換器-Skin Changer 載入順序",
-                "以下外觀 Mod 排在本 Mod 前面，本 Mod 已自動移到它們之前：\n{0}\n\n[color=#F0C951][b]請重新啟動遊戲，讓外觀管理生效。[/b][/color]",
+                "偵測到 {0} 個外觀 Mod 排在外觀切換器前面，已自動將外觀切換器調整到它們前面，重新啟動遊戲後生效。",
                 "知道了",
                 "不再提示",
-                "重新啟動",
+                "重新啟動並自動排序",
                 "自動調整順序或重新啟動失敗，設定並未被忽略。請在 Mod 管理畫面手動將 Skin Changer 移到所有外觀 Mod 之前，然後重新啟動遊戲。",
                 "預設"),
             ["deu"] = new(
@@ -362,10 +359,10 @@ internal static partial class ModLocalization
                 "Größe",
                 "Zurücksetzen",
                 "Skin-Changer-Ladereihenfolge",
-                "Die folgenden Skin-Mods wurden vor Skin Changer gefunden. Skin Changer wurde automatisch davor verschoben:\n{0}\n\n[color=#F0C951][b]Starte das Spiel neu, damit die Skin-Verwaltung wirksam wird.[/b][/color]",
+                "{0} Skin-Mod(s) wurden vor Skin Changer erkannt. Skin Changer wurde automatisch davor verschoben; die Änderung wird nach einem Neustart des Spiels wirksam.",
                 "Verstanden",
                 "Nicht mehr anzeigen",
-                "Neu starten",
+                "Neu sortieren & neu starten",
                 "Das Anpassen der Ladereihenfolge oder der Neustart ist fehlgeschlagen. Verschiebe Skin Changer im Mod-Manager manuell vor alle Skin-Mods und starte das Spiel neu.",
                 "Standard"),
             ["esp"] = new(
@@ -380,10 +377,10 @@ internal static partial class ModLocalization
                 "Tamaño",
                 "Restablecer",
                 "Orden de carga de Skin Changer",
-                "Estos mods de aspectos estaban antes que Skin Changer. Skin Changer se ha movido automáticamente delante de ellos:\n{0}\n\n[color=#F0C951][b]Reinicia el juego para que la gestión de aspectos surta efecto.[/b][/color]",
+                "Se detectaron {0} mod(s) de aspectos antes que Skin Changer, así que Skin Changer se movió automáticamente delante de ellos; surtirá efecto al reiniciar el juego.",
                 "Entendido",
                 "No volver a mostrar",
-                "Reiniciar",
+                "Reordenar y reiniciar",
                 "No se pudo ajustar el orden o reiniciar. Mueve Skin Changer manualmente antes de todos los mods de aspectos y reinicia el juego.",
                 "Predeterminado"),
             ["fra"] = new(
@@ -398,10 +395,10 @@ internal static partial class ModLocalization
                 "Taille",
                 "Réinitialiser",
                 "Ordre de chargement de Skin Changer",
-                "Les mods de skins suivants étaient placés avant Skin Changer. Skin Changer a été déplacé automatiquement devant eux :\n{0}\n\n[color=#F0C951][b]Redémarrez le jeu pour activer la gestion des skins.[/b][/color]",
+                "{0} mod(s) d'apparence détecté(s) avant Skin Changer. Skin Changer a été placé automatiquement devant eux ; cela prendra effet après le redémarrage du jeu.",
                 "Compris",
                 "Ne plus afficher",
-                "Redémarrer",
+                "Réorganiser et redémarrer",
                 "L’ajustement de l’ordre ou le redémarrage a échoué. Placez manuellement Skin Changer avant tous les mods de skins, puis redémarrez le jeu.",
                 "Par défaut"),
             ["ita"] = new(
@@ -416,10 +413,10 @@ internal static partial class ModLocalization
                 "Dimensione",
                 "Ripristina",
                 "Ordine di caricamento di Skin Changer",
-                "I seguenti mod delle skin erano prima di Skin Changer. Skin Changer è stato spostato automaticamente prima di loro:\n{0}\n\n[color=#F0C951][b]Riavvia il gioco per rendere attiva la gestione delle skin.[/b][/color]",
+                "Rilevato/i {0} mod di skin prima di Skin Changer; Skin Changer è stato spostato automaticamente prima di essi e avrà effetto al riavvio del gioco.",
                 "Ho capito",
                 "Non mostrare più",
-                "Riavvia",
+                "Riordina e riavvia",
                 "La regolazione dell’ordine o il riavvio non è riuscito. Sposta manualmente Skin Changer prima di tutti i mod delle skin e riavvia il gioco.",
                 "Predefinito"),
             ["jpn"] = new(
@@ -434,10 +431,10 @@ internal static partial class ModLocalization
                 "サイズ",
                 "リセット",
                 "Skin Changerのロード順",
-                "次のスキンModがSkin Changerより前にあったため、Skin Changerを自動的にその前へ移動しました：\n{0}\n\n[color=#F0C951][b]スキン管理を有効にするにはゲームを再起動してください。[/b][/color]",
+                "Skin Changer より前に読み込まれるスキン Mod を {0} 個検出したため、自動的にそれらの前へ移動しました。ゲームを再起動すると有効になります。",
                 "了解",
                 "今後表示しない",
-                "再起動",
+                "自動並び替えして再起動",
                 "ロード順の調整または再起動に失敗しました。Skin ChangerをすべてのスキンModより前に手動で移動し、ゲームを再起動してください。",
                 "デフォルト"),
             ["kor"] = new(
@@ -452,10 +449,10 @@ internal static partial class ModLocalization
                 "크기",
                 "초기화",
                 "Skin Changer 로드 순서",
-                "다음 스킨 Mod가 Skin Changer보다 먼저 있어 Skin Changer를 자동으로 그 앞에 옮겼습니다:\n{0}\n\n[color=#F0C951][b]스킨 관리를 적용하려면 게임을 다시 시작하세요.[/b][/color]",
+                "Skin Changer 앞에 있는 스킨 모드 {0}개가 감지되어 Skin Changer를 자동으로 그 앞으로 옮겼습니다. 게임을 재시작하면 적용됩니다.",
                 "확인",
                 "다시 표시하지 않기",
-                "재시작",
+                "자동 정렬 후 재시작",
                 "로드 순서 조정 또는 재시작에 실패했습니다. Skin Changer를 모든 스킨 Mod 앞에 직접 옮긴 뒤 게임을 재시작하세요.",
                 "기본"),
             ["pol"] = new(
@@ -470,10 +467,10 @@ internal static partial class ModLocalization
                 "Rozmiar",
                 "Resetuj",
                 "Kolejność ładowania Skin Changer",
-                "Następujące mody skórek znajdowały się przed Skin Changer, więc Skin Changer został automatycznie przeniesiony przed nie:\n{0}\n\n[color=#F0C951][b]Uruchom grę ponownie, aby zarządzanie skórkami zaczęło działać.[/b][/color]",
+                "Wykryto {0} mod(y) skórek przed Skin Changer. Skin Changer został automatycznie przeniesiony przed nie; zmiana zadziała po ponownym uruchomieniu gry.",
                 "Rozumiem",
                 "Nie pokazuj ponownie",
-                "Uruchom ponownie",
+                "Posortuj i uruchom ponownie",
                 "Zmiana kolejności lub ponowne uruchomienie nie powiodło się. Ręcznie przenieś Skin Changer przed wszystkie mody skórek i uruchom grę ponownie.",
                 "Domyślne"),
             ["ptb"] = new(
@@ -488,10 +485,10 @@ internal static partial class ModLocalization
                 "Tamanho",
                 "Redefinir",
                 "Ordem de carregamento do Skin Changer",
-                "Os seguintes mods de visuais estavam antes do Skin Changer, que foi movido automaticamente para antes deles:\n{0}\n\n[color=#F0C951][b]Reinicie o jogo para ativar o gerenciamento de visuais.[/b][/color]",
+                "{0} mod(s) de visual foram detectados antes do Skin Changer; o Skin Changer foi movido automaticamente para antes deles e entrará em vigor após reiniciar o jogo.",
                 "Entendi",
                 "Não mostrar novamente",
-                "Reiniciar",
+                "Reordenar e reiniciar",
                 "Não foi possível ajustar a ordem ou reiniciar. Mova o Skin Changer manualmente para antes de todos os mods de visuais e reinicie o jogo.",
                 "Padrão"),
             ["rus"] = new(
@@ -506,10 +503,10 @@ internal static partial class ModLocalization
                 "Размер",
                 "Сбросить",
                 "Порядок загрузки Skin Changer",
-                "Следующие моды обликов находились перед Skin Changer, поэтому Skin Changer автоматически перемещён перед ними:\n{0}\n\n[color=#F0C951][b]Перезапустите игру, чтобы управление обликами вступило в силу.[/b][/color]",
+                "Обнаружено модов обликов перед Skin Changer: {0}. Skin Changer автоматически перемещён перед ними; изменение вступит в силу после перезапуска игры.",
                 "Понятно",
                 "Больше не показывать",
-                "Перезапустить",
+                "Упорядочить и перезапустить",
                 "Не удалось изменить порядок или перезапустить игру. Вручную поставьте Skin Changer перед всеми модами обликов и перезапустите игру.",
                 "По умолчанию"),
             ["spa"] = new(
@@ -524,10 +521,10 @@ internal static partial class ModLocalization
                 "Tamaño",
                 "Restablecer",
                 "Orden de carga de Skin Changer",
-                "Estos mods de aspectos estaban antes que Skin Changer, que se ha movido automáticamente delante de ellos:\n{0}\n\n[color=#F0C951][b]Reinicia el juego para activar la gestión de aspectos.[/b][/color]",
+                "Se han detectado {0} mod(s) de aspectos delante de Skin Changer, por lo que Skin Changer se ha movido automáticamente delante de ellos; surtirá efecto al reiniciar el juego.",
                 "Entendido",
                 "No volver a mostrar",
-                "Reiniciar",
+                "Reordenar y reiniciar",
                 "No se pudo ajustar el orden o reiniciar. Mueve manualmente Skin Changer antes de todos los mods de aspectos y reinicia el juego.",
                 "Predeterminado"),
             ["tha"] = new(
@@ -542,10 +539,10 @@ internal static partial class ModLocalization
                 "ขนาด",
                 "รีเซ็ต",
                 "ลำดับการโหลด Skin Changer",
-                "Mod สกินต่อไปนี้อยู่ก่อน Skin Changer จึงย้าย Skin Changer ไปไว้ด้านหน้าของ Mod เหล่านั้นโดยอัตโนมัติ:\n{0}\n\n[color=#F0C951][b]เริ่มเกมใหม่เพื่อให้การจัดการสกินมีผล[/b][/color]",
+                "ตรวจพบม็อดสกิน {0} รายการอยู่ก่อนหน้า Skin Changer จึงย้าย Skin Changer ไปไว้ด้านหน้าโดยอัตโนมัติแล้ว และจะมีผลหลังเริ่มเกมใหม่",
                 "เข้าใจแล้ว",
                 "ไม่ต้องแสดงอีก",
-                "เริ่มเกมใหม่",
+                "จัดเรียงและรีสตาร์ต",
                 "ไม่สามารถปรับลำดับหรือเริ่มเกมใหม่ได้ โปรดย้าย Skin Changer ไปไว้ก่อน Mod สกินทั้งหมดด้วยตนเอง แล้วเริ่มเกมใหม่",
                 "ค่าเริ่มต้น"),
             ["tur"] = new(
@@ -560,10 +557,10 @@ internal static partial class ModLocalization
                 "Boyut",
                 "Sıfırla",
                 "Skin Changer yükleme sırası",
-                "Aşağıdaki görünüm Modları Skin Changer'ın önündeydi; Skin Changer otomatik olarak bunların önüne taşındı:\n{0}\n\n[color=#F0C951][b]Görünüm yönetiminin çalışması için oyunu yeniden başlatın.[/b][/color]",
+                "Skin Changer'dan önce yüklenen {0} görünüm modu algılandı; Skin Changer otomatik olarak bunların önüne taşındı ve oyunu yeniden başlattığınızda geçerli olacak.",
                 "Anladım",
                 "Bir daha gösterme",
-                "Yeniden başlat",
+                "Sırala ve yeniden başlat",
                 "Sıra ayarı veya yeniden başlatma başarısız oldu. Skin Changer'ı tüm görünüm Modlarının önüne elle taşıyıp oyunu yeniden başlatın.",
                 "Varsayılan")
         };
@@ -1281,21 +1278,21 @@ internal static partial class ModLocalization
     private static readonly IReadOnlyDictionary<string, string> LoadOrderChoiceMessageTexts =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["eng"] = "The following skin mods changed order and now load before Skin Changer:\n{0}\n\nMove Skin Changer before them?",
-            ["zhs"] = "检测到以下皮肤 Mod 的排序已更改，并排在本 Mod 前面：\n{0}\n\n是否要将本 Mod 移到它们前面？",
-            ["zht"] = "偵測到以下外觀 Mod 的排序已變更，並排在 Skin Changer 前面：\n{0}\n\n是否要將 Skin Changer 移到它們前面？",
-            ["deu"] = "Die folgenden Skin-Mods haben ihre Reihenfolge geändert und laden jetzt vor Skin Changer:\n{0}\n\nSkin Changer vor sie verschieben?",
-            ["esp"] = "Los siguientes mods de aspecto cambiaron de orden y ahora se cargan antes que Skin Changer:\n{0}\n\n¿Mover Skin Changer delante de ellos?",
-            ["spa"] = "Los siguientes mods de aspecto cambiaron de orden y ahora se cargan antes que Skin Changer:\n{0}\n\n¿Mover Skin Changer delante de ellos?",
-            ["fra"] = "Les mods d’apparence suivants ont changé d’ordre et se chargent maintenant avant Skin Changer :\n{0}\n\nDéplacer Skin Changer devant eux ?",
-            ["ita"] = "I seguenti mod di aspetto hanno cambiato ordine e ora si caricano prima di Skin Changer:\n{0}\n\nSpostare Skin Changer prima di loro?",
-            ["jpn"] = "以下のスキン Mod の順序が変更され、Skin Changer より前に読み込まれています：\n{0}\n\nSkin Changer をそれらの前に移動しますか？",
-            ["kor"] = "다음 스킨 모드의 순서가 변경되어 Skin Changer보다 먼저 로드됩니다:\n{0}\n\nSkin Changer를 그 앞으로 이동할까요?",
-            ["pol"] = "Następujące mody skórek zmieniły kolejność i ładują się teraz przed Skin Changer:\n{0}\n\nPrzenieść Skin Changer przed nie?",
-            ["ptb"] = "Os seguintes mods de aparência mudaram de ordem e agora carregam antes do Skin Changer:\n{0}\n\nMover o Skin Changer para antes deles?",
-            ["rus"] = "Следующие моды скинов изменили порядок и теперь загружаются перед Skin Changer:\n{0}\n\nПереместить Skin Changer перед ними?",
-            ["tha"] = "พบว่า Mod สกินต่อไปนี้เปลี่ยนลำดับและโหลดก่อน Skin Changer:\n{0}\n\nย้าย Skin Changer ไปก่อนหรือไม่?",
-            ["tur"] = "Şu skin modlarının sırası değişti ve artık Skin Changer'dan önce yükleniyor:\n{0}\n\nSkin Changer'ı bunların önüne taşınsın mı?"
+            ["eng"] = "Detected {0} skin mod(s) loading before Skin Changer. Skin Changer must load before all skin mods to take over properly; otherwise card art, merchants, or character appearances may glitch, or hands may disappear in multiplayer.\n\nClick \"Reorder & Restart\" to adjust the load order automatically and restart the game. This reminder will appear on every launch until the order is fixed.",
+            ["zhs"] = "检测到 {0} 个皮肤 Mod 排在皮肤切换器前面。皮肤切换器需要排在所有皮肤 Mod 前面才能正常接管，否则可能出现卡图、商人或角色外观错乱，联机时手牌消失等问题。\n\n点「重启并自动排序」会自动调整顺序并重启游戏。排好之前，每次启动都会提醒。",
+            ["zht"] = "偵測到 {0} 個外觀 Mod 排在外觀切換器前面。外觀切換器必須排在所有外觀 Mod 前面才能正常接管，否則可能出現卡圖、商人或角色外觀錯亂，連線時手牌消失等問題。\n\n點擊「重新啟動並自動排序」會自動調整順序並重新啟動遊戲。排好之前，每次啟動都會提醒。",
+            ["deu"] = "{0} Skin-Mod(s) laden vor Skin Changer. Skin Changer muss vor allen Skin-Mods stehen, um korrekt zu übernehmen; andernfalls kann es zu fehlerhaften Kartenbildern, Händler- oder Charakterdarstellungen sowie verschwundenen Handkarten im Mehrspielermodus kommen.\n\nKlicke auf „Neu sortieren & neu starten“, um die Reihenfolge automatisch anzupassen und das Spiel neu zu starten. Bis die Reihenfolge korrigiert ist, erscheint dieser Hinweis bei jedem Start.",
+            ["esp"] = "Se detectaron {0} mod(s) de aspectos cargándose antes que Skin Changer. Skin Changer debe colocarse delante de todos los mods de aspectos para funcionar correctamente; de lo contrario, el arte de cartas, mercaderes o personajes puede fallar, o desaparecer las manos en multijugador.\n\nPulsa «Reordenar y reiniciar» para ajustar el orden automáticamente y reiniciar el juego. Este aviso aparecerá en cada inicio hasta corregirlo.",
+            ["spa"] = "Se han detectado {0} mod(s) de aspectos cargándose antes que Skin Changer. Skin Changer debe ir delante de todos los mods de aspectos para tomar el control correctamente; de lo contrario, pueden fallar las ilustraciones de cartas, mercaderes o personajes, o desaparecer la mano en multijugador.\n\nPulsa «Reordenar y reiniciar» para ajustar el orden automáticamente y reiniciar el juego. Este aviso aparecerá en cada inicio hasta que se corrija.",
+            ["fra"] = "{0} mod(s) d'apparence se chargent avant Skin Changer. Skin Changer doit être placé avant tous les mods d'apparence pour prendre le relais correctement ; sinon, les illustrations de cartes, marchands ou personnages peuvent se dérégler, ou la main peut disparaître en multijoueur.\n\nCliquez sur « Réorganiser et redémarrer » pour ajuster l'ordre automatiquement et redémarrer le jeu. Ce rappel s'affichera à chaque lancement tant que l'ordre ne sera pas corrigé.",
+            ["ita"] = "Rilevato/i {0} mod di skin caricati prima di Skin Changer. Skin Changer deve trovarsi prima di tutti i mod di skin per funzionare correttamente; altrimenti l'arte delle carte, i mercanti o l'aspetto dei personaggi possono alterarsi, o la mano può scomparire in multigiocatore.\n\nFai clic su «Riordina e riavvia» per sistemare automaticamente l'ordine e riavviare il gioco. Questo avviso comparirà a ogni avvio finché l'ordine non sarà sistemato.",
+            ["jpn"] = "Skin Changer より前に読み込まれるスキン Mod を {0} 個検出しました。正常に管理するにはすべてのスキン Mod より前に配置する必要があります。そうしないとカード画像・商人・キャラクター外見の乱れや、マルチプレイで手札が消えるなどの不具合が起きることがあります。\n\n「自動並び替えして再起動」を押すと順番を自動調整してゲームを再起動します。修正されるまで起動のたびにお知らせします。",
+            ["kor"] = "Skin Changer보다 먼저 로드되는 스킨 모드 {0}개가 감지되었습니다. 정상적인 적용을 위해 Skin Changer가 모든 스킨 모드보다 앞에 있어야 하며, 그렇지 않으면 카드 일러스트·상인·캐릭터 외형이 어긋나거나 멀티플레이에서 손패가 사라질 수 있습니다.\n\n'자동 정렬 후 재시작'을 누르면 순서를 자동으로 조정하고 게임을 재시작합니다. 정렬될 때까지 실행할 때마다 안내가 표시됩니다.",
+            ["pol"] = "Wykryto {0} mod(y) skórek ładujące się przed Skin Changer. Skin Changer musi znajdować się przed wszystkimi modami skórek, aby prawidłowo przejąć kontrolę; w przeciwnym razie grafiki kart, kupcy lub wygląd postaci mogą się psuć, a w trybie wieloosobowym mogą znikać karty na ręce.\n\nKliknij „Posortuj i uruchom ponownie”, aby automatycznie poprawić kolejność i zrestartować grę. Przypomnienie będzie pojawiać się przy każdym uruchomieniu, dopóki kolejność nie zostanie poprawiona.",
+            ["ptb"] = "{0} mod(s) de visual estão carregando antes do Skin Changer. O Skin Changer precisa vir antes de todos os mods de visual para assumir corretamente; caso contrário, artes de cartas, mercadores ou aparências de personagens podem bugar, ou as mãos podem sumir no multijogador.\n\nClique em «Reordenar e reiniciar» para ajustar a ordem automaticamente e reiniciar o jogo. Este aviso aparecerá a cada inicialização até a ordem ser corrigida.",
+            ["rus"] = "Обнаружено модов обликов перед Skin Changer: {0}. Skin Changer должен загружаться раньше всех модов обликов для корректной работы; иначе возможны сбои иллюстраций карт, торговцев или обликов персонажей, а также исчезновение руки в мультиплеере.\n\nНажмите «Упорядочить и перезапустить», чтобы автоматически исправить порядок и перезапустить игру. Напоминание будет появляться при каждом запуске, пока порядок не исправлен.",
+            ["tha"] = "ตรวจพบม็อดสกิน {0} รายการโหลดก่อน Skin Changer โดย Skin Changer ต้องอยู่หน้าม็อดสกินทั้งหมดจึงจะจัดการได้ถูกต้อง มิฉะนั้นภาพการ์ด พ่อค้า หรือรูปลักษณ์ตัวละครอาจเพี้ยน หรือไพ่บนมือหายในโหมดผู้เล่นหลายคนได้\n\nกด «จัดเรียงและรีสตาร์ต» เพื่อจัดลำดับให้อัตโนมัติและรีสตาร์ตเกม ระบบจะแจ้งเตือนทุกครั้งที่เปิดเกมจนกว่าจะจัดลำดับเรียบร้อย",
+            ["tur"] = "Skin Changer'dan önce yüklenen {0} görünüm modu algılandı. Skin Changer'ın düzgün devreye girebilmesi için tüm görünüm modlarının önünde yer alması gerekir; aksi halde kart görselleri, tüccarlar veya karakter görünümleri bozulabilir ya da çok oyunculuda eldeki kartlar kaybolabilir.\n\nSırayı otomatik düzenleyip oyunu yeniden başlatmak için \"Sırala ve yeniden başlat\" düğmesine tıklayın. Sıra düzeltilene kadar her açılışta bu uyarı gösterilir."
         };
 
     private static readonly IReadOnlyDictionary<string, string> LoadOrderDeclineTexts =
@@ -1318,84 +1315,24 @@ internal static partial class ModLocalization
             ["tur"] = "Şimdi değil"
         };
 
-    private static readonly IReadOnlyDictionary<string, string> LoadOrderRiskMessageTexts =
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["eng"] = "The following skin mods loaded before Skin Changer and may cause conflicts:\n{0}\n\nThis can cause missing hands or cards stuck in the top-left corner during multiplayer, or show modded card art even when Game Default is selected.\n\nMove Skin Changer before these skin mods and restart the game.",
-            ["zhs"] = "以下皮肤 Mod 排在本 Mod 前面并已提前加载，存在兼容风险：\n{0}\n\n这可能导致联机时出现手牌消失、出牌卡在屏幕左上角，或者选「游戏默认」也显示这些包的卡图。\n\n请将皮肤切换器-Skin Changer 移到这些皮肤包前面后重启游戏。",
-            ["zht"] = "以下外觀 Mod 排在 Skin Changer 前面並已提前載入，存在相容風險：\n{0}\n\n這可能導致連線時手牌消失、出牌卡在畫面左上角，或選「遊戲預設」時仍顯示這些包的卡圖。\n\n請將外觀切換器-Skin Changer 移到這些外觀包前面後重新啟動遊戲。",
-            ["deu"] = "Die folgenden Skin-Mods wurden vor Skin Changer geladen und können Konflikte verursachen:\n{0}\n\nDies kann im Mehrspieler zu fehlenden Handkarten, oben links hängenbleibenden Karten oder fremden Kartenbildern trotz Spielstandard führen.\n\nVerschiebe Skin Changer vor diese Skin-Mods und starte das Spiel neu.",
-            ["esp"] = "Los siguientes mods de aspecto se cargaron antes que Skin Changer y pueden causar conflictos:\n{0}\n\nEsto puede provocar manos vacías o cartas atascadas en la esquina superior izquierda en multijugador, o mostrar arte de otro mod al elegir el predeterminado.\n\nMueve Skin Changer delante de estos mods y reinicia el juego.",
-            ["spa"] = "Los siguientes mods de aspecto se cargaron antes que Skin Changer y pueden causar conflictos:\n{0}\n\nEsto puede provocar manos vacías o cartas atascadas en la esquina superior izquierda en multijugador, o mostrar arte de otro mod al elegir el predeterminado.\n\nMueve Skin Changer delante de estos mods y reinicia el juego.",
-            ["fra"] = "Les mods d’apparence suivants se sont chargés avant Skin Changer et peuvent provoquer des conflits :\n{0}\n\nCela peut faire disparaître la main ou bloquer les cartes en haut à gauche en multijoueur, ou afficher leurs illustrations même avec l’option par défaut.\n\nDéplacez Skin Changer devant ces mods puis redémarrez le jeu.",
-            ["ita"] = "I seguenti mod di aspetto sono stati caricati prima di Skin Changer e possono causare conflitti:\n{0}\n\nCiò può far scomparire la mano o bloccare le carte in alto a sinistra in multigiocatore, o mostrare illustrazioni modificate anche con Predefinito.\n\nSposta Skin Changer prima di questi mod e riavvia il gioco.",
-            ["jpn"] = "以下のスキン Mod が Skin Changer より先に読み込まれており、競合のおそれがあります：\n{0}\n\nマルチプレイで手札が消える・カードが画面左上に残る、「ゲーム標準」でも別パックの絵が表示されるなどの不具合が起きることがあります。\n\nSkin Changer をこれらのスキン Mod より前に移動してゲームを再起動してください。",
-            ["kor"] = "다음 스킨 모드가 Skin Changer보다 먼저 로드되어 충돌 위험이 있습니다:\n{0}\n\n멀티플레이 중 손패가 사라지거나 카드가 왼쪽 위에 멈추거나, 게임 기본을 선택해도 다른 팩의 카드 일러스트가 표시될 수 있습니다.\n\nSkin Changer를 이 스킨 모드들 앞으로 옮긴 뒤 게임을 재시작하세요.",
-            ["pol"] = "Następujące mody skórek załadowały się przed Skin Changer i mogą powodować konflikty:\n{0}\n\nMoże to powodować znikanie ręki, zacinanie się kart w lewym górnym rogu w trybie wieloosobowym lub wyświetlanie grafik z moda mimo wyboru domyślnej gry.\n\nPrzenieś Skin Changer przed te mody i uruchom grę ponownie.",
-            ["ptb"] = "Os seguintes mods de aparência carregaram antes do Skin Changer e podem causar conflitos:\n{0}\n\nIsso pode fazer a mão sumir ou cartas travarem no canto superior esquerdo no multijogador, ou exibir artes de outro pacote mesmo no Padrão do jogo.\n\nMova o Skin Changer para antes desses mods e reinicie o jogo.",
-            ["rus"] = "Следующие моды скинов загрузились раньше Skin Changer и могут вызывать конфликты:\n{0}\n\nВ мультиплеере могут пропадать карты в руке или зависать в левом верхнем углу, а при выборе стандарта игры — показываться чужие арты.\n\nПереместите Skin Changer перед этими модами и перезапустите игру.",
-            ["tha"] = "Mod สกินต่อไปนี้โหลดก่อน Skin Changer และอาจเกิดความขัดแย้ง:\n{0}\n\nอาจทำให้ไพ่บนมือหาย การ์ดค้างมุมซ้ายบนในโหมดผู้เล่นหลายคน หรือเลือกค่าเริ่มต้นของเกมแล้วก็ยังแสดงรูปการ์ดจากแพ็กอื่น\n\nโปรดย้าย Skin Changer ไปไว้ก่อน Mod สกินเหล่านี้แล้วรีสตาร์ตเกม",
-            ["tur"] = "Şu skin modları Skin Changer'dan önce yüklendi ve çakışmaya yol açabilir:\n{0}\n\nBu durum çok oyunculuda elin kaybolmasına, kartların sol üstte takılı kalmasına veya Oyun Varsayılanı seçiliyken bile başka paket görsellerinin görünmesine neden olabilir.\n\nSkin Changer'ı bu skin modlarının önüne taşıyıp oyunu yeniden başlat."
-        };
-
-    private static readonly IReadOnlyDictionary<string, string> LoadOrderRiskWithManagerMessageTexts =
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["eng"] = "The following skin mods loaded before Skin Changer and may cause conflicts:\n{0}\n\nThis can cause missing hands or cards stuck in the top-left corner during multiplayer, or show modded card art even when Game Default is selected.\n\nLoad Order Manager is active. Please drag Skin Changer before these skin mods in Load Order Manager and restart the game.",
-            ["zhs"] = "以下皮肤 Mod 排在本 Mod 前面并已提前加载，存在兼容风险：\n{0}\n\n这可能导致联机时出现手牌消失、出牌卡在屏幕左上角，或者选「游戏默认」也显示这些包的卡图。\n\n检测到已加载 Load Order Manager，请在 Load Order Manager 里把皮肤切换器拖到这些皮肤包前面后重启游戏。",
-            ["zht"] = "以下外觀 Mod 排在 Skin Changer 前面並已提前載入，存在相容風險：\n{0}\n\n這可能導致連線時手牌消失、出牌卡在畫面左上角，或選「遊戲預設」時仍顯示這些包的卡圖。\n\n偵測到已載入 Load Order Manager，請在 Load Order Manager 裡把外觀切換器拖到這些外觀包前面後重新啟動遊戲。",
-            ["deu"] = "Die folgenden Skin-Mods wurden vor Skin Changer geladen und können Konflikte verursachen:\n{0}\n\nDies kann im Mehrspieler zu fehlenden Handkarten, oben links hängenbleibenden Karten oder fremden Kartenbildern trotz Spielstandard führen.\n\nLoad Order Manager ist aktiv. Ziehe Skin Changer in Load Order Manager vor diese Skin-Mods und starte das Spiel neu.",
-            ["esp"] = "Los siguientes mods de aspecto se cargaron antes que Skin Changer y pueden causar conflictos:\n{0}\n\nEsto puede provocar manos vacías o cartas atascadas en la esquina superior izquierda en multijugador, o mostrar arte de otro mod al elegir el predeterminado.\n\nLoad Order Manager está activo. Arrastra Skin Changer delante de estos mods en Load Order Manager y reinicia el juego.",
-            ["spa"] = "Los siguientes mods de aspecto se cargaron antes que Skin Changer y pueden causar conflictos:\n{0}\n\nEsto puede provocar manos vacías o cartas atascadas en la esquina superior izquierda en multijugador, o mostrar arte de otro mod al elegir el predeterminado.\n\nLoad Order Manager está activo. Arrastra Skin Changer delante de estos mods en Load Order Manager y reinicia el juego.",
-            ["fra"] = "Les mods d’apparence suivants se sont chargés avant Skin Changer et peuvent provoquer des conflits :\n{0}\n\nCela peut faire disparaître la main ou bloquer les cartes en haut à gauche en multijoueur, ou afficher leurs illustrations même avec l’option par défaut.\n\nLoad Order Manager est actif. Faites glisser Skin Changer devant ces mods dans Load Order Manager puis redémarrez le jeu.",
-            ["ita"] = "I seguenti mod di aspetto sono stati caricati prima di Skin Changer e possono causare conflitti:\n{0}\n\nCiò può far scomparire la mano o bloccare le carte in alto a sinistra in multigiocatore, o mostrare illustrazioni modificate anche con Predefinito.\n\nLoad Order Manager è attivo. Trascina Skin Changer prima di questi mod in Load Order Manager e riavvia il gioco.",
-            ["jpn"] = "以下のスキン Mod が Skin Changer より先に読み込まれており、競合のおそれがあります：\n{0}\n\nマルチプレイで手札が消える・カードが画面左上に残る、「ゲーム標準」でも別パックの絵が表示されるなどの不具合が起きることがあります。\n\nLoad Order Manager が有効です。Load Order Manager で Skin Changer をこれらのスキン Mod より前にドラッグして再起動してください。",
-            ["kor"] = "다음 스킨 모드가 Skin Changer보다 먼저 로드되어 충돌 위험이 있습니다:\n{0}\n\n멀티플레이 중 손패가 사라지거나 카드가 왼쪽 위에 멈추거나, 게임 기본을 선택해도 다른 팩의 카드 일러스트가 표시될 수 있습니다.\n\nLoad Order Manager가 활성화되어 있습니다. Load Order Manager에서 Skin Changer를 이 스킨 모드들 앞으로 드래그한 뒤 재시작하세요.",
-            ["pol"] = "Następujące mody skórek załadowały się przed Skin Changer i mogą powodować konflikty:\n{0}\n\nMoże to powodować znikanie ręki, zacinanie się kart w lewym górnym rogu w trybie wieloosobowym lub wyświetlanie grafik z moda mimo wyboru domyślnej gry.\n\nWykryto Load Order Manager. Przeciągnij Skin Changer przed te mody w Load Order Manager i uruchom grę ponownie.",
-            ["ptb"] = "Os seguintes mods de aparência carregaram antes do Skin Changer e podem causar conflitos:\n{0}\n\nIsso pode fazer a mão sumir ou cartas travarem no canto superior esquerdo no multijogador, ou exibir artes de outro pacote mesmo no Padrão do jogo.\n\nO Load Order Manager está ativo. Arraste o Skin Changer para antes desses mods no Load Order Manager e reinicie o jogo.",
-            ["rus"] = "Следующие моды скинов загрузились раньше Skin Changer и могут вызывать конфликты:\n{0}\n\nВ мультиплеере могут пропадать карты в руке или зависать в левом верхнем углу, а при выборе стандарта игры — показываться чужие арты.\n\nАктивен Load Order Manager. Перетащите Skin Changer перед этими модами в Load Order Manager и перезапустите игру.",
-            ["tha"] = "Mod สกินต่อไปนี้โหลดก่อน Skin Changer และอาจเกิดความขัดแย้ง:\n{0}\n\nอาจทำให้ไพ่บนมือหาย การ์ดค้างมุมซ้ายบนในโหมดผู้เล่นหลายคน หรือเลือกค่าเริ่มต้นของเกมแล้วก็ยังแสดงรูปการ์ดจากแพ็กอื่น\n\nตรวจพบ Load Order Manager โปรดลาก Skin Changer ไปไว้ก่อน Mod สกินเหล่านี้ใน Load Order Manager แล้วรีสตาร์ตเกม",
-            ["tur"] = "Şu skin modları Skin Changer'dan önce yüklendi ve çakışmaya yol açabilir:\n{0}\n\nBu durum çok oyunculuda elin kaybolmasına, kartların sol üstte takılı kalmasına veya Oyun Varsayılanı seçiliyken bile başka paket görsellerinin görünmesine neden olabilir.\n\nLoad Order Manager etkin. Lütfen Load Order Manager içinde Skin Changer'ı bu skin modlarının önüne sürükleyip oyunu yeniden başlat."
-        };
-
     private static readonly IReadOnlyDictionary<string, string> LoadOrderWithManagerMessageTexts =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["eng"] = "The following skin mods currently load before Skin Changer:\n{0}\n\nLoad Order Manager is active. Please drag Skin Changer before these skin mods in Load Order Manager and restart the game.",
-            ["zhs"] = "检测到以下皮肤 Mod 排在本 Mod 前面：\n{0}\n\n检测到已加载 Load Order Manager，请在 Load Order Manager 里把皮肤切换器拖到这些皮肤包前面后重启游戏。",
-            ["zht"] = "偵測到以下外觀 Mod 排在 Skin Changer 前面：\n{0}\n\n偵測到已載入 Load Order Manager，請在 Load Order Manager 裡把外觀切換器拖到這些外觀包前面後重新啟動遊戲。",
-            ["deu"] = "Die folgenden Skin-Mods laden derzeit vor Skin Changer:\n{0}\n\nLoad Order Manager ist aktiv. Ziehe Skin Changer in Load Order Manager vor diese Skin-Mods und starte das Spiel neu.",
-            ["esp"] = "Los siguientes mods de aspecto se cargan actualmente antes que Skin Changer:\n{0}\n\nLoad Order Manager está activo. Arrastra Skin Changer delante de estos mods en Load Order Manager y reinicia el juego.",
-            ["spa"] = "Los siguientes mods de aspecto se cargan actualmente antes que Skin Changer:\n{0}\n\nLoad Order Manager está activo. Arrastra Skin Changer delante de estos mods en Load Order Manager y reinicia el juego.",
-            ["fra"] = "Les mods d’apparence suivants se chargent actuellement avant Skin Changer :\n{0}\n\nLoad Order Manager est actif. Faites glisser Skin Changer devant ces mods dans Load Order Manager puis redémarrez le jeu.",
-            ["ita"] = "I seguenti mod di aspetto si caricano attualmente prima di Skin Changer:\n{0}\n\nLoad Order Manager è attivo. Trascina Skin Changer prima di questi mod in Load Order Manager e riavvia il gioco.",
-            ["jpn"] = "以下のスキン Mod が Skin Changer より前に読み込まれています：\n{0}\n\nLoad Order Manager が有効です。Load Order Manager で Skin Changer をこれらのスキン Mod より前にドラッグして再起動してください。",
-            ["kor"] = "다음 스킨 모드가 현재 Skin Changer보다 먼저 로드됩니다:\n{0}\n\nLoad Order Manager가 활성화되어 있습니다. Load Order Manager에서 Skin Changer를 이 스킨 모드들 앞으로 드래그한 뒤 재시작하세요.",
-            ["pol"] = "Następujące mody skórek ładują się obecnie przed Skin Changer:\n{0}\n\nWykryto Load Order Manager. Przeciągnij Skin Changer przed te mody w Load Order Manager i uruchom grę ponownie.",
-            ["ptb"] = "Os seguintes mods de aparência carregam atualmente antes do Skin Changer:\n{0}\n\nO Load Order Manager está ativo. Arraste o Skin Changer para antes desses mods no Load Order Manager e reinicie o jogo.",
-            ["rus"] = "Следующие моды скинов сейчас загружаются перед Skin Changer:\n{0}\n\nАктивен Load Order Manager. Перетащите Skin Changer перед этими модами в Load Order Manager и перезапустите игру.",
-            ["tha"] = "Mod สกินต่อไปนี้กำลังโหลดก่อน Skin Changer:\n{0}\n\nตรวจพบ Load Order Manager โปรดลาก Skin Changer ไปไว้ก่อน Mod สกินเหล่านี้ใน Load Order Manager แล้วรีสตาร์ตเกม",
-            ["tur"] = "Şu skin modları şu anda Skin Changer'dan önce yükleniyor:\n{0}\n\nLoad Order Manager etkin. Lütfen Load Order Manager içinde Skin Changer'ı bu skin modlarının önüne sürükleyip oyunu yeniden başlat."
-        };
-
-    private static readonly IReadOnlyDictionary<string, string> LoadOrderRiskFirstInstallMessageTexts =
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["eng"] = "The following skin mods loaded before Skin Changer in this session and may cause conflicts:\n{0}\n\nThis can cause missing hands or cards stuck in the top-left corner during multiplayer, or show modded card art even when Game Default is selected.\n\nSkin Changer has been moved before them automatically. [color=#F0C951][b]Restart the game for skin management to take effect.[/b][/color]",
-            ["zhs"] = "以下皮肤 Mod 本次已提前加载，存在兼容风险：\n{0}\n\n这可能导致联机时出现手牌消失、出牌卡在屏幕左上角，或者选「游戏默认」也显示这些包的卡图。\n\n本 Mod 已自动移到它们前面，[color=#F0C951][b]请重启游戏，使皮肤接管生效。[/b][/color]",
-            ["zht"] = "以下外觀 Mod 本次已提前載入，存在相容風險：\n{0}\n\n這可能導致連線時手牌消失、出牌卡在畫面左上角，或選「遊戲預設」時仍顯示這些包的卡圖。\n\n本 Mod 已自動移到它們前面，[color=#F0C951][b]請重新啟動遊戲，讓外觀管理生效。[/b][/color]",
-            ["deu"] = "Die folgenden Skin-Mods wurden in dieser Sitzung vor Skin Changer geladen und können Konflikte verursachen:\n{0}\n\nDies kann im Mehrspieler zu fehlenden Handkarten, oben links hängenbleibenden Karten oder fremden Kartenbildern trotz Spielstandard führen.\n\nSkin Changer wurde automatisch davor verschoben. [color=#F0C951][b]Starte das Spiel neu, damit die Skin-Verwaltung wirksam wird.[/b][/color]",
-            ["esp"] = "Los siguientes mods de aspecto se cargaron antes que Skin Changer en esta sesión y pueden causar conflictos:\n{0}\n\nEsto puede provocar manos vacías o cartas atascadas en la esquina superior izquierda en multijugador, o mostrar arte de otro mod al elegir el predeterminado.\n\nSkin Changer se ha movido automáticamente delante de ellos. [color=#F0C951][b]Reinicia el juego para que surta efecto.[/b][/color]",
-            ["spa"] = "Los siguientes mods de aspecto se cargaron antes que Skin Changer en esta sesión y pueden causar conflictos:\n{0}\n\nEsto puede provocar manos vacías o cartas atascadas en la esquina superior izquierda en multijugador, o mostrar arte de otro mod al elegir el predeterminado.\n\nSkin Changer se ha movido automáticamente delante de ellos. [color=#F0C951][b]Reinicia el juego para que surta efecto.[/b][/color]",
-            ["fra"] = "Les mods d’apparence suivants se sont chargés avant Skin Changer lors de cette session et peuvent provoquer des conflits :\n{0}\n\nCela peut faire disparaître la main ou bloquer les cartes en haut à gauche en multijoueur, ou afficher leurs illustrations même avec l’option par défaut.\n\nSkin Changer a été déplacé automatiquement devant eux. [color=#F0C951][b]Redémarrez le jeu pour appliquer la gestion des skins.[/b][/color]",
-            ["ita"] = "I seguenti mod di aspetto sono stati caricati prima di Skin Changer in questa sessione e possono causare conflitti:\n{0}\n\nCiò può far scomparire la mano o bloccare le carte in alto a sinistra in multigiocatore, o mostrare illustrazioni modificate anche con Predefinito.\n\nSkin Changer è stato spostato automaticamente prima di loro. [color=#F0C951][b]Riavvia il gioco per rendere effettiva la gestione.[/b][/color]",
-            ["jpn"] = "以下のスキン Mod が今回 Skin Changer より先に読み込まれており、競合のおそれがあります：\n{0}\n\nマルチプレイで手札が消える・カードが画面左上に残る、「ゲーム標準」でも別パックの絵が表示されるなどの不具合が起きることがあります。\n\nSkin Changer は自動的に前へ移動しました。[color=#F0C951][b]スキン管理を有効にするためゲームを再起動してください。[/b][/color]",
-            ["kor"] = "다음 스킨 모드가 이번 실행에서 Skin Changer보다 먼저 로드되어 충돌 위험이 있습니다:\n{0}\n\n멀티플레이 중 손패가 사라지거나 카드가 왼쪽 위에 멈추거나, 게임 기본을 선택해도 다른 팩의 카드 일러스트가 표시될 수 있습니다.\n\nSkin Changer를 자동으로 앞으로 옮겼습니다. [color=#F0C951][b]스킨 관리를 적용하려면 게임을 재시작하세요.[/b][/color]",
-            ["pol"] = "Następujące mody skórek załadowały się w tej sesji przed Skin Changer i mogą powodować konflikty:\n{0}\n\nMoże to powodować znikanie ręki, zacinanie się kart w lewym górnym rogu w trybie wieloosobowym lub wyświetlanie grafik z moda mimo wyboru domyślnej gry.\n\nSkin Changer został automatycznie przeniesiony przed nie. [color=#F0C951][b]Uruchom grę ponownie, aby zarządzanie skórkami zadziałało.[/b][/color]",
-            ["ptb"] = "Os seguintes mods de aparência carregaram antes do Skin Changer nesta sessão e podem causar conflitos:\n{0}\n\nIsso pode fazer a mão sumir ou cartas travarem no canto superior esquerdo no multijogador, ou exibir artes de outro pacote mesmo no Padrão do jogo.\n\nO Skin Changer foi movido automaticamente para antes deles. [color=#F0C951][b]Reinicie o jogo para ativar o gerenciamento de visuais.[/b][/color]",
-            ["rus"] = "Следующие моды скинов загрузились в этой сессии раньше Skin Changer и могут вызывать конфликты:\n{0}\n\nВ мультиплеере могут пропадать карты в руке или зависать в левом верхнем углу, а при выборе стандарта игры — показываться чужие арты.\n\nSkin Changer автоматически перемещён перед ними. [color=#F0C951][b]Перезапустите игру, чтобы управление скинами вступило в силу.[/b][/color]",
-            ["tha"] = "Mod สกินต่อไปนี้โหลดก่อน Skin Changer ในรอบนี้และอาจเกิดความขัดแย้ง:\n{0}\n\nอาจทำให้ไพ่บนมือหาย การ์ดค้างมุมซ้ายบนในโหมดผู้เล่นหลายคน หรือเลือกค่าเริ่มต้นของเกมแล้วก็ยังแสดงรูปการ์ดจากแพ็กอื่น\n\nย้าย Skin Changer ไปไว้ด้านหน้าให้อัตโนมัติแล้ว [color=#F0C951][b]โปรดรีสตาร์ตเกมเพื่อให้การจัดการสกินมีผล[/b][/color]",
-            ["tur"] = "Şu skin modları bu oturumda Skin Changer'dan önce yüklendi ve çakışmaya yol açabilir:\n{0}\n\nBu durum çok oyunculuda elin kaybolmasına, kartların sol üstte takılı kalmasına veya Oyun Varsayılanı seçiliyken bile başka paket görsellerinin görünmesine neden olabilir.\n\nSkin Changer otomatik olarak bunların önüne taşındı. [color=#F0C951][b]Skin yönetiminin etkinleşmesi için oyunu yeniden başlat.[/b][/color]"
+            ["eng"] = "Detected {0} skin mod(s) loading before Skin Changer. Skin Changer must load before all skin mods to take over properly; otherwise card art, merchants, or character appearances may glitch, or hands may disappear in multiplayer.\n\nLoad Order Manager is active. Please drag Skin Changer before all skin mods in Load Order Manager (dragging it near the top is easiest), then restart the game. This reminder will appear on every launch until the order is fixed.",
+            ["zhs"] = "检测到 {0} 个皮肤 Mod 排在皮肤切换器前面。皮肤切换器需要排在所有皮肤 Mod 前面才能正常接管，否则可能出现卡图、商人或角色外观错乱，联机时手牌消失等问题。\n\n检测到已加载 Load Order Manager，请在 Load Order Manager 里把皮肤切换器拖到所有皮肤 Mod 前面（拖到列表靠上最省事），然后重启游戏。排好之前，每次启动都会提醒。",
+            ["zht"] = "偵測到 {0} 個外觀 Mod 排在外觀切換器前面。外觀切換器必須排在所有外觀 Mod 前面才能正常接管，否則可能出現卡圖、商人或角色外觀錯亂，連線時手牌消失等問題。\n\n偵測到已載入 Load Order Manager，請在 Load Order Manager 裡把外觀切換器拖到所有外觀 Mod 前面（拖到清單上方最省事），然後重新啟動遊戲。排好之前，每次啟動都會提醒。",
+            ["deu"] = "{0} Skin-Mod(s) laden vor Skin Changer. Skin Changer muss vor allen Skin-Mods stehen, um korrekt zu übernehmen; andernfalls kann es zu fehlerhaften Kartenbildern, Händler- oder Charakterdarstellungen sowie verschwundenen Handkarten im Mehrspielermodus kommen.\n\nLoad Order Manager ist aktiv. Ziehe Skin Changer im Load Order Manager vor alle Skin-Mods (am einfachsten weit nach oben in der Liste) und starte das Spiel neu. Bis die Reihenfolge korrigiert ist, erscheint dieser Hinweis bei jedem Start.",
+            ["esp"] = "Se detectaron {0} mod(s) de aspectos cargándose antes que Skin Changer. Skin Changer debe colocarse delante de todos los mods de aspectos para funcionar correctamente; de lo contrario, el arte de cartas, mercaderes o personajes puede fallar, o desaparecer las manos en multijugador.\n\nLoad Order Manager está activo. Arrastra Skin Changer delante de todos los mods de aspectos en Load Order Manager (lo más práctico es subirlo cerca del principio de la lista) y reinicia el juego. Este aviso aparecerá en cada inicio hasta corregirlo.",
+            ["spa"] = "Se han detectado {0} mod(s) de aspectos cargándose antes que Skin Changer. Skin Changer debe ir delante de todos los mods de aspectos para tomar el control correctamente; de lo contrario, pueden fallar las ilustraciones de cartas, mercaderes o personajes, o desaparecer la mano en multijugador.\n\nLoad Order Manager está activo. Arrastra Skin Changer delante de todos los mods de aspectos en Load Order Manager (subirlo cerca del principio de la lista es lo más cómodo) y reinicia el juego. Este aviso aparecerá en cada inicio hasta que se corrija.",
+            ["fra"] = "{0} mod(s) d'apparence se chargent avant Skin Changer. Skin Changer doit être placé avant tous les mods d'apparence pour prendre le relais correctement ; sinon, les illustrations de cartes, marchands ou personnages peuvent se dérégler, ou la main peut disparaître en multijoueur.\n\nLoad Order Manager est actif. Faites glisser Skin Changer devant tous les mods d'apparence dans Load Order Manager (le remonter vers le haut de la liste est le plus simple), puis redémarrez le jeu. Ce rappel s'affichera à chaque lancement tant que l'ordre ne sera pas corrigé.",
+            ["ita"] = "Rilevato/i {0} mod di skin caricati prima di Skin Changer. Skin Changer deve trovarsi prima di tutti i mod di skin per funzionare correttamente; altrimenti l'arte delle carte, i mercanti o l'aspetto dei personaggi possono alterarsi, o la mano può scomparire in multigiocatore.\n\nLoad Order Manager è attivo. Trascina Skin Changer prima di tutti i mod di skin in Load Order Manager (portarlo in cima alla lista è la soluzione più rapida), poi riavvia il gioco. Questo avviso comparirà a ogni avvio finché l'ordine non sarà sistemato.",
+            ["jpn"] = "Skin Changer より前に読み込まれるスキン Mod を {0} 個検出しました。正常に管理するにはすべてのスキン Mod より前に配置する必要があります。そうしないとカード画像・商人・キャラクター外見の乱れや、マルチプレイで手札が消えるなどの不具合が起きることがあります。\n\nLoad Order Manager が有効です。Load Order Manager で Skin Changer をすべてのスキン Mod より前へドラッグ（リストの上の方へ移動するのが一番簡単です）してからゲームを再起動してください。修正されるまで起動のたびにお知らせします。",
+            ["kor"] = "Skin Changer보다 먼저 로드되는 스킨 모드 {0}개가 감지되었습니다. 정상적인 적용을 위해 Skin Changer가 모든 스킨 모드보다 앞에 있어야 하며, 그렇지 않으면 카드 일러스트·상인·캐릭터 외형이 어긋나거나 멀티플레이에서 손패가 사라질 수 있습니다.\n\nLoad Order Manager가 활성화되어 있습니다. Load Order Manager에서 Skin Changer를 모든 스킨 모드 앞으로 드래그한 뒤(목록 위쪽으로 올리는 것이 가장 간편합니다) 게임을 재시작하세요. 정렬될 때까지 실행할 때마다 안내가 표시됩니다.",
+            ["pol"] = "Wykryto {0} mod(y) skórek ładujące się przed Skin Changer. Skin Changer musi znajdować się przed wszystkimi modami skórek, aby prawidłowo przejąć kontrolę; w przeciwnym razie grafiki kart, kupcy lub wygląd postaci mogą się psuć, a w trybie wieloosobowym mogą znikać karty na ręce.\n\nWykryto Load Order Manager. Przeciągnij Skin Changer przed wszystkie mody skórek w Load Order Manager (najprościej przeciągnąć go na górę listy), a następnie uruchom grę ponownie. Przypomnienie będzie pojawiać się przy każdym uruchomieniu, dopóki kolejność nie zostanie poprawiona.",
+            ["ptb"] = "{0} mod(s) de visual estão carregando antes do Skin Changer. O Skin Changer precisa vir antes de todos os mods de visual para assumir corretamente; caso contrário, artes de cartas, mercadores ou aparências de personagens podem bugar, ou as mãos podem sumir no multijogador.\n\nO Load Order Manager está ativo. Arraste o Skin Changer para antes de todos os mods de visual no Load Order Manager (arrastá-lo para perto do topo da lista é mais prático) e reinicie o jogo. Este aviso aparecerá a cada inicialização até a ordem ser corrigida.",
+            ["rus"] = "Обнаружено модов обликов перед Skin Changer: {0}. Skin Changer должен загружаться раньше всех модов обликов для корректной работы; иначе возможны сбои иллюстраций карт, торговцев или обликов персонажей, а также исчезновение руки в мультиплеере.\n\nАктивен Load Order Manager. Перетащите Skin Changer выше всех модов обликов в Load Order Manager (проще всего перетащить его ближе к верху списка) и перезапустите игру. Напоминание будет появляться при каждом запуске, пока порядок не исправлен.",
+            ["tha"] = "ตรวจพบม็อดสกิน {0} รายการโหลดก่อน Skin Changer โดย Skin Changer ต้องอยู่หน้าม็อดสกินทั้งหมดจึงจะจัดการได้ถูกต้อง มิฉะนั้นภาพการ์ด พ่อค้า หรือรูปลักษณ์ตัวละครอาจเพี้ยน หรือไพ่บนมือหายในโหมดผู้เล่นหลายคนได้\n\nตรวจพบ Load Order Manager โปรดลาก Skin Changer ไปไว้ก่อนม็อดสกินทั้งหมดใน Load Order Manager (ลากขึ้นไปด้านบนของรายการจะสะดวกที่สุด) แล้วรีสตาร์ตเกม ระบบจะแจ้งเตือนทุกครั้งที่เปิดเกมจนกว่าจะจัดลำดับเรียบร้อย",
+            ["tur"] = "Skin Changer'dan önce yüklenen {0} görünüm modu algılandı. Skin Changer'ın düzgün devreye girebilmesi için tüm görünüm modlarının önünde yer alması gerekir; aksi halde kart görselleri, tüccarlar veya karakter görünümleri bozulabilir ya da çok oyunculuda eldeki kartlar kaybolabilir.\n\nLoad Order Manager etkin. Lütfen Load Order Manager içinde Skin Changer'ı tüm görünüm modlarının önüne sürükleyin (listenin üst kısmına taşımak en kolayıdır), ardından oyunu yeniden başlatın. Sıra düzeltilene kadar her açılışta bu uyarı gösterilir."
         };
 
     public static string Get(ModText text) =>
@@ -1410,14 +1347,8 @@ internal static partial class ModLocalization
             ? LoadOrderChoiceMessageTexts.GetValueOrDefault(CurrentLanguage, LoadOrderChoiceMessageTexts["eng"])
         : text == ModText.LoadOrderDecline
             ? LoadOrderDeclineTexts.GetValueOrDefault(CurrentLanguage, LoadOrderDeclineTexts["eng"])
-        : text == ModText.LoadOrderRiskMessage
-            ? LoadOrderRiskMessageTexts.GetValueOrDefault(CurrentLanguage, LoadOrderRiskMessageTexts["eng"])
-        : text == ModText.LoadOrderRiskWithManagerMessage
-            ? LoadOrderRiskWithManagerMessageTexts.GetValueOrDefault(CurrentLanguage, LoadOrderRiskWithManagerMessageTexts["eng"])
         : text == ModText.LoadOrderWithManagerMessage
             ? LoadOrderWithManagerMessageTexts.GetValueOrDefault(CurrentLanguage, LoadOrderWithManagerMessageTexts["eng"])
-        : text == ModText.LoadOrderRiskFirstInstallMessage
-            ? LoadOrderRiskFirstInstallMessageTexts.GetValueOrDefault(CurrentLanguage, LoadOrderRiskFirstInstallMessageTexts["eng"])
         : text == ModText.EventTextOnlySuffix
             ? EventTextOnlySuffixTexts.GetValueOrDefault(CurrentLanguage, EventTextOnlySuffixTexts["eng"])
         : text == ModText.SettingsShowPauseAppearanceEntry

@@ -93,10 +93,10 @@ internal static class LoadOrderSafetyTests
 
             var shouldPrompt = controller.GetMethod("ShouldPromptForOrderChange", Static)!;
             Require((bool)shouldPrompt.Invoke(null, [true, 1])! &&
-                    !(bool)shouldPrompt.Invoke(null, [false, 1])! &&
+                    (bool)shouldPrompt.Invoke(null, [false, 1])! &&
                     !(bool)shouldPrompt.Invoke(null, [true, 0])! &&
                     !(bool)shouldPrompt.Invoke(null, [false, 0])!,
-                "加载顺序询问必须同时满足“顺序发生变化”和“有提供者在前面”，任一不满足都不弹。");
+                "只要有皮肤提供者在前面就必须弹出加载顺序提醒，前面没有提供者时不弹。");
 
             // F35 回归：首次自动排序要把本次移动的提供者写入记忆，否则下一次手动上移仍会被
             // 当成新提供者压回。模拟“第一次排序记住 Skin，第二次玩家把 Skin 移回上方”。

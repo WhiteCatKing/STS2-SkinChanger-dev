@@ -26,21 +26,20 @@ internal enum LoadOrderPromptKind
 {
     None,
     FirstInstallAutoMoved,
-    FirstInstallRiskAutoMoved,
-    OrderChangedChoice,
-    RiskChoice,
-    OrderWithExternalManager,
-    RiskWithExternalManager
+    OrderChoice,
+    ManualWithExternalManager,
+    AutoMoveFailedManual
 }
 
 internal sealed record LoadOrderPromptPlan(
     LoadOrderPromptKind Kind,
     ModText? MessageKey,
-    IReadOnlyList<Mod> ListedProviders,
+    int ProviderCount,
+    IReadOnlyList<Mod> ProvidersAboveSelf,
     bool ShowRestartButton,
     bool ShouldAutoMove,
     bool SaveSnapshotOnSchedule,
-    bool SaveSnapshotOnDecline);
+    string? FailureDetail = null);
 
 internal static class LoadOrderRiskDetector
 {
@@ -164,6 +163,21 @@ internal static class LoadOrderRiskDetector
             ? catalog.ProtectGlobalCanonicalPackFile(path)
             : SkinCatalog.IsSharedGameAtlasPath(path));
 
+    internal static string FormatProvidersAboveSelfLogLine(IReadOnlyList<Mod> providersAboveSelf)
+    {
+        var items = providersAboveSelf.Select(mod =>
+        {
+            var displayName = GetDisplayName(mod);
+            var id = mod.manifest?.id;
+            return !string.IsNullOrWhiteSpace(id) &&
+                   !string.Equals(displayName, id, StringComparison.OrdinalIgnoreCase)
+                ? $"{displayName} ({id})"
+                : displayName;
+        });
+        return $"[加载顺序] 排在皮肤切换器之前的皮肤 Mod（共 {providersAboveSelf.Count} 个）: " +
+               string.Join("、", items);
+    }
+
     internal static string FormatRiskLogLine(IReadOnlyList<DangerousLoadOrderProvider> dangerousProviders)
     {
         var items = dangerousProviders.Select(item => $"{item.DisplayName}({FormatReasonTag(item.Reasons)})");
@@ -187,139 +201,69 @@ internal static class LoadOrderRiskDetector
         IReadOnlyList<Mod> providersAboveSelf,
         IReadOnlyList<DangerousLoadOrderProvider> dangerousProviders)
     {
+        _ = isUpgradeBaselineOrLegacySnapshot;
+        _ = orderChanged;
+        _ = shouldShowWarning;
+        _ = dangerousProviders;
+
         if (providersAboveSelf.Count == 0)
         {
             return new LoadOrderPromptPlan(
                 LoadOrderPromptKind.None,
                 MessageKey: null,
-                ListedProviders: [],
+                ProviderCount: 0,
+                ProvidersAboveSelf: [],
                 ShowRestartButton: false,
                 ShouldAutoMove: false,
-                SaveSnapshotOnSchedule: true,
-                SaveSnapshotOnDecline: false);
-        }
-
-        var dangerousMods = dangerousProviders.Select(item => item.Mod).ToArray();
-        if (dangerousMods.Length > 0)
-        {
-            if (hasExternalLoadOrderManager)
-            {
-                return new LoadOrderPromptPlan(
-                    LoadOrderPromptKind.RiskWithExternalManager,
-                    ModText.LoadOrderRiskWithManagerMessage,
-                    dangerousMods,
-                    ShowRestartButton: false,
-                    ShouldAutoMove: false,
-                    SaveSnapshotOnSchedule: false,
-                    SaveSnapshotOnDecline: false);
-            }
-
-            if (isFirstInstall)
-            {
-                return new LoadOrderPromptPlan(
-                    LoadOrderPromptKind.FirstInstallRiskAutoMoved,
-                    ModText.LoadOrderRiskFirstInstallMessage,
-                    dangerousMods,
-                    ShowRestartButton: true,
-                    ShouldAutoMove: true,
-                    SaveSnapshotOnSchedule: false,
-                    SaveSnapshotOnDecline: false);
-            }
-
-            return new LoadOrderPromptPlan(
-                LoadOrderPromptKind.RiskChoice,
-                ModText.LoadOrderRiskMessage,
-                dangerousMods,
-                ShowRestartButton: true,
-                ShouldAutoMove: false,
-                SaveSnapshotOnSchedule: false,
-                SaveSnapshotOnDecline: false);
-        }
-
-        // No dangerous providers above self: preserve existing behavior, except when LoadOrderManager
-        // is loaded (never auto-move or offer "Prioritize & Restart" against it).
-        if (isFirstInstall)
-        {
-            if (!shouldShowWarning)
-            {
-                return new LoadOrderPromptPlan(
-                    LoadOrderPromptKind.None,
-                    MessageKey: null,
-                    ListedProviders: [],
-                    ShowRestartButton: false,
-                    ShouldAutoMove: false,
-                    SaveSnapshotOnSchedule: true,
-                    SaveSnapshotOnDecline: false);
-            }
-
-            if (hasExternalLoadOrderManager)
-            {
-                return new LoadOrderPromptPlan(
-                    LoadOrderPromptKind.OrderWithExternalManager,
-                    ModText.LoadOrderWithManagerMessage,
-                    providersAboveSelf,
-                    ShowRestartButton: false,
-                    ShouldAutoMove: false,
-                    SaveSnapshotOnSchedule: true,
-                    SaveSnapshotOnDecline: false);
-            }
-
-            return new LoadOrderPromptPlan(
-                LoadOrderPromptKind.FirstInstallAutoMoved,
-                ModText.LoadOrderMessage,
-                providersAboveSelf,
-                ShowRestartButton: true,
-                ShouldAutoMove: true,
-                SaveSnapshotOnSchedule: false,
-                SaveSnapshotOnDecline: false);
-        }
-
-        if (isUpgradeBaselineOrLegacySnapshot)
-        {
-            return new LoadOrderPromptPlan(
-                LoadOrderPromptKind.None,
-                MessageKey: null,
-                ListedProviders: [],
-                ShowRestartButton: false,
-                ShouldAutoMove: false,
-                SaveSnapshotOnSchedule: true,
-                SaveSnapshotOnDecline: false);
-        }
-
-        if (!LoadOrderWarningController.ShouldPromptForOrderChange(orderChanged, providersAboveSelf.Count) ||
-            !shouldShowWarning)
-        {
-            return new LoadOrderPromptPlan(
-                LoadOrderPromptKind.None,
-                MessageKey: null,
-                ListedProviders: [],
-                ShowRestartButton: false,
-                ShouldAutoMove: false,
-                SaveSnapshotOnSchedule: orderChanged && !shouldShowWarning,
-                SaveSnapshotOnDecline: false);
+                SaveSnapshotOnSchedule: true);
         }
 
         if (hasExternalLoadOrderManager)
         {
             return new LoadOrderPromptPlan(
-                LoadOrderPromptKind.OrderWithExternalManager,
+                LoadOrderPromptKind.ManualWithExternalManager,
                 ModText.LoadOrderWithManagerMessage,
-                providersAboveSelf,
+                ProviderCount: providersAboveSelf.Count,
+                ProvidersAboveSelf: providersAboveSelf,
                 ShowRestartButton: false,
                 ShouldAutoMove: false,
-                SaveSnapshotOnSchedule: true,
-                SaveSnapshotOnDecline: false);
+                SaveSnapshotOnSchedule: true);
+        }
+
+        if (isFirstInstall)
+        {
+            return new LoadOrderPromptPlan(
+                LoadOrderPromptKind.FirstInstallAutoMoved,
+                ModText.LoadOrderMessage,
+                ProviderCount: providersAboveSelf.Count,
+                ProvidersAboveSelf: providersAboveSelf,
+                ShowRestartButton: true,
+                ShouldAutoMove: true,
+                SaveSnapshotOnSchedule: false);
         }
 
         return new LoadOrderPromptPlan(
-            LoadOrderPromptKind.OrderChangedChoice,
+            LoadOrderPromptKind.OrderChoice,
             ModText.LoadOrderChoiceMessage,
-            providersAboveSelf,
+            ProviderCount: providersAboveSelf.Count,
+            ProvidersAboveSelf: providersAboveSelf,
             ShowRestartButton: true,
             ShouldAutoMove: false,
-            SaveSnapshotOnSchedule: false,
-            SaveSnapshotOnDecline: true);
+            SaveSnapshotOnSchedule: true);
     }
+
+    internal static LoadOrderPromptPlan ResolveAutoMoveFailureFallbackPlan(
+        IReadOnlyList<Mod> providersAboveSelf,
+        string? failureDetail = null) =>
+        new(
+            LoadOrderPromptKind.AutoMoveFailedManual,
+            ModText.LoadOrderFailure,
+            ProviderCount: providersAboveSelf.Count,
+            ProvidersAboveSelf: providersAboveSelf,
+            ShowRestartButton: false,
+            ShouldAutoMove: false,
+            SaveSnapshotOnSchedule: true,
+            FailureDetail: failureDetail);
 
     internal static string GetDisplayName(Mod mod) =>
         !string.IsNullOrWhiteSpace(mod.manifest?.name)
