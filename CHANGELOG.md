@@ -6,6 +6,13 @@
 - 门禁：74 项双引用（正式版 v0.111.1、测试版 v0.115.0）全过（68 PASS、6 PASS+EXT、0 FAIL、0 NOT RUN、0 GAP，耗时 79.8s），双端 0 警告 0 错误，19 项 SEPARATE 单项双端全过。
 - 实机：云在 v0.115.0 完成 1.0.45.1 与 1.0.45.2 单人实测验收（1.0.46 相对 1.0.45.2 只改版本号、文案、公告与维护规矩）。
 - 工坊：WorkshopPublisher 上传到条目 3787302680，12 张附加预览同步，15 种语言简介发布并核对通过；上传目录 `STS2_Work/workshop_content_1.0.20` 含两份 DLL、`SkinChanger.json` 与中英兼容指南，共 4,666,521 B；DLL SHA-256 `60EBA4329FB2F271DC4EEF7956586E73079C5F216DE7E25B9E52E6606AC057ED`。上传前按官方 Mod 规则 1–4 与工坊版 `5af9101` 对照，无新增违规类别。
+### 1.0.46 补充更新（2026-12-15，工坊小版本更新）
+汇总 1.0.46（`0e302e5`）之后的白猫 1.0.46.1–1.0.46.3 与云方 1.0.46.4；游戏内公告见 `STS2SkinChanger/Announcements/announcement.zh.md` / `.en.md` `1.0.46` 节下的 `1.0.46.4`、`1.0.46.1`，工坊改动说明在 `workshop/workshop.json` 的 `changeNote`。
+- 1.0.46.1–1.0.46.3（白猫，`f306dd0`、`2451a8b`，交接见 `docs/handoff2/2026-12-15_白猫_1.0.46.1_帝皇蟹与邪教徒换装隔离.md`、`docs/handoff2/2026-12-15_白猫_1.0.46.2_怪物半血换装诊断.md`、`docs/handoff2/2026-12-15_白猫_1.0.46.3_帝皇蟹半血换装维修日志.md`）：修复帝皇蟹半血换装不生效及共用 `MonsterHurtSpinePatch.Postfix(Creature)` 前置空引用异常，并将工坊「怪物娘化」帝皇蟹与双邪教徒立绘隔离到选中时各自生效。
+- 1.0.46.4（云，`ad22cf7`，交接见 `docs/handoff2/2026-12-15_云_1.0.46.4_排序提示改版.md`）：加载顺序提醒改为只要有皮肤 Mod 排在切换器前面每次启动均提示（不列名单只写数量 `{0}`，完整名单写进 `godot.log`）；装有 `LoadOrderManager` 仅给「知道了」且不自动移动，未装时可一键重启并自动排序，排序或重启失败回滚并退回单个「知道了」手动调整提示。
+- 版本与文案：公开版号保持 `1.0.46`，内测号升至 `1.0.46.4`（`STS2SkinChanger.csproj` `Version`/`FileVersion`/`InformationalVersion`、`Entry.InternalTestVersion`、`SkinChanger.json`、`workshop/workshop.json`；`AssemblyVersion` 保持 `1.0.44.0`）；15 种语言 `featureUpdate` 末尾补一行补充更新摘要，中英 `changeNote` 同步更新。
+- 门禁：75 项双引用（正式版 v0.111.1、测试版 v0.115.0）全过（69 PASS、6 PASS+EXT、0 FAIL、0 NOT RUN、0 GAP，耗时 75.6s），双端 0 警告 0 错误，20 项 SEPARATE 单项双端全过。
+- 工坊：2026-12-15 18:15(+08) 由 WorkshopPublisher 上传到条目 3787302680，12 张附加预览同步，15 种语言简介发布并核对通过；上传目录 `STS2_Work/workshop_content_1.0.20` 含两份 DLL、`SkinChanger.json` 与中英兼容指南，共 4,661,401 B；DLL SHA-256 `40A27D8EC79D01FB95CBB4003A13A9C9EC71D15A552ECEF4238A41CADC790E1E`（在 `STS2-SkinChanger_修改件` 目录下按 `global.json` 用 SDK 9 构建）。18:10 先传过一版在仓库根目录用 SDK 10 构建的 `9B4149046115…`，源码相同但编译器不同，未经门禁与实测，已被 18:15 这版覆盖。上传前按官方 Mod 规则 1–4 与工坊版 `0e302e5` 对照，无新增违规类别。
 ## 1.0.45（工坊正式版：Claude 按云的要求于 2026-12-11 23:53(+08) 上传；游戏内公告标题日期写作 2026-12-12，云定保持）
 汇总 1.0.44 上线后的全部内测（1.0.44.1–1.0.44.9）；玩家可见改动见游戏内公告 `STS2SkinChanger/Announcements/announcement.zh.md` / `.en.md` 的 1.0.45 一节，工坊改动说明（中英）在 `workshop/workshop.json` 的 `changeNote`。
 - 1.0.44.1–1.0.44.4（白猫，`44f030b`、`c54eafb`，交接见 `docs/handoff1/2026-12-08_白猫_1.0.44.3_新角色皮肤.md`、`docs/handoff1/2026-12-08_白猫_1.0.44.4_大黄蜂局内切换与动作.md`、`docs/handoff1/2026-12-08_白猫_1.0.44.4_本批维修日志.md`）：Mod 新角色独立 DLL 皮肤识别与下拉绑定（`SkinCatalog.ModCharacterSkins`、`BindModCharacterSkins`），`AssemblyVersion` 固定 1.0.44.0 恢复苏罗薇与徐芸，通用外置桥接 1.1.1 验收，修复新角色战斗切回默认场景并补回大黄蜂 `Hit` 与商店/火堆待机。
