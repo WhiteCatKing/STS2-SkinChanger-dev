@@ -3399,6 +3399,25 @@ internal static class ManagedAncientStaticBackground
 
     internal static void Mark(Control root) => root.SetMeta(ManagedRootMeta, true);
 
+    internal static bool IsWaifuBackground(string path)
+    {
+        const StringComparison cmp = StringComparison.OrdinalIgnoreCase;
+        // Include the owner directory even for runtime aliases. Other skins can use
+        // the same file name. Vakuu's pack omits the animations directory.
+        return path.EndsWith("/waifu_assets/neow/animations/backgrounds/neow/neow_background.png", cmp) ||
+               path.EndsWith("/waifu_assets/tanx/animations/backgrounds/tanx/tanx_background.png", cmp) ||
+               path.EndsWith("/waifu_assets/darv/animations/backgrounds/darv/darv_background.png", cmp) ||
+               path.EndsWith("/waifu_assets/pael/animations/backgrounds/pael/pael_background.png", cmp) ||
+               path.EndsWith("/waifu_assets/nonupeipe/animations/backgrounds/nonupeipe/nonupeipe_background.png", cmp) ||
+               path.EndsWith("/waifu_assets/vakuu/backgrounds/vakuu/vakuu_background.png", cmp);
+    }
+
+    // ConfigureBackgroundScene can replace Vakuu's initial texture with a shared
+    // game path. That path alone must never opt vanilla or another skin into this fix.
+    internal static bool IsWaifuVakuuArt(string path, string selection) =>
+        selection.Equals("AncientWaifus", StringComparison.OrdinalIgnoreCase) &&
+        path is VakuuVanillaArt.NormalPath or VakuuVanillaArt.EasterEggPath;
+
     internal static void Fit(Node sceneRoot)
     {
         if (sceneRoot is not Control root)
@@ -3409,13 +3428,16 @@ internal static class ManagedAncientStaticBackground
         // The AncientWaifus background is authored in viewport coordinates. Its cache
         // callback normally installs AbsoluteLayoutEnforcer, which managed scene loading skips.
         if (root.GetParent() is NAncientBgContainer waifuContainer &&
-            root.GetNodeOrNull<TextureRect>("TextureRect")?.Texture?.ResourcePath.Contains(
-                "/waifu_assets/neow/animations/backgrounds/neow/neow_background.png",
-                StringComparison.OrdinalIgnoreCase) == true &&
-            !root.HasNode("AbsoluteLayoutEnforcer"))
+            !root.HasNode("AbsoluteLayoutEnforcer") &&
+            root.GetNodeOrNull<TextureRect>("TextureRect")?.Texture?.ResourcePath is { } path &&
+            (IsWaifuBackground(path) ||
+             (root.SceneFilePath.EndsWith("/scenes/events/background_scenes/vakuu.tscn", StringComparison.OrdinalIgnoreCase) &&
+              IsWaifuVakuuArt(path, SkinService.GetDisplayedSelection("vakuu")))))
         {
             var viewport = root.GetViewportRect();
             var parentScale = waifuContainer.GetGlobalTransform().Scale;
+            if (viewport.Size.Y <= 0 || Mathf.IsZeroApprox(parentScale.X) || Mathf.IsZeroApprox(parentScale.Y))
+                return;
             var artworkScale = Mathf.Max(1f, viewport.Size.Aspect() / (2560f / 1080f));
             root.ClipContents = false;
             root.Scale = new Vector2(artworkScale / parentScale.X, artworkScale / parentScale.Y);

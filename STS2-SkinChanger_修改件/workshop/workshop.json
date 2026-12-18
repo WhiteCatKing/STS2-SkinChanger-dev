@@ -4,7 +4,7 @@
   "title": "Skin Changer",
   "statementHeading": "Statement",
   "version": "1.0.46",
-  "internalTestVersion": "1.0.46.6",
+  "internalTestVersion": "1.0.46.7",
   "featureUpdate": "[h2]1.0.46[/h2]\nSignatureLib alternate art now appears as separate entries per pack in the priority list so you can reorder and toggle each pack as a whole; the signature switch arrows are no longer shown in the card inspect view.\nSwitching away from skins that add card decorations (such as Sorasaki Hina) no longer leaves frames or other overlays behind or bleeds them onto other characters' cards.\nSince 1.0.45, beta v0.115 is supported, standalone skins for modded characters such as Hornet are supported, and teammates can be reskinned directly at shops and rest sites in multiplayer.\nUpdate: fixed Kaiser Crab's half-health outfit switch; the load order reminder now appears on every launch whenever any skin mod loads before Skin Changer, with one-click auto-reorder and restart when Load Order Manager is not installed.\nSee Change Notes for the full list.",
   "cardPriorityUpdate": "",
   "multiplayerUpdate": "",

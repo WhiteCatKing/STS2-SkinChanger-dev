@@ -8,6 +8,10 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ### 1.0.46 (2026-12-14)
 
+#### 1.0.46.7 (test build)
+
+- Fixed undersized or offset static AncientWaifus backgrounds, including the gap above Tanx.
+
 #### 1.0.46.6 (test build)
 
 - Fixed fonts reverting in shops and after returning to the main menu. Loading skins now preserves shared fonts, UI themes and title backgrounds set by the game or other mods.

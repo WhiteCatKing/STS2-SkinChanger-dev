@@ -39,7 +39,34 @@ internal static class AncientWaifusSupportTests
         VerifyRelicStandaloneAndPerAncientOwnership();
         VerifyTimelineEpochOwnershipAndIsolation();
         VerifyInteractiveTouchBoxPolicies();
+        VerifyStaticBackgroundOwnership();
         Console.WriteLine("AncientWaifus support policy tests passed.");
+    }
+
+    private static void VerifyStaticBackgroundOwnership()
+    {
+        foreach (var id in new[] { "neow", "tanx", "pael", "darv", "nonupeipe", "vakuu" })
+        {
+            var folder = id == "vakuu" ? "backgrounds" : "animations/backgrounds";
+            var file = $"waifu_assets/{id}/{folder}/{id}/{id}_background.png";
+            Require(ManagedAncientStaticBackground.IsWaifuBackground("res://" + file) &&
+                    ManagedAncientStaticBackground.IsWaifuBackground("res://sts2_skin_runtime/session/072/" + file),
+                $"AncientWaifus static layout must include {id}.");
+        }
+        foreach (var path in new[] {
+                     "res://animations/backgrounds/tanx/tanx_background.png",
+                     "res://waifu_assets/pael/animations/backgrounds/tanx/tanx_background.png",
+                     "res://waifu_assets/orobas/animations/backgrounds/orobas/orobas_background.png",
+                     "res://waifu_assets/tezcatara/animations/backgrounds/tezcatara/tezcatara_background.png" })
+            Require(!ManagedAncientStaticBackground.IsWaifuBackground(path), $"Unrelated artwork matched {path}.");
+
+        foreach (var path in new[] { VakuuVanillaArt.NormalPath, VakuuVanillaArt.EasterEggPath })
+            Require(!ManagedAncientStaticBackground.IsWaifuBackground(path) &&
+                    ManagedAncientStaticBackground.IsWaifuVakuuArt(path, "AncientWaifus") &&
+                    !ManagedAncientStaticBackground.IsWaifuVakuuArt(path, SkinCatalog.BaseOptionId) &&
+                    !ManagedAncientStaticBackground.IsWaifuVakuuArt(path, VakuuVanillaArt.EasterEggId) &&
+                    !ManagedAncientStaticBackground.IsWaifuVakuuArt(path, "OtherSkin"),
+                "Only the selected AncientWaifus scene can claim Vakuu's shared art.");
     }
 
     private static void VerifyRelicStandaloneAndPerAncientOwnership()
