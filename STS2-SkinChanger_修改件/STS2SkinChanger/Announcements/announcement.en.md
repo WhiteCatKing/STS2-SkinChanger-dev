@@ -14,7 +14,7 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 #### Changes
 
-- If you use Skin Changer with Pelleas’s CZN series, install the separate CZN × Skin Changer compatibility patch (Workshop 3858157447). Other players can skip it.
+- If you use Skin Changer with Pelleas’s CZN series, install “CZN × Skin Changer — Compatibility Patch”. Other players can skip it.
 - Load Skin Changer and CznCore first, then the patch, then CZN skins, characters and UI packs. Restart the game after reordering. The patch keeps the two appearance menus in sync.
 
 #### Fixes

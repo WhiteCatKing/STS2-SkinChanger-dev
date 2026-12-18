@@ -5,9 +5,11 @@ using System.Text.RegularExpressions;
 using System.Security.Cryptography;
 using Steamworks;
 
-if (args.Length != 1)
+bool validateOnly = args.Length == 2 && args[1] == "--validate-only";
+bool verifyPreviews = args.Length == 2 && args[1] == "--verify-previews";
+if (args.Length != 1 && !validateOnly && !verifyPreviews)
 {
-    Console.Error.WriteLine("Usage: WorkshopPublisher <config.json>");
+    Console.Error.WriteLine("Usage: WorkshopPublisher <config.json> [--validate-only|--verify-previews]");
     return 2;
 }
 
@@ -88,6 +90,8 @@ if (!string.IsNullOrWhiteSpace(config.LocalizationsFile))
 
 // Validate every generated description before making the first Steam update so a
 // malformed localization cannot leave the Workshop item only partly updated.
+ValidatePublicText("title", config.Title);
+ValidatePublicText("changeNote", config.ChangeNote);
 ValidateWorkshopDescription(
     "english",
     ComposeDescription(
@@ -101,6 +105,7 @@ ValidateWorkshopDescription(
             config.MultiplayerUpdate)));
 foreach (var localization in localizations)
 {
+    ValidatePublicText($"{localization.Language} title", localization.Title);
     ValidateWorkshopDescription(
         localization.Language,
         ComposeDescription(
@@ -112,6 +117,19 @@ foreach (var localization in localizations)
                 localization.FeatureUpdate,
                 localization.CardPriorityUpdate,
                 localization.MultiplayerUpdate)));
+}
+
+var announcementFolder = Path.GetFullPath(Path.Combine(configDir, "..", "STS2SkinChanger", "Announcements"));
+if (Directory.Exists(announcementFolder))
+{
+    foreach (var path in Directory.EnumerateFiles(announcementFolder, "announcement.*.md"))
+        ValidatePublicText(Path.GetFileName(path), File.ReadAllText(path));
+}
+
+if (validateOnly)
+{
+    Console.WriteLine($"Validated {localizations.Count + 1} Workshop languages and change notes. No upload.");
+    return 0;
 }
 
 Environment.SetEnvironmentVariable("SteamAppId", config.AppId.ToString());
@@ -129,6 +147,15 @@ try
     {
         Console.Error.WriteLine("Steam is not logged on.");
         return 4;
+    }
+
+    if (verifyPreviews)
+    {
+        if (config.PublishedFileId == 0)
+            throw new InvalidDataException("Cannot verify previews before publication.");
+        var (count, matches) = InspectPreviews(new PublishedFileId_t(config.PublishedFileId), additionalPreviewFiles);
+        Console.WriteLine($"Preview files matching by position and SHA-1: {matches.Count}/{additionalPreviewFiles.Length}, Steam slots: {count}. No upload.");
+        return count == additionalPreviewFiles.Length && matches.Count == count ? 0 : 5;
     }
 
     var appId = new AppId_t(config.AppId);
@@ -235,10 +262,12 @@ static void SyncAdditionalPreviews(
     PublishedFileId_t publishedFileId,
     IReadOnlyList<string> previewFiles)
 {
-    var existingCount = GetAdditionalPreviewCount(publishedFileId);
+    var (existingCount, unchanged) = InspectPreviews(publishedFileId, previewFiles);
     var sharedCount = Math.Min(existingCount, (uint)previewFiles.Count);
     for (uint index = 0; index < sharedCount; index++)
     {
+        if (unchanged.Contains(index))
+            continue;
         Require(
             SteamUGC.UpdateItemPreviewFile(update, index, previewFiles[(int)index]),
             $"UpdateItemPreviewFile({index})");
@@ -262,11 +291,12 @@ static void SyncAdditionalPreviews(
     }
 
     Console.WriteLine(
-        $"Synchronized {previewFiles.Count} additional preview image(s)." +
+        $"Processed {previewFiles.Count} preview image(s), kept {unchanged.Count} unchanged." +
         (existingCount == previewFiles.Count ? string.Empty : $" Previous count: {existingCount}."));
 }
 
-static uint GetAdditionalPreviewCount(PublishedFileId_t publishedFileId)
+static (uint Count, HashSet<uint> Unchanged) InspectPreviews(
+    PublishedFileId_t publishedFileId, IReadOnlyList<string> previewFiles)
 {
     var query = SteamUGC.CreateQueryUGCDetailsRequest([publishedFileId], 1);
     if (query == UGCQueryHandle_t.Invalid)
@@ -277,13 +307,29 @@ static uint GetAdditionalPreviewCount(PublishedFileId_t publishedFileId)
         Require(
             SteamUGC.SetReturnAdditionalPreviews(query, true),
             "SetReturnAdditionalPreviews");
+        Require(SteamUGC.SetAllowCachedResponse(query, 0), "SetAllowCachedResponse");
         var result = WaitForCallResult<SteamUGCQueryCompleted_t>(
             SteamUGC.SendQueryUGCRequest(query));
         if (result.m_eResult != EResult.k_EResultOK || result.m_unNumResultsReturned == 0)
             throw new InvalidOperationException(
                 $"Workshop preview query failed: {result.m_eResult}");
 
-        return SteamUGC.GetQueryUGCNumAdditionalPreviews(query, 0);
+        uint count = SteamUGC.GetQueryUGCNumAdditionalPreviews(query, 0);
+        var unchanged = new HashSet<uint>();
+        for (uint index = 0; index < count && index < previewFiles.Count; index++)
+        {
+            Require(SteamUGC.GetQueryUGCAdditionalPreview(query, 0, index,
+                out var url, 4096, out _, 512, out var type), $"Read preview {index}");
+            // Steam image URLs carry the content hash. Replacing identical images can
+            // leave the Workshop with filenames but no retrievable image URLs.
+            if (type != EItemPreviewType.k_EItemPreviewType_Image ||
+                !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+                continue;
+            var hash = Convert.ToHexString(SHA1.HashData(File.ReadAllBytes(previewFiles[(int)index])));
+            if (uri.AbsolutePath.TrimEnd('/').EndsWith("/" + hash, StringComparison.OrdinalIgnoreCase))
+                unchanged.Add(index);
+        }
+        return (count, unchanged);
     }
     finally
     {
@@ -390,8 +436,19 @@ static void VerifyPublishedLocalization(
 static string NormalizeWorkshopText(string value) =>
     value.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
 
+// Only scan player-facing copy. Steam IDs in configuration and links in author docs are intentional.
+static void ValidatePublicText(string field, string text)
+{
+    const string linkOrId =
+        @"[a-z][a-z0-9+.-]*://|www\.|\[/?url\b|\[img\]|(?<![\w@.-])(?:[a-z0-9-]+\.)+(?:com|cn|org|net|io|gg|dev|me|co|tv|app|ru|xyz|cc)\b|[0-9]{9,}";
+    if (Regex.IsMatch(text, linkOrId, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        throw new InvalidDataException(
+            $"Workshop {field} contains a link or long numeric ID. Use the mod's display name instead.");
+}
+
 static void ValidateWorkshopDescription(string language, string description)
 {
+    ValidatePublicText($"{language} description", description);
     var utf8Bytes = Encoding.UTF8.GetByteCount(description);
     if (utf8Bytes >= Constants.k_cchPublishedDocumentDescriptionMax)
     {
