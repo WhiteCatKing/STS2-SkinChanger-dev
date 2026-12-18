@@ -3353,7 +3353,7 @@ internal static class CharacterAppearanceRuntime
     {
         try
         {
-            using var hudBinding = CombatHudResourceLifecycle.BeforeEnergyCounterReplacement(combatUi);
+            using var hudBinding = SkinPresentationApi.BeforeEnergyCounterReplacement(combatUi);
             ReplaceEnergyCounterCore(combatUi, player);
         }
         catch (Exception exception)

@@ -273,7 +273,7 @@ internal static class BackgroundSkinService
             }
 
             // "跟随分类" and "模组默认" prefer the selected provider that owns this act's
-            // presentation (CZN battlefields for acts 1-3, St2bs custom acts). Only when no
+            // presentation (custom battlefields for acts 1-3, St2bs custom acts). Only when no
             // provider claims the act does the vanilla/encounter background stay untouched.
             BackgroundOption? option = null;
             if (BackgroundSkinPolicy.IsFollowCategory(selection) ||
@@ -1694,7 +1694,7 @@ internal static class BackgroundSkinService
 
     private static BackgroundOption? ActDefaultOption(string actId)
     {
-        // A selected provider that owns this act's presentation (CZN battlefields, St2bs acts)
+        // A selected provider that owns this act's presentation (custom battlefields, St2bs acts)
         // must win over the vanilla default, otherwise "follow category" shows the old art.
         if (_providerActDefaults.TryGetValue(actId, out var providerOptionId) &&
             FindBackground(providerOptionId) is { } providerOption)
@@ -2172,7 +2172,7 @@ internal static class BackgroundSkinService
     /// <summary>
     /// Builds a pack's layered background generically: instantiate its shell, pick one variant per
     /// background layer group, add it to the shell's canvas layer slots and call the pack's own
-    /// configure contract when the layer declares one. CZN uses a private BattlefieldCanvas; packs
+    /// configure contract when the layer declares one. One provider uses a private BattlefieldCanvas; packs
     /// that follow the game's canonical layout use the root as the canvas and Layer_00.. nodes.
     /// </summary>
     private static NCombatBackground? CreatePackBackground(
@@ -3269,7 +3269,7 @@ internal static class BackgroundSkinService
     /// <summary>
     /// Re-skins an encounter-owned background by putting the chosen battlefield *behind* it instead
     /// of replacing or gutting it. Pack battlefields are authored to live in their own negative
-    /// CanvasLayer (CZN uses layer -1 "so it can never compete with combat actors") and order their
+    /// CanvasLayer (One provider uses layer -1 "so it can never compete with combat actors") and order their
     /// own parts with large positive/negative z_index values; lifting their layer scenes into the
     /// encounter's canvas-0 Layer_XX slots made the sky (z_index 2400+) draw over the boss body.
     /// Keeping the whole node intact preserves that contract: the battlefield stays below everything,
@@ -3350,7 +3350,7 @@ internal static class BackgroundSkinService
             // A battlefield that lives on canvas 0 is drawn through the encounter's Camera2D, so it
             // shrinks by GetCameraScaling() (the Emperor Crab uses 0.75, most other bosses 0.85-0.9):
             // a 1920x1080 picture then only covers three quarters of the screen. Compensate so it
-            // still fills the view. CanvasLayer-based packs (CZN puts its battlefield on layer -1)
+            // still fills the view. CanvasLayer-based packs (a provider puts its battlefield on layer -1)
             // ignore the camera entirely and must not be scaled.
             var scaling = 1f;
             try

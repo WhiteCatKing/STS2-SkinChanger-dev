@@ -4,7 +4,8 @@ using MegaCrit.Sts2.Core.Entities.Ancients;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
 
-namespace STS2SkinChanger.Core;
+using Api = STS2SkinChanger.Core.SkinPresentationApi;
+namespace WhiteCat.Czn;
 
 [HarmonyPatch(typeof(AncientEventModel), nameof(AncientEventModel.DialogueSet), MethodType.Getter)]
 internal static class HildeAncientDialogueCompat
@@ -25,8 +26,8 @@ internal static class HildeAncientDialogueCompat
     {
         if (LocManager.Instance == null || __result.CharacterDialogues.ContainsKey(CharacterEntry) ||
             !__result.CharacterDialogues.ContainsKey(SourceCharacterEntry) ||
-            SkinService.GetSelectedRuntimeProvider("fool") is not { } provider ||
-            ManagedSkinModLoader.GetActiveProviderAssembly(provider) is not { } assembly ||
+            Api.Provider("fool") is not { } provider ||
+            Api.ActiveAssembly(provider) is not { } assembly ||
             assembly.GetName().Name != AssemblyName)
         {
             return;
@@ -45,7 +46,7 @@ internal static class HildeAncientDialogueCompat
         }
         catch (Exception exception)
         {
-            ModLog.Warn($"恢复希尔德的先古对话失败：{exception.GetBaseException().Message}");
+            BridgeLog.Warn($"恢复希尔德的先古对话失败：{exception.GetBaseException().Message}");
         }
     }
 

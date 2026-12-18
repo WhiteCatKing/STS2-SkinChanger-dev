@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <AssemblyName>WhiteCat.CznSkinBridge</AssemblyName>
+    <Version>1.0.0</Version>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Condition="'$(SkinChangerDir)' == ''" Include="../../STS2SkinChanger/STS2SkinChanger.csproj" Private="false"/>
+    <Reference Condition="'$(SkinChangerDir)' != ''" Include="Gurio.SkinChanger" HintPath="$(SkinChangerDir)/Gurio.SkinChanger.dll" Private="false"/>
+    <Reference Include="sts2" HintPath="$(GameAssemblyDir)/sts2.dll" Private="false"/>
+    <Reference Include="GodotSharp" HintPath="$(GameAssemblyDir)/GodotSharp.dll" Private="false"/>
+    <Reference Include="0Harmony" HintPath="$(GameAssemblyDir)/0Harmony.dll" Private="false"/>
+  </ItemGroup>
+</Project>

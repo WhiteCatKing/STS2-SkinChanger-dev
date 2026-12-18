@@ -9,6 +9,6 @@ internal static class FrameworkSelectPresentationBridge
 {
     public static void Reapply(Control screen, CharacterModel character, NCharacterSelectButton? button)
     {
-        if (button != null) CznPresentationBridge.ReapplySelection(screen, character, button);
+        if (button != null) SkinPresentationApi.ReapplySelection(screen, character, button);
     }
 }

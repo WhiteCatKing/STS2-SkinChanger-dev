@@ -457,7 +457,7 @@ internal static class ManagedSkinModLoader
     /// <summary>
     /// Rebuilds the active run audio from the state that is actually on screen. In combat this
     /// deliberately re-enters each selected provider's combat callback; calling UpdateMusic alone
-    /// tells providers such as CZN that the map is active and replaces battle music with act music.
+    /// tells providers with map music that the map is active and replaces battle music with act music.
     /// </summary>
     public static void RefreshRunEnvironmentPresentation()
     {
@@ -519,7 +519,10 @@ internal static class ManagedSkinModLoader
             }
 
             musicController.UpdateMusic();
-            musicController.UpdateTrack();
+            // During run creation there is an act but no first room yet. UpdateTrack
+            // reads CurrentRoom.RoomType. The native room entry will set the track.
+            if (MegaCrit.Sts2.Core.Runs.RunManager.Instance.DebugOnlyGetState()?.CurrentRoom != null)
+                musicController.UpdateTrack();
             musicController.UpdateAmbience();
             ModLog.Info("已按当前地区重新加载地图 BGM 与环境音。");
         }
@@ -838,6 +841,41 @@ internal static class ManagedSkinModLoader
             RememberProviderProbe(probe);
         }
 
+        RefreshProviderOrder(mods);
+    }
+
+    // An optional adapter can register after the switcher, before its providers load.
+    // Revisit only the declarations it owns, including earlier negative probes.
+    internal static void RefreshDeclarations(IReadOnlySet<string> ids)
+    {
+        if (!_initialized) return;
+        var mods = ModManager.Mods.ToArray();
+        var pending = mods.Where(m => m.manifest?.id is { } id && ids.Contains(id)
+            && m.state == ModLoadState.None && IsProviderLoadCandidate(m)).ToArray();
+        if (pending.Length == 0) return;
+        // Keep successful probes for actual providers. Only native exclusions and
+        // previous misses need updating. Never reopen unrelated gameplay archives.
+        foreach (var mod in pending)
+        {
+            var id = mod.manifest!.id!;
+            var key = ProviderLookupKey(mod.path, id);
+            if (!SkinPresentationApi.IsNative(id))
+            {
+                NegativeProviderIdentities.Remove(key);
+                continue;
+            }
+            if (!ProvidersByIdentity.Remove(key)) continue;
+            ProviderManifestIds.Remove(id);
+            var root = NormalizePath(mod.path);
+            if (!ProvidersByIdentity.Values.Any(p => p.RootPath != null &&
+                string.Equals(root, NormalizePath(p.RootPath), StringComparison.OrdinalIgnoreCase)))
+                ProviderRootPaths.Remove(root);
+        }
+        RefreshProviderOrder(mods);
+    }
+
+    private static void RefreshProviderOrder(Mod[] mods)
+    {
         var selfIndex = Array.FindIndex(mods, mod => Entry.IsSelfModId(mod.manifest?.id));
         SkinProvidersInLoadOrder = mods
             .Where(IsProviderLoadCandidate)
@@ -1807,7 +1845,7 @@ internal static class ManagedSkinModLoader
                 IsManagedCharacterPresentationPatch(patch) ||
                 IsManagedNodeReadyPresentationPatch(patch) ||
                 ManagedMerchantSettingsBridge.OwnsSettingsPatch(patch.Callback) ||
-                HildeAncientDialogueCompat.OwnsPatch(patch.Target, patch.Callback) ||
+                SkinPresentationApi.OwnsPatch(patch.Target, patch.Callback) ||
                 (!providerOwnsOstyPet && IsOstyPositioningPatch(patch)) ||
                 ShouldStripPlayerMerchantCharacterPatch(patch.Target, providerIsMerchantOnly);
             var managedPatches = installedPatches
@@ -2221,7 +2259,7 @@ internal static class ManagedSkinModLoader
         }
 
         providerIds.Add(providerId);
-        CznPresentationBridge.RegisterAssembly(providerId, assembly);
+        SkinPresentationApi.Loaded(providerId, assembly);
         ProviderModelDiscovery.Publish(assembly, providerId);
         ManagedMerchantSettingsBridge.Install(assembly);
         ManagedSkinBehaviorBridge.Install(assembly);
@@ -2446,7 +2484,7 @@ internal static class ManagedSkinModLoader
         // Identity icons are decided per resource by SkinService.CanTakeOverIconResource: the Skin
         // Changer only takes a path over when the selected skin really ships that file, otherwise it
         // leaves the incoming value alone. Stripping the provider's patch removed the only supplier
-        // for code-driven skins whose avatars live in their DLL instead of their PCK (CZN/Meirin
+        // for code-driven skins whose avatars live in their DLL instead of their PCK (Some providers
         // register no standalone image at all): the provider logged nothing, our own helper had
         // nothing to load, and the game fell back to the vanilla art.
         if (declaringType == typeof(CharacterModel) &&
@@ -2615,7 +2653,7 @@ internal static class ManagedSkinModLoader
     /// not the shopkeeper NPC or the Fake Merchant (both use <c>NMerchantButton</c>). Some merchant
     /// skin packs (e.g. MerchantFeminization) mistakenly patch <c>NMerchantCharacter._Ready</c> /
     /// <c>PlayAnimation</c> thinking it is the Fake Merchant, overwriting the player's shop figure
-    /// with an unscaled merchant skeleton and breaking character-skin shop hooks (such as CznCore's
+    /// with an unscaled merchant skeleton and breaking character-skin shop hooks (such as a framework's
     /// <c>stop</c> loop). Strip <c>NMerchantCharacter</c> patches whenever the provider only serves
     /// merchant groups and owns no player character appearance group.
     /// </summary>
@@ -6724,7 +6762,7 @@ internal static class ManagedSkinModLoader
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(mod.manifest?.id))
+            if (string.IsNullOrWhiteSpace(mod.manifest?.id) || SkinPresentationApi.IsNative(mod.manifest.id))
             {
                 provider = null!;
                 return false;

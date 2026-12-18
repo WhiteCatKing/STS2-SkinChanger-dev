@@ -760,11 +760,8 @@ internal sealed partial class SkinCatalog : IDisposable
 
     private static SkinCatalog BuildCatalog(string gamePckPath, IEnumerable<SkinModDescriptor> mods, bool warmGlobalWrites)
     {
-        // CznStyleUI is a UI application, including frames/icons that resemble card art.
-        // Its initializer and entire PCK must stay owned by the native loader.
-        // Match manifest identity so duplicate installations keep the same boundary.
         var modList = DeduplicateModDescriptors(AssignProviderInstanceIdentities(mods.Select(IndependentFoolSkinContract.Normalize)))
-            .Where(mod => !string.Equals(mod.ResourceNamespaceId, "CznStyleUI", StringComparison.OrdinalIgnoreCase))
+            .Where(mod => !Core.SkinPresentationApi.IsNative(mod.ResourceNamespaceId))
             .ToList();
         var excludedPacks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var gameArchive = PckArchive.Open(gamePckPath);
@@ -882,11 +879,8 @@ internal sealed partial class SkinCatalog : IDisposable
         IEnumerable<SkinModDescriptor> mods,
         string? gamePckPath = null)
     {
-        // CznStyleUI is a UI application, including frames/icons that resemble card art.
-        // Its initializer and entire PCK must stay owned by the native loader.
-        // Match manifest identity so duplicate installations keep the same boundary.
         var modList = DeduplicateModDescriptors(AssignProviderInstanceIdentities(mods.Select(IndependentFoolSkinContract.Normalize)))
-            .Where(mod => !string.Equals(mod.ResourceNamespaceId, "CznStyleUI", StringComparison.OrdinalIgnoreCase))
+            .Where(mod => !Core.SkinPresentationApi.IsNative(mod.ResourceNamespaceId))
             .ToList();
         var providers = new List<SkinProviderProbe>();
         var modCharacterProviderIds = ScanModCharacterSkins(modList)
@@ -1075,7 +1069,6 @@ internal sealed partial class SkinCatalog : IDisposable
                 var hasResourceBackedCosmetics = visualGroups > 0 || cardAssets > 0 || cardPresentations > 0 ||
                                                  partGroupIds.Count > 0;
                 var unservablePackWithVisualPatches = false;
-                var handBackToGameLoader = false;
                 if (mod.RootPath != null)
                 {
                     // A pure-asset *.cardartpack.json bundle may ship beside a fallback .pck
@@ -1093,36 +1086,17 @@ internal sealed partial class SkinCatalog : IDisposable
                     runtimeImages = DiscoverRuntimeAncientImages(mod).Count;
                     hasResourceBackedCosmetics |= runtimeImages > 0;
 
-                    // 骨架路径型整包（CznCore 角色框架）自带的外观由它自己的代码写进角色模型，
-                    // 包里没有可覆盖的角色场景；接管它的呈现入口只会让游戏继续画原皮。
-                    handBackToGameLoader = AppliesSkeletonThroughCharacterModel(mod) &&
-                        !ManagedCharacterAssetReplacementScanner.Scan(mod.RootPath, mod.ResourceNamespaceId)
-                            .Any(r => r.CanonicalPathsByProviderPath.Values.Contains(
-                                $"res://animations/characters/{r.TargetGroupId}/{r.TargetGroupId}_skel_data.tres",
-                                StringComparer.OrdinalIgnoreCase));
-                    if (handBackToGameLoader)
+                    var explicitNoPckTargets = ResolveNoPckExplicitDirectCharacterTargets(
+                        mod,
+                        knownCharacterGroupIds,
+                        modCharacterProviderIds);
+                    if (explicitNoPckTargets.Count > 0)
                     {
-                        unservablePackWithVisualPatches = true;
-                        ModLog.Info(
-                            $"未按皮肤接管 {mod.Name ?? mod.Id}：它把外观接在角色模型的骨架路径上" +
-                            "（BodySkeletonDataPath/NonCombatBodySkeletonPaths），包里没有可覆盖的角色场景；" +
-                            "按皮肤接管只会让游戏继续显示原皮。已交回游戏原加载器，其 DLL 与 PCK 按作者原意完整加载。");
+                        visualGroups = Math.Max(visualGroups, explicitNoPckTargets.Count);
+                        servedGroupIds.AddRange(explicitNoPckTargets);
                     }
 
-                    if (!handBackToGameLoader)
-                    {
-                        var explicitNoPckTargets = ResolveNoPckExplicitDirectCharacterTargets(
-                            mod,
-                            knownCharacterGroupIds,
-                            modCharacterProviderIds);
-                        if (explicitNoPckTargets.Count > 0)
-                        {
-                            visualGroups = Math.Max(visualGroups, explicitNoPckTargets.Count);
-                            servedGroupIds.AddRange(explicitNoPckTargets);
-                        }
-                    }
-
-                    if (!handBackToGameLoader && mod.HasDll && visualGroups == 0 && cardAssets == 0 && cardPresentations == 0 &&
+                    if (mod.HasDll && visualGroups == 0 && cardAssets == 0 && cardPresentations == 0 &&
                         LooksLikeDllSkinProvider(mod))
                     {
                         // 只读取 PE 字符串，不把程序集载入运行时。补丁外观入口但没有资源可呈现
@@ -1183,8 +1157,8 @@ internal sealed partial class SkinCatalog : IDisposable
                 }
 
                 var servedResourceCount = servedSources.Count + cardAssets + cardPresentations;
-                if (!handBackToGameLoader && (visualGroups > 0 || cardAssets > 0 || cardPresentations > 0 ||
-                                              runtimeImages > 0 || partGroupIds.Count > 0))
+                if (visualGroups > 0 || cardAssets > 0 || cardPresentations > 0 ||
+                    runtimeImages > 0 || partGroupIds.Count > 0)
                 {
                     providers.Add(new SkinProviderProbe(
                         mod.Id,
@@ -1595,62 +1569,6 @@ internal sealed partial class SkinCatalog : IDisposable
         {
             System.Diagnostics.Debug.WriteLine(
                 $"无法检查 {mod.Id} 是否接管资源管线：{exception.Message}");
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// 包是否把外观接在角色模型的骨架路径上（<c>BodySkeletonDataPath</c> /
-    /// <c>NonCombatBodySkeletonPaths</c>：CznCore 角色框架的成员，游戏本体没有）。这类包是整包
-    /// 角色替换，外观由它自己的代码在装载时写进模型，包里不带可覆盖的角色场景；接管它的呈现
-    /// 入口只会让游戏继续画原皮。只读 PE 元数据，不把程序集载入运行时。
-    /// </summary>
-    private static bool AppliesSkeletonThroughCharacterModel(SkinModDescriptor mod)
-    {
-        if (mod.RootPath == null || !mod.HasDll)
-        {
-            return false;
-        }
-
-        string assemblyPath;
-        try
-        {
-            assemblyPath = SkinPackagePaths.Resolve(mod.RootPath, mod.ResourceNamespaceId, ".dll");
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-
-        try
-        {
-            if (!File.Exists(assemblyPath))
-            {
-                return false;
-            }
-
-            using var stream = File.OpenRead(assemblyPath);
-            using var peReader = new PEReader(stream, PEStreamOptions.LeaveOpen);
-            if (!peReader.HasMetadata)
-            {
-                return false;
-            }
-
-            var reader = peReader.GetMetadataReader();
-            foreach (var memberHandle in reader.MemberReferences)
-            {
-                var name = reader.GetString(reader.GetMemberReference(memberHandle).Name);
-                if (name is "set_BodySkeletonDataPath" or "set_NonCombatBodySkeletonPaths")
-                {
-                    return true;
-                }
-            }
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or BadImageFormatException)
-        {
-            return false;
         }
 
         return false;
@@ -2185,7 +2103,7 @@ internal sealed partial class SkinCatalog : IDisposable
 
     /// <summary>
     /// Every layered combat background a package ships: a shell scene plus its layer scenes.
-    /// CZN keeps them under its private <c>battlefields/</c> folders; other packs may ship the
+    /// A provider may keep them under its private <c>battlefields/</c> folders; other packs may ship the
     /// game's canonical <c>scenes/backgrounds/&lt;title&gt;/</c> layout. BackgroundSkinService lists
     /// all of them so one act can borrow any other act's or pack's background.
     /// </summary>
@@ -2206,7 +2124,7 @@ internal sealed partial class SkinCatalog : IDisposable
             {
                 // Combat backgrounds can live in the game's canonical folder or in the mod's own
                 // namespace (LibraryOfRuina/scenes/backgrounds, ArknightsBoss/scenes/backgrounds,
-                // CZN battlefields). Ancient/merchant/event art uses animations/backgrounds or
+                // custom battlefields). Ancient/merchant/event art uses animations/backgrounds or
                 // scenes/events, which must not be treated as a battle background.
                 if (!IsBattleBackgroundLocation(rawShellPath))
                 {
@@ -2254,7 +2172,7 @@ internal sealed partial class SkinCatalog : IDisposable
     /// </summary>
     /// <summary>
     /// Any folder named "backgrounds" can hold a battle backdrop; providers use very different
-    /// layouts (TheShame/backgrounds, Mod/scenes/backgrounds, CZN/battlefields). Exclude the
+    /// layouts (TheShame/backgrounds, Mod/scenes/backgrounds, Mod/battlefields). Exclude the
     /// non-combat art trees that also contain "background".
     /// </summary>
     internal static bool IsBattleBackgroundLocation(string path)
@@ -7579,7 +7497,6 @@ internal sealed partial class SkinCatalog : IDisposable
             STS2SkinChanger.Core.ProviderGameplayContentPolicy.DefinesNewContent(
                 mod.RootPath,
                 mod.ResourceNamespaceId) ||
-            AppliesSkeletonThroughCharacterModel(mod) ||
             LooksLikeAssetPipelineTool(mod) ||
             !LooksLikeDllSkinProvider(mod) ||
             !ReplacesCharacterVisualsAtRuntime(mod))

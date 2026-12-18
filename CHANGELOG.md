@@ -1,3 +1,8 @@
+## 1.0.46.8（内测，2026-12-18）
+
+- 将 Pelleas 的 CZN 专属适配移到可选模组 WhiteCat.CznSkinBridge，主包不再安装该系列的专用回调。保留通用皮肤检测和其他作者的适配。
+- 独立补丁支持 CznCore 2.4 的选角和局内外观同步、Rin 与 Chizuru 互切、商店及营地骨架识别、Hilde 对话归属和 Style UI。主包公开版本仍为 1.0.46。
+
 ## 1.0.46.7（内测，2026-12-18）
 
 - 修复 AncientWaifus 的 Tanx、Pael、Darv、Nonupeipe 和 Vakuu 静态背景缩放与位置偏差。

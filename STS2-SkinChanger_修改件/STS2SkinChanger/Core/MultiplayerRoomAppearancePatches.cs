@@ -85,7 +85,7 @@ internal static class MultiplayerMerchantPlayerVisualIsolationPatch
                     $"多人商店角色创建: netId={player.NetId}, scenePath={merchantAnimPath}, " +
                     $"nodeScene={RedHoodCompanionCompat.SafeNodeText(visual, n => n.SceneFilePath)}, parent={RedHoodCompanionCompat.SafeNodeText(____characterContainer, n => n.Name.ToString())}");
                 RedHoodCompanionCompat.BindMerchantOwner(visual, player);
-                using var appearanceOwner = CznPresentationBridge.BeginNonCombatOwnerScope(player, visual);
+                using var appearanceOwner = SkinPresentationApi.BeginNonCombatOwnerScope(player, visual);
                 ____characterContainer.AddChildSafely(visual);
                 ____characterContainer.MoveChildSafely(visual, 0);
                 visual.Position = new Vector2(x, -50f * row);

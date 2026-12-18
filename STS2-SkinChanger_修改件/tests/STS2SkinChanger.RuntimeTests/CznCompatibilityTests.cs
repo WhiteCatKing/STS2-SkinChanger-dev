@@ -1,3 +1,4 @@
+using WhiteCat.Czn;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -9,7 +10,12 @@ internal static class CznCompatibilityTests
 {
     internal static void Run(string gamePack, string workshop)
     {
-        var specs = new[] { ("3840027648", "fool"), ("3826012249", "regent"),
+        Require(typeof(SkinService).Assembly.GetType("STS2SkinChanger.Core.CznPresentationBridge") == null &&
+                typeof(SkinService).Assembly.GetType("STS2SkinChanger.Core.CznRelicCollectionCompat") == null &&
+                typeof(SkinService).Assembly.GetType("STS2SkinChanger.Core.HildeAncientDialogueCompat") == null,
+                "Dedicated handlers must stay outside the main DLL.");
+        Require(Bridge.Register() && !Bridge.Register(), "Register once across external / embedded copies.");
+        var specs = new[] { ("3855415628", "ironclad"), ("3771061301", "necrobinder"), ("3761681399", "defect"), ("3840027648", "fool"), ("3826012249", "regent"),
             ("3826012071", "silent"), ("3826011833", "ironclad"), ("3789216478", "watcher") };
         var descriptors = new List<SkinModDescriptor>();
         foreach (var (id, target) in specs)
@@ -30,6 +36,13 @@ internal static class CznCompatibilityTests
         var tiphera = Path.Combine(workshop, "3799519206");
         Require(ProviderGameplayContentPolicy.DefinesNewContent(tiphera, "CznTipheraCharacter"), "Tiphera must retain gameplay ownership.");
         descriptors.Add(new("CznTipheraCharacter", "Tiphera", Path.Combine(tiphera, "CznTipheraCharacter.pck"), true, tiphera, true));
+        foreach (var (id, name) in new[] { ("3843262230","CznOlgaCharacter"), ("3815657213","CznNineCharacter"),
+                     ("3774940754","CznMainMenu"), ("3826011578","CznCore") })
+        {
+            var root = Path.Combine(workshop,id);
+            var item = new SkinModDescriptor(name, name, Path.Combine(root,name+".pck"), name.EndsWith("Character"), root, true);
+            Require(!SkinCatalog.ProbeSkinProviders([item], gamePack).Any(), "Native package isolated: "+name);
+        }
         CheckStyleUi(gamePack, workshop);
         var probes = SkinCatalog.ProbeSkinProviders(descriptors, gamePack);
         foreach (var descriptor in descriptors.Where(d => !d.AffectsGameplay))
@@ -49,11 +62,12 @@ internal static class CznCompatibilityTests
         Require(!SkinPreloader.IsImmutableResourcePath("res://animations/characters/defect/defect_skel_data.tres"), "Mutable canonical path must not be loaded on a background worker.");
         Require(SkinPreloader.IsImmutableResourcePath("res://sts2_skin_runtime/session/001/body.tres"), "Private immutable paths remain eligible.");
         Require(!SkinPreloader.IsImmutableResourcePath("res://sts2_skin_runtime/../body.tres"), "Private path escape rejected.");
-        Console.WriteLine("CZN compatibility passed: five real skin declarations/probes, gameplay exclusion, shared-event ownership and immutable preloading.");
+        Console.WriteLine("CZN compatibility passed: eight real skin declarations/probes, gameplay exclusion, shared-event ownership and immutable preloading.");
     }
 
     internal static void CheckStyleUi(string gamePack, string workshop)
     {
+        Bridge.Register();
         var uiRoot = Path.Combine(workshop, "3771060891");
         var ui = new SkinModDescriptor("CznStyleUI::copy", "CZN Style UI", Path.Combine(uiRoot, "CznStyleUI.pck"),
             false, uiRoot, true, "CznStyleUI");
@@ -71,11 +85,19 @@ internal static class CznCompatibilityTests
         // Game logging initializes Godot.OS; this test process has no native engine.
         var logging = new Harmony("sc.tests.czn.logging");
         foreach (var name in new[] { "Info", "Warn" })
-            logging.Patch(AccessTools.Method(typeof(ModLog), name), prefix: new HarmonyMethod(typeof(CznCompatibilityTests), nameof(SkipLog)));
+            logging.Patch(AccessTools.Method(typeof(BridgeLog), name), prefix: new HarmonyMethod(typeof(CznCompatibilityTests), nameof(SkipLog)));
         try
         {
             var assembly = Assembly.LoadFrom(dll);
             CznPresentationBridge.EnsureInstalled();
+            AppearanceRouting.Install(logging, typeof(SkinService).Assembly, assembly);
+            const string original = "res://animations/merchant/ironclad/ironclad_merchant_skel_data.tres";
+            const string alias = "res://sts2_skin_runtime/session/002/animations/merchant/ironclad/ironclad_merchant_skel_data.tres";
+            Require(RoomPresentation.MatchesRoomBody(alias, [original]) &&
+                !RoomPresentation.MatchesRoomBody(alias, [original.Replace("ironclad","silent")]) &&
+                !RoomPresentation.MatchesRoomBody(original, [original]) &&
+                !RoomPresentation.MatchesRoomBody(alias.Replace("session",".."), [original]),
+                "Only a matching private room skeleton may be handed to the active profile.");
             var catalog = assembly.GetType("CznCore.Presentation.CharacterAppearanceCatalog", true)!;
             foreach (var method in catalog.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
                          .Where(m => m.Name is "IsSelected" or "IsActive"))

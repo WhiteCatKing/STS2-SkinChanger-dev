@@ -1815,7 +1815,7 @@ internal static class MerchantRuntimeAppearance
                 .Instantiate<NMerchantCharacter>(PackedScene.GenEditState.Disabled);
             RemoteRoomSceneLease.RestoreCanonicalSceneFilePathIfNeeded(replacement, merchantPath, sceneLease);
             RedHoodCompanionCompat.BindMerchantOwner(replacement, player);
-            using var appearanceOwner = CznPresentationBridge.BeginNonCombatOwnerScope(player, replacement);
+            using var appearanceOwner = SkinPresentationApi.BeginNonCombatOwnerScope(player, replacement);
 
             // NMerchantRoom.AfterRoomIsLoaded always assigns the local player's slot to (0, 0).
             // Do not inherit a previous skin's already-adjusted root position: that turns a
@@ -2163,7 +2163,7 @@ internal static class MerchantRuntimeAppearance
             replacement = InstantiateMerchantCharacterVisual(merchantPath);
             RemoteRoomSceneLease.RestoreCanonicalSceneFilePathIfNeeded(replacement, merchantPath, sceneLease);
             RedHoodCompanionCompat.BindMerchantOwner(replacement, player);
-            using var appearanceOwner = CznPresentationBridge.BeginNonCombatOwnerScope(player, replacement);
+            using var appearanceOwner = SkinPresentationApi.BeginNonCombatOwnerScope(player, replacement);
 
             replacement.Position = previous.Position;
             replacement.Visible = previous.Visible;
@@ -2484,7 +2484,7 @@ internal static class MerchantRuntimeAppearance
     /// <summary>
     /// Fills in the native references a live room sets inside its own gameplay _Ready. The catalogue
     /// keeps the complete native scene and skips only that one method, so a package's own room
-    /// callback would otherwise look at an empty merchant button and inventory: CZN Style UI cannot
+    /// callback would otherwise look at an empty merchant button and inventory: a UI extension cannot
     /// draw its merchant without the button and throws on the missing inventory. Every reference is
     /// the same node the game itself would cache, so the preview matches the live shop.
     /// </summary>

@@ -3,7 +3,6 @@ using System.Reflection;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Assets;
-using MegaCrit.Sts2.Core.Entities.Ancients;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Localization;
@@ -534,12 +533,7 @@ internal static class ProviderPatchIndex
             return true;
         }
 
-        // HildeAncientDialogueCompat.OwnsPatch
-        if (declaringType == typeof(AncientDialogueSet) &&
-            name == nameof(AncientDialogueSet.PopulateLocKeys))
-        {
-            return true;
-        }
+        if (SkinPresentationApi.Tracks(declaringType, name)) return true;
 
         // ShouldStripPlayerMerchantCharacterPatch
         if (declaringType.Name.Equals("NMerchantCharacter", StringComparison.Ordinal))

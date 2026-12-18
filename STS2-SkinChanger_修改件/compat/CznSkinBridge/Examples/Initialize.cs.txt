@@ -1,0 +1,2 @@
+// Define CZN_EMBEDDED. Call from your existing mod initializer.
+WhiteCat.Czn.Bridge.Initialize();

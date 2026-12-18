@@ -391,7 +391,7 @@ internal static partial class SkinService
                 // A run package may only touch the explicitly referenced monster regions. Most
                 // importantly, the character is intentionally absent here: it was already
                 // applied through the normal character selector path. Re-mounting character and
-                // CZN-style multi-region packs in one transaction can replace the canonical
+                // Complex multi-region packs in one transaction can replace the canonical
                 // NCreatureVisuals scene with a provider-private Node2D scene.
                 var protectedGroups = Config.MonsterSkinCategoryGroups.Values.SelectMany(ids => ids)
                     .Concat(ModelDb.AllCharacters.Select(character => character.Id.Entry.ToLowerInvariant()));

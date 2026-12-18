@@ -2,9 +2,10 @@ using System.Reflection;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Models;
-using STS2SkinChanger.Ui;
 
-namespace STS2SkinChanger.Core;
+
+using Api = STS2SkinChanger.Core.SkinPresentationApi;
+namespace WhiteCat.Czn;
 
 /// <summary>
 /// Compatibility bridge for <c>CznStyleUI</c>'s custom Relic Collection archive overlay.
@@ -129,13 +130,13 @@ internal static class CznRelicCollectionCompat
             _installed = true;
             if (patchedCount > 0)
             {
-                ModLog.Info($"[兼容] 已接入 CznStyleUI 遗物图鉴图标替换（{patchedCount} 个入口）。");
+                BridgeLog.Info($"[兼容] 已接入 CznStyleUI 遗物图鉴图标替换（{patchedCount} 个入口）。");
             }
         }
         catch (Exception exception)
         {
             _installed = true;
-            ModLog.Warn("[兼容] 接入 CznStyleUI 遗物图鉴图标替换失败：" + exception.GetBaseException().Message);
+            BridgeLog.Warn("[兼容] 接入 CznStyleUI 遗物图鉴图标替换失败：" + exception.GetBaseException().Message);
         }
     }
 
@@ -150,8 +151,8 @@ internal static class CznRelicCollectionCompat
     }
 
     private static void ResolveCatalogIconPostfix(RelicModel? model, ref Texture2D? __result) =>
-        RelicSkinResources.ReplaceCatalogIcon(model, ref __result);
+        Api.ReplaceCatalogIcon(model, ref __result);
 
     private static void ResolveDetailIconPostfix(RelicModel? model, ref Texture2D? __result) =>
-        RelicSkinResources.ReplaceDetailIcon(model, ref __result);
+        Api.ReplaceDetailIcon(model, ref __result);
 }

@@ -2136,7 +2136,7 @@ internal static partial class ContextualSkinControls
                 }
                 RefreshCharacterButtonIcon(screen, character);
                 RefreshAllCharacterButtonIcons(screen);
-                // CZN and similar complete packs create their own background variant and toolbar
+                // Complete packs create their own background variant and toolbar
                 // from this callback. Keep the provider overlay mounted while replaying it so
                 // those dynamically loaded scenes/textures resolve to the selected pack rather
                 // than a stale canonical or previously selected skin.
@@ -2336,7 +2336,7 @@ internal static partial class ContextualSkinControls
             {
                 var scene = resources[scenePath] as PackedScene ??
                             throw new InvalidOperationException($"完整运行时皮肤的选角资源不是场景：{scenePath}");
-                // CZN's lobby variant switch loads this canonical path again with
+                // A lobby variant switch loads this canonical path again with
                 // ResourceLoader.CacheMode.Reuse.  Merely mounting a corrected .remap cannot
                 // replace a scene that another skin already placed in Godot's global cache.
                 // Make the coherently isolated scene own the canonical path so both this rebuild
@@ -2362,7 +2362,7 @@ internal static partial class ContextualSkinControls
                 RefreshCharacterButtonIcon(screen, character);
                 RefreshAllCharacterButtonIcons(screen);
                 // Replay provider-owned character-select presentation before WithRuntimeResources
-                // restores canonical paths. This is required for CZN's dynamic preview/background
+                // restores canonical paths. This is required for dynamic previews
                 // scenes and keeps their two toolbar controls tied to the selected package.
                 ReplaySelectedCharacterPresentation(screen, character, groupId);
                 return true;
@@ -2584,7 +2584,7 @@ internal static partial class ContextualSkinControls
         CharacterModel? character)
     {
         // A runtime (DLL/framework) provider attaches its own character-select toolbar and names
-        // its root "...CharacterSelectOptionsPanel" (CZN packs put the background / portrait
+        // its root "...CharacterSelectOptionsPanel" (some packs put the background / portrait
         // switch there). The sweep below deletes every node with that suffix, which included the
         // toolbar the provider had just attached, so the player was left with only the default
         // background and no way to switch. Let the provider manage its own toolbar lifecycle.

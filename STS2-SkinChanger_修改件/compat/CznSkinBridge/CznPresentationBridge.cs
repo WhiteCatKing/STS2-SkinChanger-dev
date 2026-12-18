@@ -8,10 +8,11 @@ using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
-using STS2SkinChanger.Catalog;
-using STS2SkinChanger.Ui;
 
-namespace STS2SkinChanger.Core;
+
+
+using Api = STS2SkinChanger.Core.SkinPresentationApi;
+namespace WhiteCat.Czn;
 
 // CznCore owns shared event subscriptions and shared Harmony callbacks. Removing a
 // skin DLL's patches does not remove either. Route the profile boundary instead.
@@ -21,7 +22,7 @@ internal static class CznPresentationBridge
     private static readonly Dictionary<Assembly, string> Owners = new();
     private static readonly Dictionary<string, Binding> Profiles = new(StringComparer.Ordinal);
     private static readonly List<object> SelectionRuntimes = [];
-    private static readonly Harmony Harmony = new(Entry.ModId + ".czn-presentation");
+    private static readonly Harmony Harmony = new(Bridge.Id + ".czn-presentation");
     private static bool _installed;
     [ThreadStatic] private static (Player Player, NMerchantCharacter Visual)? _nonCombatOwner;
     private const BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
@@ -63,12 +64,12 @@ internal static class CznPresentationBridge
             var art = core!.GetType("CznCore.Presentation.BundledSkinCardArt");
             if (art != null) Harmony.Patch(AccessTools.PropertyGetter(art, "Enabled"), prefix: Patch(nameof(CardArtEnabled)));
             _installed = true;
-            ModLog.Info("[CZN兼容] 已接入共享外观选择、事件所有权、选角展示与卡图边界。");
+            BridgeLog.Info("[CZN兼容] 已接入共享外观选择、事件所有权、选角展示与卡图边界。");
         }
         catch (Exception exception)
         {
             Harmony.UnpatchAll(Harmony.Id);
-            ModLog.Warn("[CZN兼容] 共享呈现接口接入失败：" + exception.GetBaseException().Message);
+            BridgeLog.Warn("[CZN兼容] 共享呈现接口接入失败：" + exception.GetBaseException().Message);
         }
     }
 
@@ -135,7 +136,7 @@ internal static class CznPresentationBridge
 
     private static void RestoreNonCombatIdentity(Node __instance)
     {
-        var canonical = NonCombatSceneIdentity.Resolve(__instance.SceneFilePath);
+        var canonical = Api.CanonicalScene(__instance.SceneFilePath);
         if (canonical != __instance.SceneFilePath) __instance.SceneFilePath = canonical;
     }
 
@@ -156,17 +157,12 @@ internal static class CznPresentationBridge
     private static bool ProfileSelected(object __0, object[] __args, ref bool __result)
     {
         var binding = Find(__0);
-        if (binding == null || SkinService.Catalog == null) return true;
+        if (binding == null || !Api.Ready) return true;
         var player = __args.OfType<Player>().FirstOrDefault();
-        using var scope = player == null || FrameworkModelPreview.IsPreviewPlayer(player)
-            ? null : MultiplayerSkinSync.BeginPlayerSelectionScope(player.NetId);
+        using var scope = player == null || Api.IsPreview(player)
+            ? null : Api.PlayerScope(player.NetId);
         var character = player?.Character ?? __args.OfType<CharacterModel>().FirstOrDefault();
-        var group = character == null
-            ? SkinService.Catalog.Groups.FirstOrDefault(g => g.Options.Any(o =>
-                string.Equals(o.EffectiveProviderId, binding.Provider, StringComparison.OrdinalIgnoreCase)))
-            : ContextualSkinControls.FindGroup(character.Id.Entry, character.GetType().Name);
-        var selected = group == null ? null : SkinService.GetDisplayedSelection(group.Id);
-        var provider = group?.Options.FirstOrDefault(o => o.Id.Equals(selected, StringComparison.OrdinalIgnoreCase))?.EffectiveProviderId;
+        var provider = Api.DisplayedProvider(binding.Provider, character);
         __result = provider != null && provider.Equals(binding.Provider, StringComparison.OrdinalIgnoreCase);
         return false;
     }
@@ -195,20 +191,20 @@ internal static class CznPresentationBridge
                 var method = AccessTools.Method(runtime.GetType(), "ApplyScreenSelection");
                 if (method?.GetParameters()[0].ParameterType.IsInstanceOfType(screen) == true)
                     method.Invoke(runtime, [screen, button, character]);
-                else if (CharacterSelectScreenAccess.IsSupported(screen) && !button.IsLocked &&
-                    CharacterSelectScreenAccess.Background(screen) is { } host)
+                else if (Api.IsSelectionScreen(screen) && !button.IsLocked &&
+                    Api.SelectionBackground(screen) is { } host)
                 {
                     // The shared framework already exposes its native mode event. Invoke only
                     // the selected profile: several skins can target the same character type.
                     var profile = AccessTools.Field(runtime.GetType(), "_profile")?.GetValue(runtime);
                     var binding = profile == null ? null : Find(profile);
-                    var group = ContextualSkinControls.FindGroup(character.Id.Entry, character.GetType().Name);
+                    var group = Api.GroupId(character);
                     if (binding != null && group != null && binding.Target.IsInstanceOfType(character) &&
-                        string.Equals(binding.Provider, SkinService.GetSelectedCreatureRuntimeProvider(group.Id), StringComparison.OrdinalIgnoreCase))
+                        string.Equals(binding.Provider, Api.CreatureProvider(group), StringComparison.OrdinalIgnoreCase))
                         ReapplyModeRuntime(runtime, screen, host, character);
                 }
             }
-            catch (Exception exception) { ModLog.Warn("[CZN兼容] 选角展示恢复失败：" + exception.GetBaseException().Message); }
+            catch (Exception exception) { BridgeLog.Warn("[CZN兼容] 选角展示恢复失败：" + exception.GetBaseException().Message); }
         }
     }
 
@@ -227,7 +223,7 @@ internal static class CznPresentationBridge
     internal static bool ApplyPreviewBody(NCreatureVisuals visuals, CharacterModel character, string? groupId)
     {
         if (groupId == null) return false;
-        var provider = SkinService.GetSelectedCreatureRuntimeProvider(groupId);
+        var provider = Api.CreatureProvider(groupId);
         var binding = Profiles.Values.FirstOrDefault(b => b.Provider.Equals(provider, StringComparison.OrdinalIgnoreCase) &&
             b.Target.IsInstanceOfType(character));
         if (binding == null || Get(binding.Profile, "BodySkeletonDataPath") is not string path) return false;
@@ -238,7 +234,7 @@ internal static class CznPresentationBridge
         var sprites = Descendants(visuals).Where(n => n.GetClass().ToString() == "SpineSprite").ToArray();
         if (sprites.Length != 1) return false;
         var sprite = sprites[0];
-        var resource = SkinService.GetOrLoadRuntimeResource(groupId, path, includeProviderDependencies: true);
+        var resource = Api.RuntimeResource(groupId, path, includeProviderDependencies: true);
         if (resource.GetClass().ToString() != "SpineSkeletonDataResource")
             throw new InvalidOperationException("CZN 预览骨架资源类型不正确：" + path);
         sprite.Set("skeleton_data_res", resource);

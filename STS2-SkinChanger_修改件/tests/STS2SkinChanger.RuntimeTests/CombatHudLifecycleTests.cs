@@ -1,3 +1,4 @@
+using WhiteCat.Czn;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -27,6 +28,7 @@ public static class CombatHudLifecycleTests
             ?? throw new InvalidOperationException("换肤释放能量控件前缺少 HUD 生命周期交接入口。");
         var core = runtime.GetMethod("ReplaceEnergyCounterCore", Static)!;
         var harmony = new Harmony("tests.combat-hud-lifecycle");
+        Bridge.Register();
         InstallHudFixture();
         try
         {

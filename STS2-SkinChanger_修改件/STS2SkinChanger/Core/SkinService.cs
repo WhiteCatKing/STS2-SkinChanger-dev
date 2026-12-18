@@ -6391,7 +6391,7 @@ internal static partial class SkinService
     /// True when the skin selected for this group really ships a file for this canonical resource.
     /// The Skin Changer may only take a path over in that case; anything else used to be "loaded"
     /// through the canonical fallback, which handed back the game's vanilla art and flattened every
-    /// code-driven provider (CZN/Meirin keep their avatars in their DLL and register no image).
+    /// code-driven provider (Some providers keep their avatars in their DLL and register no image).
     /// </summary>
     public static bool SelectedSkinProvidesResource(string groupId, string resourcePath)
     {
@@ -6471,7 +6471,7 @@ internal static partial class SkinService
             }
 
             // A runtime provider may still ship some files itself. Defer for the paths it does not
-            // ship: CZN packs keep their avatars inside their own DLL and register no standalone
+            // ship: some packs keep their avatars inside their own DLL and register no standalone
             // image at all (the provider audit reports "groups=[], 独立图片=0"), so loading the
             // canonical path only fetched the game's vanilla texture and overwrote whatever the
             // provider had just set.
