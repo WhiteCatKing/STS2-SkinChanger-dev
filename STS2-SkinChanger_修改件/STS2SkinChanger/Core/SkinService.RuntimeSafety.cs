@@ -476,7 +476,8 @@ internal static partial class SkinService
         List<CanonicalRuntimeResourceOwnershipEntry> bindings)
     {
         // Select portraits and shared game atlas textures are served privately, never globally.
-        if (STS2SkinChanger.Catalog.SkinCatalog.IsCanonicalCharacterSelectPortrait(canonical) ||
+        if (Catalog?.GlobalWriteProtection.IsExternalUi(canonical) == true ||
+            STS2SkinChanger.Catalog.SkinCatalog.IsCanonicalCharacterSelectPortrait(canonical) ||
             STS2SkinChanger.Catalog.SkinCatalog.IsSharedGameAtlasPath(canonical)) return;
 
         PrivateMerchantResourceIdentity.Register(resource, canonical);

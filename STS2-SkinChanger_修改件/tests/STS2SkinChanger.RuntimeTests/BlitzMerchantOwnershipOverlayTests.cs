@@ -47,6 +47,7 @@ internal static class BlitzMerchantOwnershipOverlayTests
         try
         {
             VerifyCompendiumPreviewAlignment();
+            VerifySharedMerchantFonts(tempDir.FullName);
 
             var gamePack = Path.Combine(tempDir.FullName, "game.pck");
             var pureStdPack = Path.Combine(tempDir.FullName, "PureStd.pck");
@@ -478,6 +479,11 @@ internal static class BlitzMerchantOwnershipOverlayTests
 
         if (MerchantVariantScenes.HasBlitz)
         {
+            var roomOverlay = catalog.BuildRuntimeResourceOverlay("merchant", descriptor.Id,
+                ["res://scenes/rooms/standard_merchant_room.tscn"], "test/room_shared_ui", true, true);
+            Require((roomOverlay.CanReuseExternalDependencies || roomOverlay.CanBindDependencies) &&
+                    !roomOverlay.ResourcePaths.Keys.Any(catalog.GlobalWriteProtection.IsExternalUi),
+                "The real room must use live fonts before the inventory enters the tree.");
             var merchantOption = catalog.Groups.Single(g => g.Id == "merchant").Options.Single(o => o.Id == "Merchant2CuteII");
             var blitzOption = catalog.Groups.Single(g => g.Id == MerchantVariantScenes.BlitzEntryId).Options.Single(o => o.Id == "Merchant2CuteII");
 
@@ -674,6 +680,69 @@ internal static class BlitzMerchantOwnershipOverlayTests
         foreach (var path in paths)
         {
             Require(!overlay.ContainsKey(path), $"{context}: 部分分组重挂不得包含外组根路径 {path}。");
+        }
+    }
+
+    private static void VerifySharedMerchantFonts(string directory)
+    {
+        const string font = "res://themes/kreon_regular_shared.tres";
+        const string glyph = "res://themes/kreon_regular_glyph_space_one.tres";
+        const string material = "res://themes/shop_material.tres";
+        const string inventory = "res://scenes/merchant/merchant_inventory.tscn";
+        const string room = "res://scenes/rooms/standard_merchant_room.tscn";
+        const string hand = "res://animations/backgrounds/merchant_room/hand/merchant_hand_skel_data.tres";
+        var game = BuildGameBaselinePack();
+        game[font] = "[gd_resource type=\"FontVariation\" format=3]\n[resource]\n"u8.ToArray();
+        game[glyph] = Encoding.UTF8.GetBytes(
+            $"[gd_resource type=\"FontVariation\" format=3]\n[ext_resource type=\"FontVariation\" path=\"{font}\" id=\"1\"]\n[resource]\n");
+        game[material] = "[gd_resource type=\"CanvasItemMaterial\" format=3]\n[resource]\n"u8.ToArray();
+        game[inventory] = Encoding.UTF8.GetBytes(
+            $"[gd_scene format=3]\n[ext_resource type=\"FontVariation\" path=\"{glyph}\" id=\"1\"]\n" +
+            $"[ext_resource type=\"Material\" path=\"{material}\" id=\"2\"]\n" +
+            $"[ext_resource type=\"SpineSkeletonDataResource\" path=\"{hand}\" id=\"3\"]\n[node name=\"Inventory\" type=\"Control\"]\n");
+        const string title = "res://scenes/backgrounds/main_menu_bg.tscn";
+        const string image = "res://images/ui/main_menu/logo.png";
+        const string payload = "res://.godot/imported/logo.ctex";
+        const string theme = "res://themes/default.tres";
+        const string importedFont = "res://.godot/imported/body.ttf-123.fontdata";
+        game["res://fonts/body.ttf.import"] = Encoding.UTF8.GetBytes($"[remap]\npath=\"{importedFont}\"\n");
+        game[importedFont] = [7, 8, 9];
+        const string label = "res://themes/top_bar_gold.tres";
+        game[label] = "[gd_resource type=\"LabelSettings\" format=3]\n[resource]\n"u8.ToArray();
+        game[title] = "[gd_scene format=3]\n"u8.ToArray();
+        game[image + ".import"] = Encoding.UTF8.GetBytes($"[remap]\npath=\"{payload}\"\n");
+        game[payload] = [1, 2, 3];
+        game[theme] = "[gd_resource type=\"Theme\" format=3]\n[resource]\n"u8.ToArray();
+        var gamePath = Path.Combine(directory, "font-game.pck");
+        var skinPath = Path.Combine(directory, "FontMerchant.pck");
+        PckArchive.Write(gamePath, game);
+        var skin = BuildPureOrdinaryMerchantPack(11);
+        var mod = new SkinModDescriptor("FontMerchant", "FontMerchant", skinPath, false, directory, false);
+        foreach (var custom in new[] { false, true })
+        {
+            if (custom) skin[glyph] = "[gd_resource type=\"FontVariation\" format=3]\n[resource]\nspacing_glyph = 9\n"u8.ToArray();
+            PckArchive.Write(skinPath, skin);
+            using var catalog = SkinCatalog.Build(gamePath, [mod]);
+            var guard = catalog.GlobalWriteProtection;
+            foreach (var path in new[] { font, glyph, theme, label, importedFont, "res://fonts/body.ttf", title, title + ".remap", image, image + ".import", payload })
+                Require(guard.Decide(path, false) == ForbiddenGlobalWrite.ExternalUi &&
+                        guard.Decide(path, true) == ForbiddenGlobalWrite.ExternalUi &&
+                        guard.Decide(path, false, GlobalWriteScope.SafePackFilter) == ForbiddenGlobalWrite.ExternalUi,
+                    $"Even a vanilla copy must not replace the active shared UI at {path}.");
+            Require(!guard.IsExternalUi(material) && !guard.IsExternalUi(hand) &&
+                    !guard.IsExternalUi("res://fonts/private.ttf"), "Private and non-UI assets stay with the provider.");
+            foreach (var root in new[] { room, inventory })
+            {
+                var overlay = catalog.BuildRuntimeResourceOverlay("merchant", mod.Id, [root], "shop/fonts", true, true);
+                Require(overlay.ResourcePaths.ContainsKey(hand) && overlay.ResourcePaths.ContainsKey(material),
+                    "Merchant hand and non-font theme assets must stay isolated.");
+                Require(!overlay.ResourcePaths.ContainsKey(font) && !overlay.LoadOrder.Contains(font) &&
+                        !overlay.UnboundDependencies.Contains(glyph), "Shared fonts must not require deep loading or cache takeover.");
+                var text = Encoding.UTF8.GetString(overlay.Files[overlay.ResourcePaths[inventory]]);
+                Require(overlay.ResourcePaths.ContainsKey(glyph) == custom &&
+                        text.Contains(custom ? overlay.ResourcePaths[glyph] : glyph, StringComparison.Ordinal),
+                    "Preserve public references to the live font unless the selected pack supplies its own font.");
+            }
         }
     }
 

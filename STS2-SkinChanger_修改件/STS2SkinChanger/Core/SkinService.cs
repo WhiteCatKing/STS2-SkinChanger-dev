@@ -7528,7 +7528,7 @@ internal static partial class SkinService
         // Remove only the optional shared publications, never the alias used by the loader.
         var excluded = overlay.Files.Where(pair =>
                 protection.Decide(pair.Key, fromGame: false) != ForbiddenGlobalWrite.None &&
-                !protection.MatchesGameEntry(pair.Key, pair.Value))
+                (protection.IsExternalUi(pair.Key) || !protection.MatchesGameEntry(pair.Key, pair.Value)))
             .Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (excluded.Count == 0) return overlay;
 
@@ -9443,7 +9443,7 @@ internal static partial class SkinService
     {
         var excluded = files.Where(pair =>
                 protection.Decide(pair.Key, fromGame: false) != ForbiddenGlobalWrite.None &&
-                !protection.MatchesGameEntry(pair.Value.Archive, pair.Value.Path, pair.Key))
+                (protection.IsExternalUi(pair.Key) || !protection.MatchesGameEntry(pair.Value.Archive, pair.Value.Path, pair.Key)))
             .GroupBy(pair => pair.Value.ArchivePath);
         foreach (var source in excluded.ToArray())
         {

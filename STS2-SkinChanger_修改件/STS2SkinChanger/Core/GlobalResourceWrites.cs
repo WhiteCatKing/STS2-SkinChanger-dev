@@ -106,7 +106,7 @@ internal static class GlobalResourceWrites
         {
             var rule = protection.Decide(path, fromGame: false);
             if (rule == ForbiddenGlobalWrite.None) continue;
-            if (protection.MatchesGameEntry(archive, path, path)) originals++;
+            if (rule != ForbiddenGlobalWrite.ExternalUi && protection.MatchesGameEntry(archive, path, path)) originals++;
             else stripped.Add(path, rule);
         }
         foreach (var path in archive.RemovedPaths)

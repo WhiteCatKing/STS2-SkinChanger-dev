@@ -6051,18 +6051,22 @@ internal sealed partial class SkinCatalog : IDisposable
         }
 
         var usesInstanceAnimation = selected != null && ProviderUsesInstanceAnimation(selected.EffectiveProviderId);
+        var externalUi = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var mountedPrivate = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         IncludeAliasedDependencyChain(
             selected,
             resources,
             reuseMountedPrivateDependencies,
-            isolateBinaryDependencies: usesInstanceAnimation);
+            isolateBinaryDependencies: usesInstanceAnimation,
+            externalUi: externalUi, mountedPrivate: mountedPrivate);
 
         var overlay = BuildAliasedResourceOverlay(
             resources,
             resourcePaths,
             aliasToken,
             redirectDirectScenesAtCanonicalPath: !usesInstanceAnimation,
-            isolateBinaryDependencies: usesInstanceAnimation);
+            isolateBinaryDependencies: usesInstanceAnimation,
+            externalUi: externalUi, mountedPrivate: mountedPrivate);
         if (usesInstanceAnimation)
         {
             return ValidateSpinePages(overlay);
@@ -6182,7 +6186,8 @@ internal sealed partial class SkinCatalog : IDisposable
         List<RuntimeResource> resources,
         bool reuseMountedPrivateDependencies = false,
         IReadOnlySet<string>? availableSourcePaths = null,
-        bool isolateBinaryDependencies = false)
+        bool isolateBinaryDependencies = false,
+        HashSet<string>? externalUi = null, HashSet<string>? mountedPrivate = null)
     {
         IReadOnlyList<PckResourceIndex> selectedIndexes = selected == null
             ? []
@@ -6277,6 +6282,14 @@ internal sealed partial class SkinCatalog : IDisposable
                     var baseline = ResolveBaseline(sourcePath);
                     if (baseline != null)
                     {
+                        // Do not recreate public UI from disk. Keep the live, localized object
+                        // even when the consumer is a card, an event or a modded character.
+                        if (externalUi != null && GlobalWriteProtection.IsExternalUi(sourcePath))
+                        {
+                            externalUi.Add(sourcePath);
+                            discoveredResourcePaths.Add(sourcePath);
+                            continue;
+                        }
                         IncludeResource(sourcePath, baseline, FindOwningIndex(baseline));
                     }
                 }
@@ -6317,6 +6330,7 @@ internal sealed partial class SkinCatalog : IDisposable
                     index,
                     requiresAliasedLocation))
             {
+                mountedPrivate?.Add(sourcePath);
                 return;
             }
 
@@ -6745,6 +6759,7 @@ internal sealed partial class SkinCatalog : IDisposable
             throw new InvalidOperationException("找不到任何可隔离的卡牌资源。");
         }
 
+        var sharedUi = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Include the complete dependency chain for both selected and baseline portraits. The
         // baseline AtlasTexture files share a large game atlas; without aliasing that atlas first,
         // IgnoreDeep decodes and uploads a separate copy for every visible card.
@@ -6759,14 +6774,14 @@ internal sealed partial class SkinCatalog : IDisposable
             resources,
             availableSourcePaths: existingResourcePaths?.Keys.ToHashSet(
                 StringComparer.OrdinalIgnoreCase),
-            isolateBinaryDependencies: true);
+            isolateBinaryDependencies: true, externalUi: sharedUi);
 
         var overlay = BuildAliasedResourceOverlay(
             resources,
             resources.Select(resource => resource.SourcePath).ToArray(),
             aliasToken,
             existingSourceAliases: existingResourcePaths,
-            isolateBinaryDependencies: true);
+            isolateBinaryDependencies: true, externalUi: sharedUi);
         if (!useSelectedProvider) return overlay;
         var privateFiles = new Dictionary<string, CardPrivateFile>(StringComparer.Ordinal);
         foreach (var resource in resources)
@@ -6823,7 +6838,8 @@ internal sealed partial class SkinCatalog : IDisposable
         string aliasToken,
         bool redirectDirectScenesAtCanonicalPath = false,
         IReadOnlyDictionary<string, string>? existingSourceAliases = null,
-        bool isolateBinaryDependencies = false)
+        bool isolateBinaryDependencies = false,
+        IReadOnlySet<string>? externalUi = null, IReadOnlySet<string>? mountedPrivate = null)
     {
         var sourceAliases = existingSourceAliases == null
             ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -6986,10 +7002,50 @@ internal sealed partial class SkinCatalog : IDisposable
         // Payload names are export/import implementation details, not independently bound
         // logical roots. A binary reference directly to one requires the deep-isolation path.
         var known = sourceAliases.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // These intentionally stay at their public paths. Other unresolved dependencies
+        // must still trigger deep isolation, particularly private merchant skeletons.
+        if (externalUi != null) known.UnionWith(externalUi);
         var unbound = dependencies.Values.SelectMany(paths => paths).Where(path => !known.Contains(path) &&
             !new[] { ".cs", ".gd", ".gdc" }.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var canBind = unbound.Length == 0;
+        // IgnoreDeep would clone the live UI before controls initialize. Keep the graph
+        // non-binding and rewrite compiled references to the same aliases as text scenes.
+        // Unknown external paths or unsupported binaries still require deep isolation.
+        if (!canBind && externalUi is { Count: > 0 } && mountedPrivate != null &&
+            unbound.All(mountedPrivate.Contains) && !isolateBinaryDependencies)
+        {
+            canReuseExternalDependencies = TryIsolateCompiledReferences(mountedPrivate);
+        }
+
+        bool TryIsolateCompiledReferences(IReadOnlySet<string> mounted)
+        {
+            var rewritten = new Dictionary<string, byte[]>();
+            foreach (var resource in resources)
+            {
+                foreach (var file in resource.PayloadFiles.Prepend(resource.DirectFile))
+                {
+                    if (file == null || !(file.Path.EndsWith(".res", StringComparison.OrdinalIgnoreCase) ||
+                        file.Path.EndsWith(".scn", StringComparison.OrdinalIgnoreCase))) continue;
+                    var alias = file == resource.DirectFile ? sourceAliases[resource.SourcePath] : payloadAliases[file.Path];
+                    try
+                    {
+                        var binary = CardBinaryResource.Parse(files[alias]);
+                        if (binary == null || binary.Dependencies(resource.SourcePath).Any(path =>
+                                !known.Contains(path) && !mounted.Contains(path) && !payloadAliases.ContainsKey(path)))
+                            return false;
+                        rewritten[alias] = binary.Rewrite(resource.SourcePath, sourceAliases, payloadAliases);
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or OverflowException)
+                    {
+                        return false;
+                    }
+                }
+            }
+            foreach (var pair in rewritten) files[pair.Key] = pair.Value;
+            return true;
+        }
+
         var costs = resources.ToDictionary(resource => resource.SourcePath, resource =>
             RuntimeLoadSafety.EstimateOverlayTextureBytes(files,
                 resource.PayloadFiles.Select(payload => payloadAliases[payload.Path]).Prepend(sourceAliases[resource.SourcePath])),

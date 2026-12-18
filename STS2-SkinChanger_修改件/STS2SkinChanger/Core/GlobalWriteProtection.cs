@@ -5,7 +5,7 @@ using STS2SkinChanger.Pck;
 namespace STS2SkinChanger.Core;
 
 [Flags]
-internal enum ForbiddenGlobalWrite { None = 0, F1 = 1, F2 = 2, F3 = 4 }
+internal enum ForbiddenGlobalWrite { None = 0, F1 = 1, F2 = 2, F3 = 4, ExternalUi = 8 }
 
 internal enum GlobalWriteScope { Publication, SharedPayloadFilter, SelectPortraitFilter, SafePackFilter }
 
@@ -18,6 +18,38 @@ internal sealed class GlobalWriteProtection
     private readonly Dictionary<string, ForbiddenGlobalWrite> _legacyImports = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte[]> _gameHashes = new(StringComparer.OrdinalIgnoreCase);
     private readonly PckArchive _game;
+    private readonly HashSet<string> _externalUi = new(StringComparer.OrdinalIgnoreCase);
+
+    // Only public game paths. A skin may still use a private font or material.
+    // Do not traverse a menu scene into character selection, cards or shared VFX.
+    internal bool IsExternalUi(string path) => _externalUi.Contains(WithoutRedirect(path));
+
+    private bool IsExternalUiRoot(string logical)
+    {
+        const StringComparison cmp = StringComparison.OrdinalIgnoreCase;
+        // Font payloads are omitted by the visual dependency parser. Guard their
+        // exact game entries too, without teaching skin discovery to collect fonts.
+        if (logical.StartsWith("res://fonts/", cmp) ||
+            (logical.StartsWith("res://.godot/imported/", cmp) && logical.EndsWith(".fontdata", cmp)) ||
+            logical.Equals("res://images/icon_1024.png", cmp) ||
+            logical.StartsWith("res://scenes/debug/", cmp) ||
+            logical.StartsWith("res://animations/backgrounds/mainmenu/", cmp) ||
+            logical.StartsWith("res://images/ui/main_menu/", cmp) ||
+            logical.StartsWith("res://images/packed/main_menu/", cmp) ||
+            logical.StartsWith("res://scenes/screens/main_menu/", cmp) ||
+            logical.StartsWith("res://scenes/screens/settings_", cmp) ||
+            logical.Equals("res://scenes/ui/settings_screen_popup.tscn", cmp) ||
+            logical.Equals("res://scenes/screens/credits_screen.tscn", cmp) ||
+            logical.Equals("res://scenes/screens/main_menu.tscn", cmp) ||
+            logical.Equals("res://scenes/backgrounds/main_menu_bg.tscn", cmp) ||
+            logical.Equals("res://scenes/backgrounds/main_menu_bg_alt.tscn", cmp)) return true;
+        if (!logical.StartsWith("res://themes/", cmp) || !logical.EndsWith(".tres", cmp) ||
+            !_game.Contains(logical)) return false;
+        var bytes = _game.ReadFile(logical).AsSpan();
+        return bytes.StartsWith("[gd_resource type=\"Font"u8) ||
+               bytes.StartsWith("[gd_resource type=\"LabelSettings\""u8) ||
+               bytes.StartsWith("[gd_resource type=\"Theme\""u8);
+    }
 
     internal GlobalWriteProtection(PckArchive game, Func<string, IEnumerable<string>> dependencies)
     {
@@ -29,6 +61,13 @@ internal sealed class GlobalWriteProtection
             _canonical.Add(path);
             var logical = WithoutRedirect(path);
             _canonical.Add(logical);
+            if (IsExternalUiRoot(logical))
+            {
+                _externalUi.Add(logical);
+                if (logical != path)
+                    foreach (var target in dependencies(path).Where(IsImportedDependency))
+                        if (game.Contains(target)) _externalUi.Add(target);
+            }
             var rule = DirectRule(logical);
             if (logical != path)
             {
@@ -108,6 +147,9 @@ internal sealed class GlobalWriteProtection
 
     internal ForbiddenGlobalWrite Decide(string path, bool fromGame, GlobalWriteScope scope = GlobalWriteScope.Publication)
     {
+        // Even an exact vanilla copy displaces another mod's current cache/pack.
+        if (scope is GlobalWriteScope.Publication or GlobalWriteScope.SafePackFilter && IsExternalUi(path))
+            return ForbiddenGlobalWrite.ExternalUi;
         if (fromGame) return ForbiddenGlobalWrite.None;
         if (scope == GlobalWriteScope.Publication)
             return _protected.TryGetValue(path, out var flags) && _game.Contains(path) ? flags : ForbiddenGlobalWrite.None;

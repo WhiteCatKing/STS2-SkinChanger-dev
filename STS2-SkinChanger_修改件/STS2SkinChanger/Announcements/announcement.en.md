@@ -8,6 +8,10 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ### 1.0.46 (2026-12-14)
 
+#### 1.0.46.6 (test build)
+
+- Fixed fonts reverting in shops and after returning to the main menu. Loading skins now preserves shared fonts, UI themes and title backgrounds set by the game or other mods.
+
 #### 1.0.46.4 (test build)
 
 - The load order reminder now appears on every launch whenever any skin mod loads before Skin Changer, until the order is fixed, and no longer lists the individual mods. Without Load Order Manager you can restart and reorder automatically in one click; with Load Order Manager, please adjust the order there yourself.
