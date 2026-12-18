@@ -65,7 +65,7 @@ internal static class AnnouncementPolicyTests
         Require(zh == zht, "繁中应与简中共用中文更新公告资源。");
         Require(en == jpn, "日文等非中文语言应与英文共用英文更新公告资源。");
 
-        string[] requiredVersions = ["1.0.46", "1.0.45", "1.0.44", "1.0.43", "1.0.42", "1.0.41"];
+        string[] requiredVersions = ["1.0.47", "1.0.46", "1.0.45", "1.0.44", "1.0.43", "1.0.42", "1.0.41"];
         foreach (var (label, content) in new[] { ("中文", zh!), ("英文", en!) })
         {
             Require(content.Contains(AnnouncementPolicy.AuthorEmail, StringComparison.Ordinal),
@@ -103,8 +103,8 @@ internal static class AnnouncementPolicyTests
 
         var zhVersions = zhDoc.Sections[1].Elements.Where(e => e.Kind == AnnouncementElementKind.VersionHeading).ToList();
         var enVersions = enDoc.Sections[1].Elements.Where(e => e.Kind == AnnouncementElementKind.VersionHeading).ToList();
-        Require(zhVersions.Count == 6 && enVersions.Count == 6,
-            "中英文更新公告必须各自解析出 6 个版本标题（1.0.46、1.0.45、1.0.44、1.0.43、1.0.42、1.0.41）。");
+        Require(zhVersions.Count == 7 && enVersions.Count == 7,
+            "中英文更新公告必须各自解析出 7 个版本标题（1.0.47、1.0.46、1.0.45、1.0.44、1.0.43、1.0.42、1.0.41）。");
 
         var zhBullets = zhDoc.Sections[1].Elements.Count(e => e.Kind == AnnouncementElementKind.Bullet);
         var enBullets = enDoc.Sections[1].Elements.Count(e => e.Kind == AnnouncementElementKind.Bullet);
@@ -122,8 +122,8 @@ internal static class AnnouncementPolicyTests
         var enPages = AnnouncementPolicy.SplitIntoPages(enDoc, AnnouncementPolicy.GetUiStrings("eng"));
 
         // 1. 中英两份切出来的版本数一致，且每个对应版本的条目数一致。
-        Require(zhPages.Versions.Count == 6 && enPages.Versions.Count == 6,
-            $"中英文切出的版本数应均为 6（zh={zhPages.Versions.Count}, en={enPages.Versions.Count}）。");
+        Require(zhPages.Versions.Count == 7 && enPages.Versions.Count == 7,
+            $"中英文切出的版本数应均为 7（zh={zhPages.Versions.Count}, en={enPages.Versions.Count}）。");
         for (var i = 0; i < zhPages.Versions.Count; i++)
         {
             var zhBullets = zhPages.Versions[i].Elements.Count(e => e.Kind == AnnouncementElementKind.Bullet);
@@ -133,8 +133,8 @@ internal static class AnnouncementPolicyTests
         }
 
         // 2. 标签顺序跟文件顺序一致（最新在前），并保留「未发布 / Unreleased」而剥离日期括号。
-        string[] expectedZhTabs = ["1.0.46", "1.0.45", "1.0.44", "1.0.43", "1.0.42", "1.0.41"];
-        string[] expectedEnTabs = ["1.0.46", "1.0.45", "1.0.44", "1.0.43", "1.0.42", "1.0.41"];
+        string[] expectedZhTabs = ["1.0.47", "1.0.46", "1.0.45", "1.0.44", "1.0.43", "1.0.42", "1.0.41"];
+        string[] expectedEnTabs = ["1.0.47", "1.0.46", "1.0.45", "1.0.44", "1.0.43", "1.0.42", "1.0.41"];
         Require(
             zhPages.Versions.Select(v => v.TabLabel).SequenceEqual(expectedZhTabs),
             "中文版本标签顺序或文案不符合预期：" + string.Join(", ", zhPages.Versions.Select(v => v.TabLabel)));
@@ -142,12 +142,14 @@ internal static class AnnouncementPolicyTests
             enPages.Versions.Select(v => v.TabLabel).SequenceEqual(expectedEnTabs),
             "英文版本标签顺序或文案不符合预期：" + string.Join(", ", enPages.Versions.Select(v => v.TabLabel)));
         Require(
-            zhPages.Versions[0].Heading == "1.0.46（2026-12-14）" &&
-            enPages.Versions[0].Heading == "1.0.46 (2026-12-14)" &&
-            zhPages.Versions[1].Heading == "1.0.45（2026-12-12）" &&
-            enPages.Versions[1].Heading == "1.0.45 (2026-12-12)" &&
-            zhPages.Versions[2].Heading == "1.0.44（2026-12-06）" &&
-            enPages.Versions[2].Heading == "1.0.44 (2026-12-06)",
+            zhPages.Versions[0].Heading == "1.0.47（2026-12-18）" &&
+            enPages.Versions[0].Heading == "1.0.47 (2026-12-18)" &&
+            zhPages.Versions[1].Heading == "1.0.46（2026-12-14）" &&
+            enPages.Versions[1].Heading == "1.0.46 (2026-12-14)" &&
+            zhPages.Versions[2].Heading == "1.0.45（2026-12-12）" &&
+            enPages.Versions[2].Heading == "1.0.45 (2026-12-12)" &&
+            zhPages.Versions[3].Heading == "1.0.44（2026-12-06）" &&
+            enPages.Versions[3].Heading == "1.0.44 (2026-12-06)",
             "版本正文完整标题必须保留发布日期与未发布标识。");
 
         // 3. 作者的话固定在上方，绝不算作一个版本（即使作者的话里含三级标题也不混入版本列表）。

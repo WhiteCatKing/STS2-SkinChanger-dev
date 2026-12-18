@@ -6,23 +6,25 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ## Update Notes
 
+### 1.0.47 (2026-12-18)
+
+#### Added
+
+- Standalone skins can now appear in character select even when the character mod stores its scenes in a private folder. Leike’s two skins (RedHoodSkin and PixieAliceSkin) work together without the anchor pack in this version.
+
+#### Changes
+
+- If you use Skin Changer with Pelleas’s CZN series, install the separate CZN × Skin Changer compatibility patch (Workshop 3858157447). Other players can skip it.
+- Load Skin Changer and CznCore first, then the patch, then CZN skins, characters and UI packs. Restart the game after reordering. The patch keeps the two appearance menus in sync.
+
+#### Fixes
+
+- Fixed merchant skins resetting fonts on price tags, in shops and on returning to the main menu. Skin Changer now preserves shared fonts, text styles, UI themes and title backgrounds set by other mods.
+- Fixed shrunken or misaligned static backgrounds and gaps above Tanx, Pael, Darv, Nonupeipe and Vakuu in AncientWaifus. Vanilla, easter egg and animated backgrounds keep their original layout.
+- Selecting the default appearance now restores the character mod’s own background and model. Fixed an error when entering shops with some modded characters in their default appearance.
+- Fixed an error that could occur when refreshing map music before the first room was ready.
+
 ### 1.0.46 (2026-12-14)
-
-#### 1.0.46.9 (test build)
-
-Fixed missing skin options for custom characters whose original scenes use private paths. Selecting the default appearance restores the character mod’s own background and model.
-
-#### 1.0.46.8 (test build)
-
-If you use CZN with Skin Changer, install the separate CZN × Skin Changer compatibility patch. Load it after Skin Changer and CznCore, before the CZN skins and UI packs, then restart. Other players can skip it.
-
-#### 1.0.46.7 (test build)
-
-- Fixed undersized or offset static AncientWaifus backgrounds, including the gap above Tanx.
-
-#### 1.0.46.6 (test build)
-
-- Fixed fonts reverting in shops and after returning to the main menu. Loading skins now preserves shared fonts, UI themes and title backgrounds set by the game or other mods.
 
 #### 1.0.46.4 (test build)
 

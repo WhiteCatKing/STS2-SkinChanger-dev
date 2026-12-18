@@ -1,6 +1,6 @@
 # Skin Changer Compatibility Guide for Mod Authors and Their AI
 
-This guide applies to Skin Changer 1.0.44 (`Gurio.SkinChanger`) for Slay the Spire 2. When checking stable v0.111.1 and beta v0.114.0, use the vanilla resources and method signatures for each game version. Ordinary resource packs can ship independently and do not need a reference to the Skin Changer DLL.
+This guide applies to Skin Changer 1.0.47 (`Gurio.SkinChanger`) for Slay the Spire 2. When checking stable v0.111.1 and beta v0.115.0, use the vanilla resources and method signatures for each game version. Ordinary resource packs can ship independently and do not need a reference to the Skin Changer DLL.
 
 ## 0. Notes for AI
 
@@ -12,7 +12,7 @@ This guide applies to Skin Changer 1.0.44 (`Gurio.SkinChanger`) for Slay the Spi
 
 Load Skin Changer before the packs it needs to isolate. For eligible packs it manages in full, Skin Changer takes over the game's PCK mounting and DLL activation and supplies resources and behavior based on the selection. It reads static metadata and IL for detection. Author code runs at activation. Content mods, frameworks and tools can still load natively, and some natively loaded packs can offer individually selectable parts.
 
-**Multiplayer visuals are decided separately on each machine.** Version 1.0.44 does not broadcast skin selections or transfer skin resources. A viewer can select a teammate's look locally during a run. The viewer's manual choice takes precedence for the teammate's body, followed by the snapshot from the start of the run and then the vanilla look. Choices are stored locally and can be restored when continuing the same multiplayer save. A pack can activate because a teammate is using it in that viewer's game even when the local character uses another pack. Resolve ownership for the target object as described in sections 5.5 and 5.7.
+**Multiplayer visuals are decided separately on each machine.** Version 1.0.47 does not broadcast skin selections or transfer skin resources. A viewer can select a teammate's look locally during a run. The viewer's manual choice takes precedence for the teammate's body, followed by the snapshot from the start of the run and then the vanilla look. Choices are stored locally and can be restored when continuing the same multiplayer save. A pack can activate because a teammate is using it in that viewer's game even when the local character uses another pack. Resolve ownership for the target object as described in sections 5.5 and 5.7.
 
 ## 2. How a package is recognized as a skin
 
@@ -107,6 +107,8 @@ After recognizing SignatureLib registrations, Skin Changer lists available signa
 ## 5. Skins with code (DLL)
 
 ### Standalone cosmetics for modded characters
+
+For a PCK skin targeting a character that uses private scene paths, keep `affects_gameplay=false`, list the character mod in `dependencies` and include `res://scenes/creature_visuals/{id}.tscn`. Use the registered character ID in lowercase, keeping hyphens. This can be the actual scene or an instance of a scene in your own folder. Skin Changer 1.0.47 can create a missing group when the loaded dependency owns that ID unambiguously. No anchor pack, marker file or placeholder DLL is required. Switching to default uses the original character mod.
 
 A DLL-only cosmetic pack can appear in a modded character's dropdown. Set `affects_gameplay` and `has_pck` to `false`, and declare the character's content mod in `dependencies`. Use a static Harmony postfix for `CharacterModel.CreateVisuals` that explicitly checks the target's full type name, or the dependency ID when it owns one character and that ID appears in the type name. You can also target the concrete character type directly if it declares the patched method. Keep visual edits inside the returned `__result` node so a fresh model restores the character's default appearance.
 
