@@ -1208,6 +1208,7 @@ internal static partial class SkinService
 
                 StandaloneMapMarkers.RegisterLoaded(mods);
                 mods = mods.Where(mod => !StandaloneMapMarkers.TryDescribe(mod, out _)).ToArray();
+                CaptureCharacterIds(loadedMods, mods);
                 Catalog = SkinCatalog.BuildWithGlobalWriteAudit(gamePckPath, mods);
                 // 外观覆盖包的跨会话缓存：材质戳 = 游戏主包 + 每个皮肤包的大小/修改时间。
                 // 任何一方更新都会让它变化，从而整目录作废——这是"缓存不会挂到旧皮肤"的保证。
@@ -1243,6 +1244,36 @@ internal static partial class SkinService
                 Catalog = null;
                 LastError = exception.ToString();
                 ModLog.Error("初始化失败：" + exception);
+            }
+        }
+    }
+
+    // Mod initializers have installed their ModelDb ID rules, but the character
+    // instances are not available yet. Snapshot only the loaded dependencies of
+    // PCK skins here. Workshop rebuilds reuse the snapshot off the game thread.
+    private static void CaptureCharacterIds(Mod[] loadedMods, SkinModDescriptor[] descriptors)
+    {
+        var required = descriptors.Where(d => !d.AffectsGameplay && d.PckPath != null)
+            .SelectMany(d => d.Dependencies ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (required.Count == 0) return;
+        for (var i = 0; i < descriptors.Length; i++)
+        {
+            var descriptor = descriptors[i];
+            if (!descriptor.AffectsGameplay || !descriptor.HasDll || !required.Contains(descriptor.Id)) continue;
+            var owner = loadedMods.FirstOrDefault(mod => mod.manifest?.id == descriptor.Id &&
+                mod.path == descriptor.RootPath && mod.state == ModLoadState.Loaded);
+            if (owner == null) continue;
+            try
+            {
+                var ids = owner.assemblies.SelectMany(Entry.GetLoadableTypes)
+                    .Where(t => !t.IsAbstract && !t.ContainsGenericParameters &&
+                                t.Assembly != typeof(CharacterModel).Assembly && typeof(CharacterModel).IsAssignableFrom(t))
+                    .Select(t => ModelDb.GetId(t).Entry.ToLowerInvariant()).ToArray();
+                if (ids.Length > 0) descriptors[i] = descriptor with { CharacterModelIds = ids };
+            }
+            catch (Exception ex)
+            {
+                ModLog.Warn($"跳过 {descriptor.Id} 的角色 ID 补充识别：{ex.GetBaseException().Message}");
             }
         }
     }

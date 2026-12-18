@@ -17,7 +17,7 @@ public static class Entry
     // Four-part versions are kept out of the game's manifest version field because older
     // loaders only accept three-part SemanticVersion values. This marker is embedded in the
     // assembly and printed at startup so an internal deployment can be identified unambiguously.
-    public const string InternalTestVersion = "1.0.46.8";
+    public const string InternalTestVersion = "1.0.46.9";
 
     public static bool IsSelfModId(string? modId) =>
         modId != null &&
@@ -56,7 +56,10 @@ public static class Entry
             // 已分区到模块的补丁先按模块成组装：模块内部失败只回滚该模块，其余模块与常驻
             // 补丁不受影响；没有模块标记的类照旧走下面的全量安装。
             Core.Features.FeatureBootstrap.InstallGroups(harmony, loadableTypes);
-            failedPatchClasses = InstallPatchClasses(harmony, loadableTypes);
+            // Let frameworks install their scene converters before Harmony compiles
+            // the shop loop. Otherwise the typed instantiation can inline the old factory.
+            failedPatchClasses = InstallPatchClasses(harmony, loadableTypes.Where(
+                type => type != typeof(MultiplayerMerchantPlayerVisualIsolationPatch)));
         }
         catch (Exception exception)
         {
@@ -163,6 +166,7 @@ public static class Entry
 [HarmonyPatch(typeof(OneTimeInitialization), nameof(OneTimeInitialization.ExecuteEssential))]
 internal static class EssentialInitializationPatch
 {
+    private static bool _shopPatchInstalled;
     private static void Prefix()
     {
         try
@@ -170,6 +174,11 @@ internal static class EssentialInitializationPatch
             VisualPatchGuard.RemoveProviderVisualPatches(
                 ManagedSkinModLoader.ProviderRoots,
                 ManagedSkinModLoader.GetPreservedRuntimeRoots(ModManager.Mods));
+            if (!_shopPatchInstalled)
+            {
+                _shopPatchInstalled = Entry.InstallPatchClasses(new Harmony(Entry.ModId),
+                    [typeof(MultiplayerMerchantPlayerVisualIsolationPatch)]).Count == 0;
+            }
             StartupWatchdog.Stage("进入外观基底初始化");
             SkinService.InitializeBeforeAssets();
         }

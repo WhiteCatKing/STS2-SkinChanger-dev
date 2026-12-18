@@ -8,6 +8,10 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ### 1.0.46 (2026-12-14)
 
+#### 1.0.46.9 (test build)
+
+Fixed missing skin options for custom characters whose original scenes use private paths. Selecting the default appearance restores the character mod’s own background and model.
+
 #### 1.0.46.8 (test build)
 
 If you use CZN with Skin Changer, install the separate CZN × Skin Changer compatibility patch. Load it after Skin Changer and CznCore, before the CZN skins and UI packs, then restart. Other players can skip it.

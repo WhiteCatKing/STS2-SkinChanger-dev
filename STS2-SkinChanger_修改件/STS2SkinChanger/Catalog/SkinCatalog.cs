@@ -163,6 +163,10 @@ internal sealed partial class SkinCatalog : IDisposable
         _baselineIndexes = baselineIndexes;
         _cosmeticIndexes = cosmeticIndexes;
         _groups = groups.ToList();
+        // A PCK-only binding has no loose-file callbacks. The base choice still
+        // belongs to the character model, whose default scene can be private.
+        foreach (var group in _groups.Where(g => g.UsesNativeCharacterDefault))
+            _boundModCharacterSkins[group.Id] = [];
         _modCharacterSkins = ScanModCharacterSkins(mods);
         _characterAppearanceGroupIds = baselineIndexes
             .SelectMany(index => index.Assets.Keys)
@@ -836,7 +840,7 @@ internal sealed partial class SkinCatalog : IDisposable
                 baselineIndexes,
                 noPckCosmeticMods,
                 modCharacterProviderIds,
-                noPckDirectCharacterRuntimeProviders);
+                noPckDirectCharacterRuntimeProviders, modList);
             if (baselineIndexes[0].TryBuildAsset("res://scenes/creature_visuals/wuppy.tscn") != null &&
                 cosmeticIndexes.Concat(baselineIndexes).FirstOrDefault(index =>
                     index.Mod.HasDll && index.Mod.ResourceNamespaceId == WhaleGirlWuppyCompat.ProviderId &&
@@ -7115,7 +7119,8 @@ internal sealed partial class SkinCatalog : IDisposable
         IEnumerable<PckResourceIndex>? baselineIndexes,
         IReadOnlyList<SkinModDescriptor> noPckCosmeticMods,
         IReadOnlySet<string> modCharacterProviderIds,
-        ISet<string> noPckDirectCharacterRuntimeProviders)
+        ISet<string> noPckDirectCharacterRuntimeProviders,
+        IReadOnlyList<SkinModDescriptor>? loadedMods = null)
     {
         var indexes = cosmeticIndexes.ToArray();
         var baselines = (baselineIndexes ?? []).ToArray();
@@ -7240,6 +7245,8 @@ internal sealed partial class SkinCatalog : IDisposable
             }
         }
 
+        if (loadedMods != null)
+            AddCustomCharacterPacks(loadedMods, indexes, knownGroupIds, groups);
         AddPrivateMerchantRuntimeOptions(indexes, groups);
         AddPckRuntimeProviderOptions(indexes, baselines, groups, knownGroupIds, knownCharacterGroupIds);
         AddPrivateCompanionVisualOptions(indexes, groups, knownGroupIds);
@@ -10919,6 +10926,7 @@ internal sealed record SkinModDescriptor(
     string? ManifestId = null)
 {
     public IReadOnlyList<string>? Dependencies { get; init; }
+    internal IReadOnlyList<string> CharacterModelIds { get; init; } = [];
     public string ResourceNamespaceId => ManifestId ?? Id;
 }
 
@@ -10994,6 +11002,7 @@ internal sealed record BackgroundPackShell(
 
 internal sealed class SkinGroup(string id, string displayName)
 {
+    internal bool UsesNativeCharacterDefault { get; init; }
     public string Id { get; } = id;
     public string DisplayName { get; } = displayName;
     public List<SkinOption> Options { get; } = [];

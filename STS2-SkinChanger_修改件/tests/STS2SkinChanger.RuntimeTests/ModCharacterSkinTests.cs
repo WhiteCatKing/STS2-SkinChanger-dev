@@ -12,6 +12,7 @@ internal static class ModCharacterSkinTests
     internal static void Run()
     {
         using var fixture = new Fixture();
+        VerifyCharacterPacks(fixture);
         var contracts = SkinCatalog.ScanModCharacterSkins([fixture.CharacterPack, fixture.SkinPack]);
         var contract = contracts.Single();
         Require(contract.CharacterType == typeof(SwiftCharacter).FullName &&
@@ -36,6 +37,35 @@ internal static class ModCharacterSkinTests
         Require(!catalog.HasModCharacterSkins("modded_swif_t_player") &&
                 catalog.Groups.Count == originalGroups.Length + 1,
             "两个角色 ID 归一化后相同，后登记的角色不能修改已有选项。");
+    }
+
+    private static void VerifyCharacterPacks(Fixture fixture)
+    {
+        var owner = fixture.CharacterPack with { CharacterModelIds = ["PACK-SWIFT", "IRON_CLAD"] };
+        var path = Path.ChangeExtension(fixture.GamePack, ".skin.pck");
+        PckArchive.Write(path, new Dictionary<string, byte[]>
+        {
+            ["res://scenes/creature_visuals/pack-swift.tscn"] = "[gd_scene format=3]"u8.ToArray(),
+            ["res://scenes/creature_visuals/packswift.tscn"] = "[gd_scene format=3]"u8.ToArray(),
+            ["res://scenes/creature_visuals/iron_clad.tscn"] = "[gd_scene format=3]"u8.ToArray(),
+            ["res://scenes/creature_visuals/unrelated.tscn"] = "[gd_scene format=3]"u8.ToArray(),
+            ["res://scenes/merchant/characters/pack-swift_merchant.tscn"] = "[gd_scene format=3]"u8.ToArray()
+        });
+        var one = fixture.SkinPack with { PckPath = path };
+        var two = one with { Id = "SwiftAlternative", HasDll = false };
+        var foreign = one with { Id = "Other", Dependencies = ["OtherOwner"] };
+        using var catalog = SkinCatalog.Build(fixture.GamePack, [owner, one, two, foreign]);
+        var group = catalog.Groups.Single(g => g.Id == "pack-swift");
+        Require(group.Options.Select(o => o.Id).ToHashSet().SetEquals([one.Id, two.Id]) &&
+                group.Options.All(o => o.Assets.Count == 2) &&
+                !catalog.Groups.Any(g => g.Id is "iron_clad" or "packswift" or "unrelated"),
+            "只有目标角色所属依赖的场景能建组，不重复加入别名或覆盖既有角色。");
+        Require(catalog.UsesModCharacterNativeVisuals(group.Id, SkinCatalog.BaseOptionId) &&
+                !catalog.UsesModCharacterNativeVisuals(group.Id, one.Id) &&
+                !catalog.UsesModCharacterNativeVisuals(group.Id, two.Id),
+            "外观场景切回原版时必须重新调用角色模组自己的模型工厂。");
+        using var absent = SkinCatalog.Build(fixture.GamePack, [fixture.CharacterPack, one]);
+        Require(!absent.Groups.Any(g => g.Id == "pack-swift"), "仅凭提供者文件名不能声明新角色。");
     }
 
     internal static void Audit(string providerRoot, string dependencyRoot)

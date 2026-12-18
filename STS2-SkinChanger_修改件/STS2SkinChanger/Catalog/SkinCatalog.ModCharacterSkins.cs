@@ -9,6 +9,39 @@ namespace STS2SkinChanger.Catalog;
 
 internal sealed partial class SkinCatalog
 {
+    // A character pack can use private scene names exclusively. Add missing
+    // groups only for skins that declare the owner AND ship the exact combat
+    // scene. Do not widen knownGroupIds for unrelated packs or cosmetic aliases.
+    private static void AddCustomCharacterPacks(IReadOnlyList<SkinModDescriptor> mods,
+        PckResourceIndex[] indexes, IReadOnlySet<string> known, Dictionary<string, SkinGroup> groups)
+    {
+        var owners = mods.Where(m => m.AffectsGameplay && m.HasDll)
+            .SelectMany(m => m.CharacterModelIds.Select(id => (Id: id.ToLowerInvariant(), Owner: m.ResourceNamespaceId)))
+            .ToArray();
+        if (owners.Length == 0) return;
+        static string Token(string id) => string.Concat(id.Where(char.IsAsciiLetterOrDigit)).ToLowerInvariant();
+        var reserved = known.Concat(groups.Keys).Select(Token).ToHashSet(StringComparer.Ordinal);
+        foreach (var matches in owners.GroupBy(o => Token(o.Id)))
+        {
+            if (matches.Key.Length == 0 || reserved.Contains(matches.Key) || matches.Count() != 1) continue;
+            var (id, owner) = matches.Single();
+            var group = new SkinGroup(id, DisplayName(id)) { UsesNativeCharacterDefault = true };
+            foreach (var index in indexes)
+            {
+                var mod = index.Mod;
+                if (mod.Dependencies?.Contains(owner, StringComparer.OrdinalIgnoreCase) != true ||
+                    !index.Assets.ContainsKey($"res://scenes/creature_visuals/{id}.tscn")) continue;
+
+                var assets = index.Assets.Where(pair =>
+                        TryGetPrimaryGroup(pair.Key)?.Id.Equals(id, StringComparison.OrdinalIgnoreCase) == true)
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+                if (assets.Count == 0) continue;
+                group.Options.Add(new SkinOption(mod.Id, mod.Name, assets, IsRuntimeProvider: mod.HasDll));
+            }
+            if (group.Options.Count != 0) groups.Add(id, group);
+        }
+    }
+
     private readonly IReadOnlyList<ModCharacterSkin> _modCharacterSkins;
     private readonly Dictionary<string, ModCharacterSkin[]> _boundModCharacterSkins =
         new(StringComparer.OrdinalIgnoreCase);
