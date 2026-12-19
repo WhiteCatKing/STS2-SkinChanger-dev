@@ -420,6 +420,7 @@ internal static class DeferredDispatchTests
     {
         AssertCallsDeferredDispatch(typeof(FakeMerchantEventFrame), nameof(FakeMerchantEventFrame.Schedule), nameof(DeferredDispatch.CallDeferred));
         AssertCallsDeferredDispatch(typeof(CharacterSelectUiScope), nameof(CharacterSelectUiScope.Reopen), nameof(DeferredDispatch.CallDeferred));
+        AssertCallsDeferredDispatch(typeof(CharacterSelectUiScope), "QueueRandomSlotPortraits", nameof(DeferredDispatch.CallDeferred));
         AssertCallsDeferredDispatch(typeof(MerchantRuntimeAppearance), nameof(MerchantRuntimeAppearance.CompleteSelectedMerchantNodeReady), nameof(DeferredDispatch.CallDeferred));
         AssertCallsDeferredDispatch(typeof(ContextualSkinControls), nameof(ContextualSkinControls.ApplyProviderVariantLabels), nameof(DeferredDispatch.CallDeferred));
         AssertCallsDeferredDispatch(typeof(SkinPreloader), "EnsureTimer", nameof(DeferredDispatch.WrapPollCallback));

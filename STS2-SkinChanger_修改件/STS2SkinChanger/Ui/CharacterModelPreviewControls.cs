@@ -8,7 +8,7 @@ namespace STS2SkinChanger.Ui;
 
 internal static class CharacterModelPreviewControls
 {
-    private const string PanelName = "STS2CharacterModelPreview";
+    internal const string PanelName = "STS2CharacterModelPreview";
     internal const float GripWidth = 12;
     internal const float Gap = 1;
     internal const float ModelInset = GripWidth + Gap;

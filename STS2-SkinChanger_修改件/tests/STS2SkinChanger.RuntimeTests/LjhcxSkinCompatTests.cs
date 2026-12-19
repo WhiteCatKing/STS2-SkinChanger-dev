@@ -46,6 +46,9 @@ internal static class LjhcxSkinCompatTests
         {
             var bridge = Assembly.LoadFrom(Path.GetFullPath(path))
                 .GetType("LJHcX.SkinChangerIntegration.SkinChangerBridge", throwOnError: true)!;
+            if (manifest == "SeoYoonSilentSkin")
+                Require(SeoYoonRandomReveal.Resolve(bridge.Assembly) != null,
+                    "徐芸实际 DLL 必须提供随机揭晓需要的本地开关、动态立绘及背景接口。");
             var skinType = bridge.GetNestedType("Skin", BindingFlags.NonPublic)!;
             var skin = Activator.CreateInstance(skinType, nonPublic: true)!;
             void Set(string property, object value) => skinType.GetProperty(property)!.SetValue(skin, value);

@@ -16,6 +16,12 @@ internal static class CharacterSelectModeTests
         try
         {
             CharacterSelectModePatches.Install(harmony);
+            var reveal = AccessTools.DeclaredMethod(typeof(NCharacterSelectScreen), "DoRandomCharacterChange",
+                [typeof(MegaCrit.Sts2.Core.Entities.Players.Player)]);
+            if (reveal != null)
+                Require(Harmony.GetPatchInfo(reveal)?.Postfixes.Any(p => p.owner == harmony.Id &&
+                    p.PatchMethod.DeclaringType == typeof(RandomCharacterRevealPatch)) == true,
+                    "Random reveal did not bind to the native resolved-player method.");
             foreach (var type in new[] { typeof(NCharacterSelectScreen) }.Concat(CharacterSelectScreenAccess.ModeTypes
                          .Select(name => typeof(NCharacterSelectScreen).Assembly.GetType(name, false)).OfType<Type>()))
             {

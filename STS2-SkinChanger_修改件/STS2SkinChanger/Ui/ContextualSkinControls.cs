@@ -200,6 +200,13 @@ internal static partial class ContextualSkinControls
 
     public static void ShowCharacter(Control screen, CharacterModel character)
     {
+        // The random slot has a native selection background but no creature scene.
+        if (character is MegaCrit.Sts2.Core.Models.Characters.RandomCharacter)
+        {
+            ShowNativeRandomCharacter(screen, character);
+            return;
+        }
+
         SkinService.BindModCharacterSkins(character);
         CharacterSelectScreenAccess.EnsureHost(screen);
         OstyModelPreviewControls.BindCharacter(screen, character.Id.Entry);
@@ -2756,7 +2763,7 @@ internal static partial class ContextualSkinControls
     }
 
     /// <summary>把所有角色按钮的头像按当前选择重刷一遍（绕开资源缓存）。</summary>
-    private static void RefreshAllCharacterButtonIcons(Control screen)
+    internal static void RefreshAllCharacterButtonIcons(Control screen)
     {
         foreach (var candidate in EnumerateNodes(screen).OfType<NCharacterSelectButton>())
         {
@@ -4762,7 +4769,10 @@ internal static class CharacterSelectionSkinPatch
     [HarmonyPriority(Priority.First)]
     private static void Prefix(Control __instance) =>
         UiInjectionGuard.Run("CharacterSelectionSkinPatch.Prefix", () =>
-            ContextualSkinControls.CaptureCharacterBackgroundHostLayout(__instance));
+        {
+            RandomCharacterRevealPatch.OnSelectionStarting();
+            ContextualSkinControls.CaptureCharacterBackgroundHostLayout(__instance);
+        });
 
     [HarmonyPriority(Priority.First)]
     private static void Postfix(Control __instance, NCharacterSelectButton charSelectButton) =>

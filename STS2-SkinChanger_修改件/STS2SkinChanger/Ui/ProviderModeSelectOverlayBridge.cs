@@ -480,6 +480,12 @@ internal static class ProviderModeSelectOverlayBridge
         }
     }
 
+    internal static void CancelPendingAttach(Control screen)
+    {
+        if (screen.HasMeta(PendingAttachGenerationMeta))
+            screen.SetMeta(PendingAttachGenerationMeta, screen.GetMeta(PendingAttachGenerationMeta).AsInt64() + 1L);
+    }
+
     private static void ScheduleDeferredAttach(Control screen, CharacterModel character)
     {
         var generation = screen.GetMeta(PendingAttachGenerationMeta, 0L).AsInt64() + 1L;

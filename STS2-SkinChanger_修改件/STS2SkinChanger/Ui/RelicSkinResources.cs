@@ -16,6 +16,20 @@ internal static class RelicSkinResources
     {
         try
         {
+            // A provider can return a disposed texture after the rolled character's run.
+            // Native SelectCharacter would throw before setting the lobby and running our postfix.
+            if (result != null && RandomCharacterRevealPatch.IsRolledStarter(resourcePath) &&
+                !GodotObject.IsInstanceValid(result))
+            {
+                result = null;
+                var fresh = SkinService.GetRelicIconOverride(resourcePath);
+                if (!GodotObject.IsInstanceValid(fresh))
+                    fresh = ResourceLoader.Load<Texture2D>(resourcePath, null, ResourceLoader.CacheMode.IgnoreDeep);
+                result = GodotObject.IsInstanceValid(fresh) ? fresh : null;
+                ModLog.Info($"随机开局后重新读取初始遗物图标 {resourcePath}，有效={result != null}。");
+                return;
+            }
+
             // A selected character's retained icon callback can return an explicit standalone
             // texture instead of an atlas slice. Do not overwrite that authored result with our
             // vanilla atlas repair. Unselected files and shared atlases still use normal isolation.

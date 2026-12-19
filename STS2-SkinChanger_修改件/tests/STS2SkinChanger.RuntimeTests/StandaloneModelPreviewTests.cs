@@ -4,6 +4,7 @@ using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Modding;
 using STS2SkinChanger;
+using STS2SkinChanger.Ui;
 
 internal static class StandaloneModelPreviewTests
 {
@@ -61,6 +62,8 @@ internal static class StandaloneModelPreviewTests
         Require(Calls(AccessTools.Method(contextual, "HideCharacterSelector"), controls.Name, "Hide") &&
                 Calls(AccessTools.Method(panel, "OnVisibilityChanged"), panel.Name, "ClearModel"),
             "开始游戏或选角界面隐藏后必须停用并清理预览，不能让隐藏模型继续运行。");
+        CheckRandomSlot(contextual);
+        CheckRandomReveal(contextual);
         CheckPreviewPosition(assembly);
         CheckNestedDragging(assembly);
         CheckDocking(assembly, controls, panel);
@@ -244,6 +247,85 @@ internal static class StandaloneModelPreviewTests
             configField.SetValue(null, oldConfig);
             loadedField.SetValue(null, oldLoaded);
         }
+    }
+
+    private static void CheckRandomReveal(Type contextual)
+    {
+        Require(SeoYoonRandomReveal.Matches("silent", "SeoYoonSilentSkin") &&
+                !SeoYoonRandomReveal.Matches("silent", "__base__") &&
+                !SeoYoonRandomReveal.Matches("silent", "OtherSilentSkin") &&
+                !SeoYoonRandomReveal.Matches("ironclad", "SeoYoonSilentSkin"),
+            "徐芸的随机揭晓立绘只能用于实际抽中猎手且当前选用徐芸时。");
+        var scope = typeof(CharacterSelectUiScope);
+        Require(Calls(AccessTools.Method(scope, "Observe"), scope.Name, "QueueRandomSlotPortraits") &&
+                Calls(AccessTools.Method(scope, "Reopen"), scope.Name, "QueueRandomSlotPortraits"),
+            "随机选项首次选择和缓存界面重开都必须安排刷新角色头像。");
+        var reveal = AccessTools.Method(contextual, "RevealRandomCharacter");
+        Require(Calls(reveal, "SkinService", "WithCharacterSelectBackgroundResources") &&
+                !Calls(reveal, contextual.Name, "ShowCharacter") &&
+                !Calls(reveal, contextual.Name, "TakeOverCharacterSelectSceneCache") &&
+                !Calls(reveal, "CharacterModelPreviewControls", "Refresh"),
+            "揭晓只读取抽中角色的背景，不能重新进入选角或覆盖公共缓存。");
+        const string icon = "res://images/atlases/relic_atlas.sprites/bound_phylactery.tres";
+        const string outline = "res://images/atlases/relic_outline_atlas.sprites/bound_phylactery.tres";
+        const string other = "res://images/atlases/relic_atlas.sprites/burning_blood.tres";
+        try
+        {
+            RandomCharacterRevealPatch.RememberStarter(icon);
+            Require(!RandomCharacterRevealPatch.IsRolledStarter(icon), "局内不能触发返回选角修复。");
+            RandomCharacterRevealPatch.OnSelectionStarting();
+            Require(RandomCharacterRevealPatch.IsRolledStarter(icon) &&
+                    RandomCharacterRevealPatch.IsRolledStarter(outline) &&
+                    !RandomCharacterRevealPatch.IsRolledStarter(other), "返回选角仅修复抽中角色的初始遗物。");
+            RandomCharacterRevealPatch.RememberStarter(other);
+            RandomCharacterRevealPatch.OnSelectionStarting();
+            Require(!RandomCharacterRevealPatch.IsRolledStarter(icon) &&
+                    !RandomCharacterRevealPatch.IsRolledStarter(outline), "下一局不能保留前一局的图标路径。");
+        }
+        finally { RandomCharacterRevealPatch.RememberStarter(null); }
+        RandomCharacterRevealPatch.OnSelectionStarting();
+        Require(!RandomCharacterRevealPatch.IsRolledStarter(other), "正常开局必须清除上次揭晓的标记。");
+    }
+
+    private sealed class NormalCharacterBinding : Exception { }
+    private static int _randomSlotVisits;
+    private static bool CaptureRandomSlot() { _randomSlotVisits++; return false; }
+    private static void StopAtCharacterBinding() => throw new NormalCharacterBinding();
+
+    private static void CheckRandomSlot(Type contextual)
+    {
+        // Run the real dispatch, stopping at the two boundaries before either needs Godot.
+        var boundary = new Harmony("tests.preview-random-slot");
+        try
+        {
+            boundary.Patch(AccessTools.Method(contextual, "ShowNativeRandomCharacter"),
+                prefix: new HarmonyMethod(typeof(StandaloneModelPreviewTests), nameof(CaptureRandomSlot)));
+            boundary.Patch(AccessTools.Method(typeof(STS2SkinChanger.Core.SkinService), "BindModCharacterSkins"),
+                prefix: new HarmonyMethod(typeof(StandaloneModelPreviewTests), nameof(StopAtCharacterBinding)));
+            var randomType = typeof(MegaCrit.Sts2.Core.Models.Characters.RandomCharacter);
+            var realType = typeof(MegaCrit.Sts2.Core.Models.Characters.Ironclad);
+            var rotating = realType.Assembly.GetType("MegaCrit.Sts2.Core.Models.Characters.RotatingCharacter");
+            foreach (var type in new[] { realType, randomType, randomType, rotating, realType })
+            {
+                if (type == null) continue;
+                var character = (MegaCrit.Sts2.Core.Models.CharacterModel)
+                    System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+                _randomSlotVisits = 0;
+                bool bound = false;
+                try { STS2SkinChanger.Ui.ContextualSkinControls.ShowCharacter(null!, character); }
+                catch (NormalCharacterBinding) { bound = true; }
+                Require(type == randomType ? !bound && _randomSlotVisits == 1 : bound && _randomSlotVisits == 0,
+                    $"选角分流错误 {type.Name}，仅随机角色应在皮肤绑定前返回。");
+            }
+        }
+        finally { boundary.UnpatchAll(boundary.Id); }
+        var random = AccessTools.Method(contextual, "ShowNativeRandomCharacter");
+        Require(Calls(random, contextual.Name, "HideCharacterSelector") &&
+                Calls(random, contextual.Name, "CancelCharacterDropdownSelection") &&
+                Calls(random, "CharacterSkinBundleControls", "ReleaseForRandomSlot") &&
+                Calls(random, "CharacterSkinCompositionControls", "ReleaseForRandomSlot") &&
+                !Calls(random, "CharacterModelPreviewControls", "Refresh"),
+            "随机角色必须取消排队中的切换并退出选角控件，不能创建模型。");
     }
 
     private static bool ConfigPath(ref string __result) { __result = "unused-preview-test-path"; return false; }

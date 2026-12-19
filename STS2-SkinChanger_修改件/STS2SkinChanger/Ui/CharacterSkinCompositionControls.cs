@@ -48,6 +48,14 @@ internal static class CharacterSkinCompositionControls
         state.Overlay.Visible = false;
     }
 
+    internal static void ReleaseForRandomSlot(Control screen)
+    {
+        if (!States.TryGetValue(screen, out var state)) return;
+        States.Remove(screen);
+        ContextualSkinControls.RemoveRandomSlotControl(state.EntryControl);
+        ContextualSkinControls.RemoveRandomSlotControl(state.Overlay);
+    }
+
     private static EditorState CreateState(Control screen)
     {
         var entryControl = new HBoxContainer

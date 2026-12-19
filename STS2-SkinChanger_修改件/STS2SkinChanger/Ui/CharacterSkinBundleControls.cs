@@ -32,6 +32,14 @@ internal static partial class CharacterSkinBundleControls
         }
     }
 
+    internal static void ReleaseForRandomSlot(Control screen)
+    {
+        if (!States.TryGetValue(screen, out var state)) return;
+        States.Remove(screen);
+        ContextualSkinControls.RemoveRandomSlotControl(state.Entry);
+        ContextualSkinControls.RemoveRandomSlotControl(state.Overlay);
+    }
+
     private static EditorState CreateState(Control screen)
     {
         var entry = new HBoxContainer

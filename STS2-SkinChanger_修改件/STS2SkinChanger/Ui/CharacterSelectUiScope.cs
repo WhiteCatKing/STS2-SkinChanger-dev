@@ -21,6 +21,9 @@ internal static class CharacterSelectUiScope
         public bool Embarking { get; set; }
         public long Departure { get; set; }
         public CharacterModel? Character { get; set; }
+        public Control? RandomReveal { get; set; }
+        public bool RandomSlot { get; set; }
+        public long? PendingPortraits { get; set; }
     }
 
     internal static void Observe(Control screen, CharacterModel character)
@@ -35,15 +38,25 @@ internal static class CharacterSelectUiScope
             owner.TreeExiting += () => FinishLeave(owner, state);
             return state;
         });
-        scope.Character = character;
+        // Never rebuild a random placeholder or a previous roll on cached-menu reopen.
+        scope.RandomSlot = character is MegaCrit.Sts2.Core.Models.Characters.RandomCharacter;
+        scope.Character = scope.RandomSlot ? null : character;
         if (screen.IsVisibleInTree()) scope.Leaving = scope.Embarking = false;
         AdoptKnownNativeLayer(screen, scope);
+        if (scope.RandomSlot) QueueRandomSlotPortraits(screen, scope);
     }
 
     internal static void Reopen(Control screen)
     {
-        if (!Scopes.TryGetValue(screen, out var scope) || !scope.Leaving || scope.Character == null)
+        if (!Scopes.TryGetValue(screen, out var scope) || !scope.Leaving) return;
+        if (scope.RandomSlot)
+        {
+            // Cached screens may reopen without another SelectCharacter call.
+            scope.Leaving = scope.Embarking = false;
+            QueueRandomSlotPortraits(screen, scope);
             return;
+        }
+        if (scope.Character == null) return;
 
         var departure = scope.Departure;
         // [延迟调度/CallDeferred] 原触发时机：缓存选人子界面 OnSubmenuOpened 后置（且处于 Leaving 状态）延迟重走呈现；
@@ -62,6 +75,23 @@ internal static class CharacterSelectUiScope
         }, DeferredDispatchRisk.Normal);
     }
 
+    private static void QueueRandomSlotPortraits(Control screen, Scope scope)
+    {
+        // After native button reset and provider postfixes, refresh just the real
+        // character buttons once. Never bind a preview to the random placeholder.
+        var departure = scope.Departure;
+        if (scope.PendingPortraits == departure) return;
+        scope.PendingPortraits = departure;
+        DeferredDispatch.CallDeferred("CharacterSelectUiScope.RandomPortraits", screen, () =>
+        {
+            if (scope.PendingPortraits != departure) return;
+            scope.PendingPortraits = null;
+            if (!scope.RandomSlot || scope.Embarking || scope.Departure != departure ||
+                !GodotObject.IsInstanceValid(screen) || !screen.IsVisibleInTree()) return;
+            ContextualSkinControls.RefreshAllCharacterButtonIcons(screen);
+        }, DeferredDispatchRisk.Normal);
+    }
+
     internal static bool IsLeaving(Control screen) =>
         Scopes.TryGetValue(screen, out var scope) && scope.Leaving;
 
@@ -72,8 +102,14 @@ internal static class CharacterSelectUiScope
         return new CaptureLease(screen.GetTree().Root, scope, background);
     }
 
+    internal static void TrackRandomReveal(Control screen, Control background)
+    {
+        if (Scopes.TryGetValue(screen, out var scope)) scope.RandomReveal = background;
+    }
+
     internal static void BeginEmbark(Control screen)
     {
+        RandomCharacterRevealPatch.RememberStarter(null);
         if (Scopes.TryGetValue(screen, out var scope)) scope.Embarking = true;
         Leave(screen);
     }
@@ -81,6 +117,11 @@ internal static class CharacterSelectUiScope
     private static void FinishLeave(Control screen, Scope scope)
     {
         scope.Embarking = false;
+        if (scope.RandomReveal is { } reveal)
+        {
+            scope.RandomReveal = null;
+            Retire(reveal);
+        }
         Leave(screen);
     }
 

@@ -9,6 +9,7 @@ internal static class CharacterSelectModePatches
 {
     internal static void Install(Harmony harmony)
     {
+        RandomCharacterRevealPatch.Install(harmony);
         foreach (var name in CharacterSelectScreenAccess.ModeTypes)
         {
             var type = AccessTools.TypeByName(name);
