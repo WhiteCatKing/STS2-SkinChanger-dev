@@ -6,6 +6,23 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ## Update Notes
 
+### 1.0.48 (2026-12-19)
+
+#### Added
+
+- The Random Character reveal now shows the selected skin’s character art. If you roll the Silent with Seo Yoon selected, the reveal shows her animated portrait in the current outfit.
+
+#### Changes
+
+- Selecting the question mark hides the skin menu, model preview, bundle manager and skin composition buttons. Selecting a specific character brings those controls back.
+- The reveal appears only during the transition into a run and leaves your skin choices intact.
+
+#### Fixes
+
+- Fixed a possible crash when the preview tried to load a combat model for the question mark.
+- Fixed an invalid starting relic icon interrupting character select after a random run, which could leave the background and model out of sync.
+- When you reopen a mode with the question mark still selected, the other portraits now show their selected skins without an extra click.
+
 ### 1.0.47 (2026-12-18)
 
 #### Added
@@ -174,20 +191,3 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 - Fixed several merchant skins staying stuck on the old appearance after reverting to "Game Default" and fixed certain merchant skins ignoring the first click.
 - Fixed Orchis character select backgrounds freezing on a static frame when mixing Necrobinder and Osty skins, lingering vanilla effects on preview models alongside third-party character select mods, character select controls leaking onto the main menu, and controls failing to restore when reopening a cached character select screen.
 - Restored missing illustrations for certain Vakuu skins in the compendium, eliminated heavy load errors from missing regular event background scenes in compendium previews, fixed stale third-party caches and skipped cross-group remounts when switching skins, and stopped background polling when the Kaiser Crab mod is absent as well as repeated firing of expired cache warnings.
-
-### 1.0.41 (2026-11-24)
-
-This release also includes all shipped changes from 1.0.40 and 1.0.39.
-
-#### New
-- Added support for the custom 3D full-package skins "Red Hood Ironclad" and "Red Hood & Poro Necrobinder", making them selectable in their character dropdowns with their own character select backgrounds.
-- Split Red Hood's built-in Original and Maid appearances into separate selectable options whose labels mirror the author's menu across character select and mid-run panels, persist across restarts, and stay synced both ways with the author's menu.
-- Added standalone "Poro - Original" and "Poro - Maid" companion options for Necrobinder's Osty that can be paired with any character skin and previewed on character select.
-
-#### Fixes
-- Fixed Red Hood Necrobinder using its own saved preset on the first combat instead of matching the skin dropdown choice; the selected appearance now applies immediately on entry.
-- Fixed a crash on character select caused by endless variant-label retries the first time a Red Hood skin was enabled.
-- Fixed vanilla Osty blue flame effects still showing through when using standalone Orlaea or Poro companion skins.
-- Fixed Decimillipede skins failing to match renamed packs, occupying vanilla paths for animated scenes, and showing misaligned positions or scales in static and animated forms.
-- Fixed the Neow (AncientWaifus) background shifting to the right on 21:9 ultrawide and wide aspect ratios while keeping 16:9 behavior intact.
-- Fixed switching Osty on character select unnecessarily rebuilding the character background, and fixed compatibility checks falsely flagging mods that use special read-only properties.
