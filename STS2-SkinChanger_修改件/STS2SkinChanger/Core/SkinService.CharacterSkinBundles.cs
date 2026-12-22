@@ -640,6 +640,39 @@ internal static partial class SkinService
             SetCategoryExplicitAllOriginalLocked(group.Id, preset.ExplicitCategoryAllOriginal ?? false);
         }
         ReplaceCardSelectionsForGroup(group.Id, BundlePresetPolicy.CardSelections(preset, group.Id));
+        foreach (var key in Config.IndividualCardSkinPriorities.Keys
+                     .Where(key => CardSelectionBelongsToGroup(key, group.Id))
+                     .ToArray())
+        {
+            Config.IndividualCardSkinPriorities.Remove(key);
+        }
+
+        if (!preset.AllOriginal && preset.IndividualCardSkinPriorities.Count > 0)
+        {
+            foreach (var pair in preset.IndividualCardSkinPriorities
+                         .Where(pair => CardSelectionBelongsToGroup(pair.Key, group.Id)))
+            {
+                Config.IndividualCardSkinPriorities[pair.Key] = pair.Value.ToList();
+            }
+        }
+
+        foreach (var key in Config.IndividualCardPriorityLocks.Keys
+                     .Where(key => CardSelectionBelongsToGroup(key, group.Id))
+                     .ToArray())
+        {
+            Config.IndividualCardPriorityLocks.Remove(key);
+        }
+
+        if (preset.IndividualCardPriorityLocks.Count > 0)
+        {
+            foreach (var pair in preset.IndividualCardPriorityLocks
+                         .Where(pair => pair.Value == CardIndividualPriorityPolicy.LockedTag &&
+                                        CardSelectionBelongsToGroup(pair.Key, group.Id)))
+            {
+                Config.IndividualCardPriorityLocks[pair.Key] = CardIndividualPriorityPolicy.LockedTag;
+            }
+        }
+
         Config.CardPriorityDefaultsVersion = 1;
         SetActiveCardSkinPreset(group.Id, preset.Name);
         GetCardPriorityEntriesInternal(group);

@@ -2,10 +2,6 @@ using System.Text.Json;
 
 namespace STS2SkinChanger.Core;
 
-internal sealed record CardSkinPriorityEntry(
-    string OptionId,
-    bool Enabled);
-
 internal sealed class CardSkinPreset
 {
     public bool AllOriginal { get; set; }
@@ -19,6 +15,12 @@ internal sealed class CardSkinPreset
     public Dictionary<string, List<CardSkinPriorityEntry>> CardSkinPriorities { get; set; } =
         new(StringComparer.OrdinalIgnoreCase);
 
+    public Dictionary<string, List<CardSkinPriorityEntry>> IndividualCardSkinPriorities { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    public Dictionary<string, int> IndividualCardPriorityLocks { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public Dictionary<string, string> Selections { get; set; } =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -29,6 +31,8 @@ internal sealed class CardSkinPreset
         AllOriginal = AllOriginal,
         ExplicitCategoryAllOriginal = ExplicitCategoryAllOriginal,
         CardSkinPriorities = CardSkinPriorities.ToDictionary(p => p.Key, p => p.Value.ToList(), StringComparer.OrdinalIgnoreCase),
+        IndividualCardSkinPriorities = IndividualCardSkinPriorities.ToDictionary(p => p.Key, p => p.Value.ToList(), StringComparer.OrdinalIgnoreCase),
+        IndividualCardPriorityLocks = new(IndividualCardPriorityLocks, StringComparer.OrdinalIgnoreCase),
         Selections = new(Selections, StringComparer.OrdinalIgnoreCase)
     };
 }
@@ -119,6 +123,18 @@ internal sealed class SkinConfig
     public bool CompanionRandomEnabled { get; set; }
 
     public Dictionary<string, List<CardSkinPriorityEntry>> CardSkinPriorities { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    public Dictionary<string, List<CardSkinPriorityEntry>> CardPriorityCopyTemplates { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    public Dictionary<string, List<CardSkinPriorityEntry>> IndividualCardSkinPriorities { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Per-card priority lock tag: 1 means locked (skipped when copying priority order to filtered cards).
+    /// </summary>
+    public Dictionary<string, int> IndividualCardPriorityLocks { get; set; } =
         new(StringComparer.OrdinalIgnoreCase);
 
     public int CardPriorityDefaultsVersion { get; set; }
@@ -241,6 +257,11 @@ internal sealed class SkinConfig
         copy.ActiveCharacterSkinBundles = new(ActiveCharacterSkinBundles, StringComparer.OrdinalIgnoreCase);
         copy.CardSkinPriorities = CardSkinPriorities.ToDictionary(
             pair => pair.Key, pair => pair.Value.ToList(), StringComparer.OrdinalIgnoreCase);
+        copy.CardPriorityCopyTemplates = CardPriorityCopyTemplates.ToDictionary(
+            pair => pair.Key, pair => pair.Value.ToList(), StringComparer.OrdinalIgnoreCase);
+        copy.IndividualCardSkinPriorities = IndividualCardSkinPriorities.ToDictionary(
+            pair => pair.Key, pair => pair.Value.ToList(), StringComparer.OrdinalIgnoreCase);
+        copy.IndividualCardPriorityLocks = new(IndividualCardPriorityLocks, StringComparer.OrdinalIgnoreCase);
         copy.CardExplicitAllOriginalGroups = CardExplicitAllOriginalGroups.ToList();
         copy.ActiveCardSkinPresets = new(ActiveCardSkinPresets, StringComparer.OrdinalIgnoreCase);
         copy.CardSkinPresets = CardSkinPresets.Select(preset => preset.Clone()).ToList();
@@ -391,6 +412,12 @@ internal sealed class SkinConfig
                 .Where(entry => entry != null && !string.IsNullOrWhiteSpace(entry.OptionId))
                 .ToList(),
             StringComparer.OrdinalIgnoreCase);
+        config.CardPriorityCopyTemplates = CardIndividualPriorityPolicy.NormalizePriorityMap(
+            config.CardPriorityCopyTemplates);
+        config.IndividualCardSkinPriorities = CardIndividualPriorityPolicy.NormalizePriorityMap(
+            config.IndividualCardSkinPriorities);
+        config.IndividualCardPriorityLocks = CardIndividualPriorityPolicy.NormalizeLocks(
+            config.IndividualCardPriorityLocks);
         config.CardExplicitAllOriginalGroups = (config.CardExplicitAllOriginalGroups ?? [])
             .Where(groupId => !string.IsNullOrWhiteSpace(groupId))
             .Select(groupId => groupId.Trim())
@@ -414,6 +441,10 @@ internal sealed class SkinConfig
                         .Where(entry => entry != null && !string.IsNullOrWhiteSpace(entry.OptionId))
                         .ToList(),
                     StringComparer.OrdinalIgnoreCase);
+                preset.IndividualCardSkinPriorities = CardIndividualPriorityPolicy.NormalizePriorityMap(
+                    preset.IndividualCardSkinPriorities);
+                preset.IndividualCardPriorityLocks = CardIndividualPriorityPolicy.NormalizeLocks(
+                    preset.IndividualCardPriorityLocks);
                 preset.Selections ??=
                     new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 preset.Selections = preset.Selections

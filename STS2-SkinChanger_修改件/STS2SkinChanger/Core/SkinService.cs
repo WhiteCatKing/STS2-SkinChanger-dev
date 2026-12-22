@@ -2108,8 +2108,16 @@ internal static partial class SkinService
             var current = GetEffectiveCardSelection(card, lookup);
             var displayGroup = lookup.PriorityGroups.FirstOrDefault(group => group.Id.Equals(
                 displayGroupId, StringComparison.OrdinalIgnoreCase)) ?? lookup.Group;
-            return GetCardPriorityEntriesInternal(displayGroup)
-                .Select((entry, colorIndex) => (Entry: entry, ColorIndex: colorIndex))
+            var groupColorOrder = GetCardPriorityEntriesInternal(displayGroup)
+                .Select((entry, index) => (entry.OptionId, index))
+                .ToDictionary(pair => pair.OptionId, pair => pair.index, StringComparer.OrdinalIgnoreCase);
+            var entries = Config.IndividualCardSkinPriorities.ContainsKey(IndividualCardSelectionKey(card))
+                ? (IReadOnlyList<CardSkinPriorityEntry>)GetEffectiveIndividualCardPriorityEntriesLocked(card, lookup)
+                : GetCardPriorityEntriesInternal(displayGroup);
+            return entries
+                .Select((entry, index) => (
+                    Entry: entry,
+                    ColorIndex: groupColorOrder.TryGetValue(entry.OptionId, out var mappedColor) ? mappedColor : index))
                 .Where(pair =>
                     lookup.OptionsById.ContainsKey(pair.Entry.OptionId))
                 .Select(pair =>
@@ -3089,7 +3097,12 @@ internal static partial class SkinService
                 return (lookup.Options, []);
             }
 
-            var states = GetCardPriorityStatesInternal(lookup.Group);
+            var states = Config.IndividualCardSkinPriorities.ContainsKey(IndividualCardSelectionKey(card))
+                ? SkinPriorityDisplayPolicy.States(
+                    GetEffectiveIndividualCardPriorityEntriesLocked(card, lookup),
+                    entry => entry.OptionId,
+                    entry => entry.Enabled)
+                : GetCardPriorityStatesInternal(lookup.Group);
             return (SkinPriorityDisplayPolicy.Project(lookup.Options, option => option.Id, states), states);
         }
     }
@@ -3302,6 +3315,23 @@ internal static partial class SkinService
         if (lookup.OptionsById.ContainsKey(individual))
         {
             return (individual, null);
+        }
+
+        if (Config.IndividualCardSkinPriorities.TryGetValue(cardSelectionKey, out var individualPriority) &&
+            individualPriority.Count > 0)
+        {
+            var effectiveOrder = GetEffectiveIndividualCardPriorityEntriesLocked(card, lookup);
+            var availableOptionIds = lookup.OptionsById.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var globallyEnabledOptionIds = GetGloballyEnabledCardOptionIdsLocked(lookup);
+            if (CardIndividualPriorityPolicy.TryResolveFromIndividualPriority(
+                    effectiveOrder,
+                    availableOptionIds,
+                    globallyEnabledOptionIds,
+                    SkinCatalog.BaseOptionId,
+                    out var individualWinner))
+            {
+                return (individualWinner, null);
+            }
         }
 
         HashSet<string>? excluded = null;
@@ -3708,6 +3738,19 @@ internal static partial class SkinService
         }
 
         var selection = GetEffectiveCardSelection(card, lookup);
+        return ResolveCardPortraitRequestForSelection(card, lookup, selection);
+    }
+
+    private static CardPortraitRequest? ResolveCardPortraitRequestForSelection(
+        CardModel card,
+        CardLookup lookup,
+        string selection)
+    {
+        if (lookup.Group == null)
+        {
+            return null;
+        }
+
         if (selection.Equals(SkinCatalog.BaseOptionId, StringComparison.OrdinalIgnoreCase))
         {
             if (lookup.Options.Count == 0) return null;
@@ -9756,6 +9799,18 @@ internal static partial class SkinService
                     ? entries.ToList()
                     : []
             },
+            IndividualCardSkinPriorities = Config.IndividualCardSkinPriorities
+                .Where(pair => CardSelectionBelongsToGroup(pair.Key, group.Id))
+                .ToDictionary(
+                    pair => pair.Key,
+                    pair => pair.Value.ToList(),
+                    StringComparer.OrdinalIgnoreCase),
+            IndividualCardPriorityLocks = Config.IndividualCardPriorityLocks
+                .Where(pair => CardSelectionBelongsToGroup(pair.Key, group.Id))
+                .ToDictionary(
+                    pair => pair.Key,
+                    pair => pair.Value,
+                    StringComparer.OrdinalIgnoreCase),
             Selections = selections
         };
     }
