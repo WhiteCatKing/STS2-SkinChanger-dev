@@ -1,0 +1,9 @@
+CZN × Skin Changer 1.1.0
+
+• 修复蕾伊（Rei）无法在亡灵契约师的皮肤列表中正常加载的问题。请同时安装 Rei 并将 CznCore 更新至 2.4.4 或更高版本。
+• 以后新出的 CZN 角色皮肤，只要沿用现有的注册方式、命名和模型目录规范，安装启用后重启游戏即可自动兼容，无需等待补丁逐款更新。
+• 保留原有八款角色皮肤的支持。补丁会跳过无法明确识别的模型，减少商店、卡图等可选接口变动对角色切换的影响。
+
+• Fixed Rei missing from the Necrobinder skin list. Install Rei separately and use CznCore 2.4.4 or later.
+• New CZN character skins that follow the current registration, naming and model folder conventions will work automatically. Install and enable the skin, then restart the game. No per-skin patch update is needed.
+• Kept support for all eight previous character skins. The patch skips ambiguous models and isolates optional features such as shop visuals and card art so changes to those interfaces are less likely to affect character switching.

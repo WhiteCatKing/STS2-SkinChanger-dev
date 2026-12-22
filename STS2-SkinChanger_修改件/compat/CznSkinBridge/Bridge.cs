@@ -23,17 +23,37 @@ public static class Bridge
     internal const string Id = "WhiteCat.CznSkinBridge";
     private static readonly Harmony Hooks = new(Id);
     internal static readonly Dictionary<string,(string Group, string Body)> Characters =
-        new(StringComparer.OrdinalIgnoreCase)
+        new(StringComparer.OrdinalIgnoreCase);
+
+    internal static void Discover(Mod mod, Action<string> warn)
+    {
+        if (mod.manifest is not { id: { } id, hasDll: true, hasPck: true } manifest ||
+            mod.state is not (ModLoadState.None or ModLoadState.Loaded) || Characters.ContainsKey(id) ||
+            !SkinDiscovery.Candidate(id, manifest.affectsGameplay,
+                manifest.dependencies?.Any(d => d.id == "CznCore") == true)) return;
+        try
         {
-            ["CznIroncladRinSkin"] = ("ironclad", "body"),
-            ["CznIroncladChizuruSkin"] = ("ironclad", "1060_chizuru_ironclad_body/1060_chizuru_ironclad_body"),
-            ["CznFoolHildeSkin"] = ("fool", "body"),
-            ["CznSilentTressaSkin"] = ("silent", "1009_tressa_silent_body/1009_tressa_silent_body"),
-            ["CznRegentHeidemarieSkin"] = ("regent", "30093_heidemarie_regent_body/30093_heidemarie_regent_body"),
-            ["CznNecrobinderNarjaSkin"] = ("necrobinder", "narja_body"),
-            ["CznDefectSerenielSkin"] = ("defect", "30075_sereniel_defect_body/30075_sereniel_defect_body"),
-            ["CznWatcherMeirinSkin"] = ("watcher", "meirin_body")
-        };
+            if (SkinDiscovery.Read(mod.path, id) is { } entry) Characters.Add(id, entry);
+            else if (id != "CznEnemySkin") warn($"No unambiguous character declaration for {id}. Skipping.");
+        }
+        catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException
+            or ArgumentException or InvalidOperationException or OverflowException)
+        {
+            warn($"Cannot inspect {id}: {ex.Message}");
+        }
+    }
+
+    // Do not lose core selection routing when an optional presentation surface changes.
+    internal static void Optional(string feature, Action<Harmony> install)
+    {
+        var hooks = new Harmony(Id + "." + feature);
+        try { install(hooks); }
+        catch (Exception e)
+        {
+            hooks.UnpatchAll(hooks.Id);
+            BridgeLog.Warn($"Skipped {feature}: {e.GetBaseException().Message}");
+        }
+    }
 
     internal static Assembly? Loaded(string name) =>
         AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == name);
@@ -48,17 +68,19 @@ public static class Bridge
             var legacy = sc.GetType("STS2SkinChanger.Core.SkinPresentationApi") == null;
             if (legacy && sc.GetType("STS2SkinChanger.Core.CznPresentationBridge") == null)
                 throw new NotSupportedException("Unsupported Skin Changer. Please update.");
+            foreach (var mod in ModManager.Mods) Discover(mod, BridgeLog.Warn);
+            BridgeLog.Info($"Detected {Characters.Count} skins: {string.Join(", ", Characters.Keys)}");
             if (legacy) LegacyDeclaration.Install(Hooks,sc);
             else
             {
                 if (!Register()) return;
                 CznPresentationBridge.EnsureInstalled();
-                CznRelicCollectionCompat.Install(Hooks);
+                Optional("relics", CznRelicCollectionCompat.Install);
                 if (ModManager.Mods.Any(m => m.manifest?.id == "HildeFoolSkin"))
-                    Hooks.CreateClassProcessor(typeof(HildeAncientDialogueCompat)).Patch();
+                    Optional("hilde", h => h.CreateClassProcessor(typeof(HildeAncientDialogueCompat)).Patch());
             }
             AppearanceRouting.Install(Hooks, sc, core);
-            BridgeLog.Info("1.0.0 active / " + (legacy ? "existing presentation hooks" : "external adapter"));
+            BridgeLog.Info("1.1.0 active / " + (legacy ? "existing presentation hooks" : "external adapter"));
         }
         catch (Exception ex)
         {
@@ -84,6 +106,6 @@ public static class Bridge
             HildeAncientDialogueCompat.OwnsPatch);
         return SkinPresentationApi.Register(Id, adapter,
             ["CznStyleUI", "CznMainMenu", "CznCore", "CznNineCharacter", "CznOlgaCharacter", "CznTipheraCharacter"],
-            Characters.ToDictionary(k => k.Key, k => (k.Value.Group, $"res://{k.Key}/animations/body/{k.Value.Body}_skel_data.tres")));
+            Characters);
     }
 }

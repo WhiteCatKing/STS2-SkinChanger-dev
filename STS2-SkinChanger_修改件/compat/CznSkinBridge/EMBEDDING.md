@@ -1,21 +1,27 @@
 # 作者内嵌与构建
 
-同一套 C# 源码提供外置和内嵌两种入口。此目录不包含游戏或其他模组的 DLL。编译需要 .NET 9 SDK、游戏程序集和提供 SkinPresentationApi 的皮肤切换器开发版 1.0.46.8。编译后的外置 DLL 另带工坊 1.0.46.4 兼容分支，可以直接使用。
+本补丁可独立加载，也可由兼容模组内嵌。只需选择一种方式。需要 .NET 9 SDK、游戏程序集和提供 SkinPresentationApi 的皮肤切换器程序集。不要打包第三方 DLL、PCK 或构建缓存。
 
 ## 外置
 
-在开发目录复制 Source 后构建。GameAssemblyDir 指向含 sts2.dll、GodotSharp.dll、0Harmony.dll 的目录，SkinChangerDir 指向含 Gurio.SkinChanger.dll 的开发版目录。不要把编译缓存放回游戏。
+在开发目录复制 Source 后构建。GameAssemblyDir 指向含 sts2.dll、GodotSharp.dll、0Harmony.dll 的目录，SkinChangerDir 指向含 Gurio.SkinChanger.dll 的目录。
 
     dotnet build CznSkinBridge.csproj -c Release -p:GameAssemblyDir="..." -p:SkinChangerDir="..."
 
-只取生成的 WhiteCat.CznSkinBridge.dll。沿用根目录唯一清单。完整交付目录可直接用作工坊内容目录。
+只取生成的 WhiteCat.CznSkinBridge.dll。根目录保留一份加载清单。完整交付目录可直接用作工坊内容目录。
 
 ## 内嵌
 
-在自己的项目加入 Source 根目录所有 .cs，定义 CZN_EMBEDDED，引用上述四个程序集并设置 Private=false。不要加入独立清单或独立 DLL。调用示例见 Source/Examples/Initialize.cs.txt。宿主应在 Skin Changer 与 CznCore 初始化完成后、本系列皮肤和 UI 初始化前调用。宿主原有前置与加载顺序需自行声明。
+将 Source 顶层所有 C# 文件加入宿主工程，定义 CZN_EMBEDDED，引用上述程序集。不要带上外置清单和 DLL。在皮肤切换器、CznCore 均已初始化后且各皮肤包初始化之前调用 WhiteCat.Czn.Bridge.Initialize()。见 Source/Examples/Initialize.cs.txt。宿主自行声明依赖及加载顺序。
 
-已经装有外置补丁时请避免再内嵌。入口按同一 Harmony ID 去重。请勿修改其他作者的包。Bridge.Characters 只登记外观包的清单 ID、目标和骨架相对路径。独立玩法角色由游戏加载。新增目标时核对其声明、前置与真实资源后再登记。
+## 新皮肤的接入条件
+
+- 清单需要声明依赖 CznCore、has_dll 和 has_pck，affects_gameplay 为 false。程序集名、DLL 和 PCK 基名与清单 ID 一致。外观包遵循 Czn + 目标角色类型名 + 皮肤名 + Skin，例如 CznNecrobinderReiSkin。
+- 程序集引用 CznCore.Presentation 下的 CharacterSkinModBootstrap 及 CharacterSkinProfile。角色由游戏角色类型引用与 ID 前缀交叉识别，兼容按名称解析的 Watcher 和 Fool。
+- 在程序集的字符串常量中保留唯一的本体骨架路径，例如 `res://CznNecrobinderReiSkin/animations/body/body_skel_data.tres`。支持子目录。战斗准备、表情、粒子、随从等其他骨架应放在 body 目录外。多个不同的本体路径需要作者另行适配。
+- 发现阶段只读元数据，不执行皮肤初始化器。运行期沿用 CznCore 的 ProfileId 和实际角色类型处理切换。角色和随从的演出仍由皮肤作者实现。
+- 优先使用切换器公开接口。旧接口分支仅补充缺失的声明。商店、房间、服装菜单、卡图等可选接口分别安装。日志中的 Skipped 表示对应功能需复查。游戏或框架更改关键签名、资源布局或加载时序后，需要重新验证。
 
 ## Embedded use
 
-Compile the same top-level C# files with CZN_EMBEDDED, reference the game libraries and the Skin Changer development assembly without copying them, and call WhiteCat.Czn.Bridge.Initialize() from your existing initializer. Load after both dependencies and before the CZN packs. Ship only your own manifest. Do not redistribute the game, Skin Changer or CZN assets.
+Compile all top-level C# files with CZN_EMBEDDED and reference the game and Skin Changer without redistributing them. Call WhiteCat.Czn.Bridge.Initialize() after the frameworks load and before the skins initialize. A new cosmetic pack should retain the CznCore bootstrap, a matching manifest and assembly name, and one unambiguous private combat body resource.

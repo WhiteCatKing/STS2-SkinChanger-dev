@@ -1,16 +1,26 @@
-# CZN × Skin Changer 独立兼容补丁 1.0.0
+# CZN × Skin Changer 独立兼容补丁 1.1.0
 
-仅在同时使用皮肤切换器和 Pelleas 的 CZN 系列时安装。补丁不含皮肤、音乐、游戏文件和其他作者的模组。无需一次订阅全部角色。
+用于皮肤切换器和 Pelleas 的 CZN 系列。支持蕾伊（Rei）及沿用相同注册方式的新角色皮肤。补丁不包含皮肤、音乐、CznCore 或游戏文件。
 
-1. 订阅皮肤切换器（3787302680）、CznCore（3826011578）、想用的 CZN 模组和它们各自的前置。Mei Lin 需要 Watcher，Nine、Olga、Tiphera 需要 RitsuLib。Hilde 需要包含愚者的游戏版本。
-2. 订阅本补丁，或退出游戏后把完整的 WhiteCat.CznSkinBridge 目录放入游戏的 mods 目录。两种方式选一种。不要把 Source 内的文件单独装成模组。
-3. 在游戏中启用并排序。先加载皮肤切换器和 CznCore，再加载本补丁，最后加载 CZN 系列角色、皮肤、界面和敌人包。保存顺序，完全退出游戏后重新启动。
-4. 在切换器中选择角色外观。已注册的 CZN 外观也可通过 CZN 自带菜单切换。要恢复原版，在切换器选择原版。独立角色在游戏角色列表中选择。主菜单和界面仍由原模组设置控制。
+## 安装
 
-如果没有看到 Rin 或界面未生效，请检查顺序、前置版本和重复安装。请向本补丁的发布者反馈联用问题，并提供当次 godot.log、加载顺序和版本。
+1. 安装皮肤切换器、CznCore 和需要的皮肤。蕾伊至少需要 CznCore 2.4.4，建议使用已验证的 2.5.5 或更新的兼容版本。Mei Lin 需要 Watcher，Nine、Olga、Tiphera 需要 RitsuLib，Hilde 需要包含愚者的游戏版本。
+2. 本地安装时先退出游戏，把 WhiteCat.CznSkinBridge 整个目录放入游戏的 mods 文件夹。更新时将旧文件夹移到 mods 外再替换。已订阅本补丁时只保留一种安装方式，不要单独安装 Source。
+3. 先启用皮肤切换器和 CznCore，再启用本补丁，最后启用所需的 CZN 系列包。保存顺序，完全退出并重新启动游戏。
+
+## 验收蕾伊
+
+- 在亡灵契约师的角色皮肤列表中选择 Rei，确认角色预览随选择变化。进入战斗召唤奥斯提，检查是否出现 Coco。
+- 选择 Narja 或游戏默认，确认预览、进场模型和随从恢复为该选择对应的外观。再切回 Rei 检查是否正常。
+- Coco 随 Rei 原包的展示逻辑工作。本补丁没有额外创建独立的 Coco 皮肤选项。
+- 若列表缺少蕾伊，请先确认已安装并启用 Rei，检查加载顺序及重复安装。可在 godot.log 中搜索 [CznSkinBridge] 和 CznNecrobinderReiSkin。反馈时请附当次日志及各模组版本。
+
+## 自动识别范围
+
+补丁从已启用的 CZN 角色外观包读取角色和模型信息。包需沿用 CznCore 的注册接口、命名规则、同名 DLL 和 PCK，且能明确识别角色本体。遇到多个无法区分的身体模型会跳过该包并记录提示。独立玩法角色、敌人包、主菜单和界面包不作为角色皮肤登记。
 
 ## Installation
 
-Use this independent, unofficial adapter with Skin Changer 1.0.46 and CznCore 2.4.0. Install the CZN packs you want and their own dependencies separately. No third-party content is included.
+Install Skin Changer, CznCore and the desired CZN packs separately. Rei requires CznCore 2.4.4 or later. This build was tested offline with 2.5.5. Keep one copy of this patch. Load Skin Changer and CznCore first, then this patch, then the individual CZN packs. Restart after changing the load order. Select Rei under Necrobinder. Coco follows the original skin's presentation logic.
 
-Subscribe or place the whole WhiteCat.CznSkinBridge folder under mods. Keep one copy. Enable Skin Changer and CznCore first, this patch next, then the CZN packs. Restart the game after changing the order. Use Skin Changer to restore the original appearance. Standalone characters keep their own gameplay. Report combination issues to the patch publisher with your log and mod order.
+New CZN character skins using the same bootstrap, naming and body resource conventions are detected automatically. If a skin is missing, check the [CznSkinBridge] entries in godot.log.

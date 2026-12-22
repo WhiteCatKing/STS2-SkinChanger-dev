@@ -34,17 +34,23 @@ internal static class AppearanceRouting
         ProfileId = AccessTools.Property(choice, "ProfileId");
         Catalog = AccessTools.Property(service, "Catalog");
         Displayed = AccessTools.Method(service,"GetDisplayedSelection").CreateDelegate<Func<string,string>>();
-        Select = AccessTools.Method(service,"ApplySelection",[typeof(string),typeof(string)]).CreateDelegate<Func<string,string,bool>>();
-        Scope = AccessTools.Method(Sc("MultiplayerSkinSync"),"BeginPlayerSelectionScope",[typeof(ulong)]).CreateDelegate<Func<ulong,IDisposable?>>();
-        Preview = AccessTools.Method(Sc("FrameworkModelPreview"),"IsPreviewPlayer").CreateDelegate<Func<Player,bool>>();
+        var api = sc.GetType("STS2SkinChanger.Core.SkinPresentationApi");
+        Scope = (api?.GetMethod("PlayerScope") ?? AccessTools.Method(Sc("MultiplayerSkinSync"),"BeginPlayerSelectionScope",[typeof(ulong)]))
+            .CreateDelegate<Func<ulong,IDisposable?>>();
+        Preview = (api?.GetMethod("IsPreview") ?? AccessTools.Method(Sc("FrameworkModelPreview"),"IsPreviewPlayer"))
+            .CreateDelegate<Func<Player,bool>>();
         Current = AccessTools.Method(catalog,"Current").CreateDelegate<Func<Type,object?>>();
-        RunActive = AccessTools.PropertyGetter(catalog,"RunActive").CreateDelegate<Func<bool>>();
-        Variants = AccessTools.Method(catalog,"VariantIds").CreateDelegate<Func<string,IReadOnlyList<string>>>();
-        RoomPresentation.Install(hooks,core,Displayed);
         hooks.Patch(AccessTools.Method(Czn("CharacterSkinModBootstrap"),"Init"), prefix: Hook(nameof(Capture)));
         hooks.Patch(AccessTools.Method(catalog,"Choice"), postfix: Hook(nameof(Align)));
         hooks.Patch(AccessTools.Method(catalog,"ForPlayer"), prefix: Hook(nameof(PlayerChoice)));
-        hooks.Patch(AccessTools.Method(Czn("AppearanceSelection"),"Choose"), prefix: Hook(nameof(BeforeChoose)), postfix: Hook(nameof(AfterChoose)));
+        Bridge.Optional("rooms", h => RoomPresentation.Install(h,core,Displayed));
+        Bridge.Optional("outfits", h =>
+        {
+            Select = AccessTools.Method(service,"ApplySelection",[typeof(string),typeof(string)]).CreateDelegate<Func<string,string,bool>>();
+            RunActive = AccessTools.PropertyGetter(catalog,"RunActive").CreateDelegate<Func<bool>>();
+            Variants = AccessTools.Method(catalog,"VariantIds").CreateDelegate<Func<string,IReadOnlyList<string>>>();
+            h.Patch(AccessTools.Method(Czn("AppearanceSelection"),"Choose"), prefix: Hook(nameof(BeforeChoose)), postfix: Hook(nameof(AfterChoose)));
+        });
     }
     private static HarmonyMethod Hook(string name) => new(typeof(AppearanceRouting), name);
 

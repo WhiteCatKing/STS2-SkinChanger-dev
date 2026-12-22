@@ -1,3 +1,5 @@
+using MegaCrit.Sts2.Core.Modding;
+using STS2SkinChanger.Pck;
 using WhiteCat.Czn;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -14,8 +16,20 @@ internal static class CznCompatibilityTests
                 typeof(SkinService).Assembly.GetType("STS2SkinChanger.Core.CznRelicCollectionCompat") == null &&
                 typeof(SkinService).Assembly.GetType("STS2SkinChanger.Core.HildeAncientDialogueCompat") == null,
                 "Dedicated handlers must stay outside the main DLL.");
+        CheckDiscoveryGuards();
+        var options = new JsonSerializerOptions { IncludeFields = true };
+        foreach (var file in Directory.EnumerateDirectories(workshop)
+            .SelectMany(dir => Directory.EnumerateFiles(dir,"Czn*.json")))
+        {
+            var mod = new Mod { path = Path.GetDirectoryName(file)!, state = ModLoadState.None,
+                manifest = JsonSerializer.Deserialize<ModManifest>(File.ReadAllText(file), options)! };
+            Bridge.Discover(mod, Console.WriteLine);
+            Bridge.Discover(mod, Console.WriteLine);
+        }
+        Require(!Bridge.Characters.Keys.Any(id => id.EndsWith("Character") || id is "CznEnemySkin" or "CznStyleUI"),
+            "Non-character skins leaked into the CZN body registry.");
         Require(Bridge.Register() && !Bridge.Register(), "Register once across external / embedded copies.");
-        var specs = new[] { ("3855415628", "ironclad"), ("3771061301", "necrobinder"), ("3761681399", "defect"), ("3840027648", "fool"), ("3826012249", "regent"),
+        var specs = new[] { ("3858250471", "necrobinder"), ("3855415628", "ironclad"), ("3771061301", "necrobinder"), ("3761681399", "defect"), ("3840027648", "fool"), ("3826012249", "regent"),
             ("3826012071", "silent"), ("3826011833", "ironclad"), ("3789216478", "watcher") };
         var descriptors = new List<SkinModDescriptor>();
         foreach (var (id, target) in specs)
@@ -24,6 +38,10 @@ internal static class CznCompatibilityTests
             var manifest = Directory.GetFiles(root, "*.json").Single();
             using var json = JsonDocument.Parse(File.ReadAllText(manifest));
             var name = json.RootElement.GetProperty("id").GetString()!;
+            Require(Bridge.Characters.TryGetValue(name, out var entry) && entry.Group == target,
+                "Automatic discovery missed " + name);
+            using var pck = PckArchive.Open(Path.Combine(root,name+".pck"));
+            Require(pck.Contains(entry.Body) || pck.Contains(entry.Body+".remap"), "Missing body resource " + entry.Body);
             var replacements = ManagedCharacterAssetReplacementScanner.Scan(root, name);
             Require(replacements.Any(r => r.TargetGroupId == target && r.CanonicalPathsByProviderPath.Values.Any(p =>
                     p == $"res://animations/characters/{target}/{target}_skel_data.tres")),
@@ -48,8 +66,10 @@ internal static class CznCompatibilityTests
         foreach (var descriptor in descriptors.Where(d => !d.AffectsGameplay))
             Require(probes.Any(p => p.Id == descriptor.Id && p.VisualGroupCount > 0), "Provider not recognized: " + descriptor.Id);
         Require(probes.All(p => p.Id != "CznTipheraCharacter"), "Gameplay character must not be isolated as a skin.");
+        CheckCorePatchContract(Path.Combine(workshop, "3826011578", "CznCore.dll"));
         using (var built = SkinCatalog.Build(gamePack, descriptors))
         {
+            CheckReiSwitch(built);
             foreach (var (id, target) in specs)
             {
                 var name = descriptors.Single(d => d.RootPath == Path.Combine(workshop, id)).Id;
@@ -58,11 +78,69 @@ internal static class CznCompatibilityTests
             }
         }
         CheckSelectionGate();
-        CheckCorePatchContract(Path.Combine(workshop, "3826011578", "CznCore.dll"));
+
         Require(!SkinPreloader.IsImmutableResourcePath("res://animations/characters/defect/defect_skel_data.tres"), "Mutable canonical path must not be loaded on a background worker.");
         Require(SkinPreloader.IsImmutableResourcePath("res://sts2_skin_runtime/session/001/body.tres"), "Private immutable paths remain eligible.");
         Require(!SkinPreloader.IsImmutableResourcePath("res://sts2_skin_runtime/../body.tres"), "Private path escape rejected.");
-        Console.WriteLine("CZN compatibility passed: eight real skin declarations/probes, gameplay exclusion, shared-event ownership and immutable preloading.");
+        Console.WriteLine("CZN compatibility passed: nine real skin declarations/probes, gameplay exclusion, shared-event ownership and immutable preloading.");
+    }
+
+    private sealed record TestAppearance(string ProfileId)
+    {
+        public Type ResolveTargetCharacterType() => typeof(MegaCrit.Sts2.Core.Models.Characters.Necrobinder);
+    }
+
+    private static void CheckReiSwitch(SkinCatalog catalog)
+    {
+        const string rei = "CznNecrobinderReiSkin", narja = "CznNecrobinderNarjaSkin";
+        var oldCatalog = SkinService.Catalog;
+        var oldConfig = SkinService.Config;
+        var catalogSetter = AccessTools.PropertySetter(typeof(SkinService), "Catalog");
+        var configSetter = AccessTools.PropertySetter(typeof(SkinService), "Config");
+        try
+        {
+            catalogSetter.Invoke(null, [catalog]);
+            configSetter.Invoke(null, [new SkinConfig()]);
+            // Fake bootstrap types only. Do not execute third-party mod initializers.
+            foreach (var (id, profile) in new[] { (rei,"rei"), (narja,"narja") })
+            {
+                var assembly = System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(
+                    new AssemblyName(id), System.Reflection.Emit.AssemblyBuilderAccess.Run);
+                var entry = assembly.DefineDynamicModule(id).DefineType(id+".Entry").CreateType()!;
+                AccessTools.Method(typeof(AppearanceRouting),"Capture").Invoke(null,[entry,new TestAppearance(profile)]);
+            }
+            object? previous = null;
+            foreach (var (id,expected) in new[] { (rei,"rei"), (narja,"narja"), (rei,"rei"),
+                         ("__base__",null), (narja,"narja"), ("__base__",null) })
+            {
+                SkinService.Config.Selections["necrobinder"] = id;
+                object?[] args = [typeof(MegaCrit.Sts2.Core.Models.Characters.Necrobinder),previous];
+                AccessTools.Method(typeof(AppearanceRouting),"Align").Invoke(null,args);
+                previous = args[1];
+                var actual = previous == null ? null : AccessTools.Property(previous.GetType(),"ProfileId").GetValue(previous);
+                Require(Equals(expected,actual), $"CZN cross-selection failed for {id}: {actual}");
+            }
+            Console.WriteLine("Rei / Narja / original selection routing passed.");
+        }
+        finally
+        {
+            catalogSetter.Invoke(null,[oldCatalog]);
+            configSetter.Invoke(null,[oldConfig]);
+        }
+    }
+
+    private static void CheckDiscoveryGuards()
+    {
+        const string id = "CznNecrobinderFutureSkin";
+        const string body = "res://CznNecrobinderFutureSkin/animations/body/model/model_skel_data.tres";
+        Require(SkinDiscovery.Candidate(id,false,true) && !SkinDiscovery.Candidate(id,true,true) &&
+            !SkinDiscovery.Candidate(id,false,false) && !SkinDiscovery.Candidate("CznOlgaCharacter",false,true),
+            "Discovery scope changed.");
+        Require(SkinDiscovery.UniqueBody(id,[body,body,body.Replace("/body/","/ping/"),
+            body.Replace(id,"OtherMod")]) == body, "Unrelated skeleton overrode character body.");
+        Require(SkinDiscovery.UniqueBody(id,[body,body.Replace("model/","other/")]) == null &&
+            SkinDiscovery.UniqueBody(id,[body.Replace("model/","../")]) == null,
+            "Ambiguous or escaping body accepted.");
     }
 
     internal static void CheckStyleUi(string gamePack, string workshop)

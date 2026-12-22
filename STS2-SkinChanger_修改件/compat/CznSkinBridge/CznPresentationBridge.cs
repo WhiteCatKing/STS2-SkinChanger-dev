@@ -40,31 +40,38 @@ internal static class CznPresentationBridge
         var bootstrap = core?.GetType("CznCore.Presentation.CharacterSkinModBootstrap");
         var catalog = core?.GetType("CznCore.Presentation.CharacterAppearanceCatalog");
         var runtime = core?.GetType("CznCore.Presentation.CharacterSelectPresentationRuntime");
-        if (bootstrap == null || catalog == null || runtime == null) return;
+        if (bootstrap == null || catalog == null) return;
         try
         {
             Harmony.Patch(AccessTools.Method(bootstrap, "Init"), prefix: Patch(nameof(CaptureProfile)));
-            var identityPatch = Patch(nameof(RestoreNonCombatIdentity));
-            identityPatch.priority = Priority.First;
-            Harmony.Patch(AccessTools.Method(typeof(NMerchantCharacter), "_Ready"), prefix: identityPatch);
-            Harmony.Patch(AccessTools.Method(typeof(NRestSiteCharacter), "_Ready"), prefix: identityPatch);
-            var merchant = core!.GetType("CznCore.Presentation.MerchantPresentationRuntime", true)!;
-            Harmony.Patch(AccessTools.Method(merchant, "ResolveMerchantCharacterPlayer"), prefix: Patch(nameof(ResolveMerchantOwner)));
-            Harmony.Patch(AccessTools.Method(merchant, "Apply", [typeof(NMerchantCharacter)]), prefix: Patch(nameof(AllowMerchantPresentation)));
-            var ownership = core.GetType("CznCore.Presentation.SkinEventOwnership", true)!;
-            var merchantEvent = core.GetType("CznCore.Presentation.MerchantCharacterReadyEvent", true)!;
-            var accepts = ownership.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
-                .Single(m => m.Name == "Accepts" && m.IsGenericMethodDefinition).MakeGenericMethod(merchantEvent);
-            Harmony.Patch(accepts, prefix: Patch(nameof(AllowMerchantEvent)));
             foreach (var method in catalog.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
                          .Where(m => m.Name is "IsSelected" or "IsActive"))
                 Harmony.Patch(method, prefix: Patch(nameof(ProfileSelected)));
-            foreach (var constructor in runtime.GetConstructors(Members))
-                Harmony.Patch(constructor, postfix: Patch(nameof(CaptureSelectionRuntime)));
+            Bridge.Optional("merchant", h =>
+            {
+                var identityPatch = Patch(nameof(RestoreNonCombatIdentity));
+                identityPatch.priority = Priority.First;
+                h.Patch(AccessTools.Method(typeof(NMerchantCharacter), "_Ready"), prefix: identityPatch);
+                h.Patch(AccessTools.Method(typeof(NRestSiteCharacter), "_Ready"), prefix: identityPatch);
+                var merchant = core!.GetType("CznCore.Presentation.MerchantPresentationRuntime", true)!;
+                h.Patch(AccessTools.Method(merchant, "ResolveMerchantCharacterPlayer"), prefix: Patch(nameof(ResolveMerchantOwner)));
+                h.Patch(AccessTools.Method(merchant, "Apply", [typeof(NMerchantCharacter)]), prefix: Patch(nameof(AllowMerchantPresentation)));
+                var ownership = core.GetType("CznCore.Presentation.SkinEventOwnership", true)!;
+                var merchantEvent = core.GetType("CznCore.Presentation.MerchantCharacterReadyEvent", true)!;
+                var accepts = ownership.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
+                    .Single(m => m.Name == "Accepts" && m.IsGenericMethodDefinition).MakeGenericMethod(merchantEvent);
+                h.Patch(accepts, prefix: Patch(nameof(AllowMerchantEvent)));
+            });
+            if (runtime != null) Bridge.Optional("select", h =>
+            {
+                foreach (var constructor in runtime.GetConstructors(Members))
+                    h.Patch(constructor, postfix: Patch(nameof(CaptureSelectionRuntime)));
+            });
             var art = core!.GetType("CznCore.Presentation.BundledSkinCardArt");
-            if (art != null) Harmony.Patch(AccessTools.PropertyGetter(art, "Enabled"), prefix: Patch(nameof(CardArtEnabled)));
+            if (art != null) Bridge.Optional("cards", h =>
+                h.Patch(AccessTools.PropertyGetter(art, "Enabled"), prefix: Patch(nameof(CardArtEnabled))));
             _installed = true;
-            BridgeLog.Info("[CZN兼容] 已接入共享外观选择、事件所有权、选角展示与卡图边界。");
+            BridgeLog.Info("[CZN兼容] 已接入共享外观选择。");
         }
         catch (Exception exception)
         {
