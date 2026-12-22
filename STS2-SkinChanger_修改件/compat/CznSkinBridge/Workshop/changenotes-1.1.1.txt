@@ -1,0 +1,11 @@
+CZN × Skin Changer 1.1.1
+
+• 修复 Chizuru、Tressa、Heidemarie、Narja、Sereniel、Hilde 和 Mei Lin 等皮肤的选人语音漏播或中断问题。合并重复请求，防止旧背景退出时打断新语音。沿用同一套 CznCore 注册和语音流程的新皮肤也会自动应用这项修复。
+• 调整 Narja 的人物预览和气泡定位。奥斯提设为跟随角色时显示 Elysion，手动选择其他随从时保留你的选择。
+• 支持 Arabella 和 Veronica 的选人模型预览。两包需要对应版本的 RitsuLib 和游戏 v0.115.0 或以上。其他使用自定义骨架、随从或交互的皮肤可能需要单独适配。
+• 建议使用皮肤切换器 1.0.48 和 CznCore 2.5.5。更新后请完全退出并重启游戏。
+
+• Fixed missing or interrupted selection voices for Chizuru, Tressa, Heidemarie, Narja, Sereniel, Hilde and Mei Lin. Duplicate requests are merged and retiring backgrounds no longer stop the new voice. New skins using the same CznCore registration and selection voice flow inherit this fix automatically.
+• Adjusted Narja’s model preview and dialogue placement. Osty shows Elysion when following Narja and respects manual companion choices.
+• Added selection previews for Arabella and Veronica. Both require their respective RitsuLib versions and game v0.115.0 or later. Other custom skeletons, companions and interactions may need separate support.
+• Recommended versions are Skin Changer 1.0.48 and CznCore 2.5.5. Restart the game after updating.

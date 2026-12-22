@@ -67,6 +67,11 @@ internal static class CznPresentationBridge
                 foreach (var constructor in runtime.GetConstructors(Members))
                     h.Patch(constructor, postfix: Patch(nameof(CaptureSelectionRuntime)));
             });
+            if (runtime != null) Bridge.Optional("selection-voice", h => SelectionVoice.Install(h, runtime));
+            Bridge.Optional("selection-stop", h => SelectionVoice.InstallSceneGuard(h,
+                core!.GetType("CznCore.Presentation.LobbySceneInteraction", true)!));
+            Bridge.Optional("narja-dialogue", h => NarjaDialogue.Install(h,
+                core!.GetType("CznCore.Presentation.LobbySceneInteraction", true)!));
             var art = core!.GetType("CznCore.Presentation.BundledSkinCardArt");
             if (art != null) Bridge.Optional("cards", h =>
                 h.Patch(AccessTools.PropertyGetter(art, "Enabled"), prefix: Patch(nameof(CardArtEnabled))));
@@ -182,6 +187,13 @@ internal static class CznPresentationBridge
         // Shared Enter/Inspect patches must not impose the character's bundled card art.
         __result = false;
         return false;
+    }
+
+    internal static bool OwnsSelection(object runtime, CharacterModel character)
+    {
+        var profile = AccessTools.Field(runtime.GetType(), "_profile")?.GetValue(runtime);
+        return profile != null && Find(profile) is { } binding && binding.Target.IsInstanceOfType(character) &&
+            binding.Provider.Equals(Api.DisplayedProvider(binding.Provider, character), StringComparison.OrdinalIgnoreCase);
     }
 
     private static void CaptureSelectionRuntime(object __instance)

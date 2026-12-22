@@ -75,12 +75,13 @@ public static class Bridge
             {
                 if (!Register()) return;
                 CznPresentationBridge.EnsureInstalled();
+                SelectionModels.Install(sc);
                 Optional("relics", CznRelicCollectionCompat.Install);
                 if (ModManager.Mods.Any(m => m.manifest?.id == "HildeFoolSkin"))
                     Optional("hilde", h => h.CreateClassProcessor(typeof(HildeAncientDialogueCompat)).Patch());
             }
             AppearanceRouting.Install(Hooks, sc, core);
-            BridgeLog.Info("1.1.0 active / " + (legacy ? "existing presentation hooks" : "external adapter"));
+            BridgeLog.Info("1.1.1 active / " + (legacy ? "existing presentation hooks" : "external adapter"));
         }
         catch (Exception ex)
         {

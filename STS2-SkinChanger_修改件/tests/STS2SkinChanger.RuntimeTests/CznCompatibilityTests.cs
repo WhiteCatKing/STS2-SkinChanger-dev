@@ -42,6 +42,12 @@ internal static class CznCompatibilityTests
                 "Automatic discovery missed " + name);
             using var pck = PckArchive.Open(Path.Combine(root,name+".pck"));
             Require(pck.Contains(entry.Body) || pck.Contains(entry.Body+".remap"), "Missing body resource " + entry.Body);
+            if (name == SelectionModels.Narja)
+            {
+                var actor = SelectionModels.Resolve(target, name, null)!;
+                Require(pck.Contains(actor.Data) && pck.Contains(actor.Material!) && pck.Contains(SelectionModels.Elysion),
+                    "Missing Narja menu assets");
+            }
             var replacements = ManagedCharacterAssetReplacementScanner.Scan(root, name);
             Require(replacements.Any(r => r.TargetGroupId == target && r.CanonicalPathsByProviderPath.Values.Any(p =>
                     p == $"res://animations/characters/{target}/{target}_skel_data.tres")),
@@ -62,6 +68,7 @@ internal static class CznCompatibilityTests
             Require(!SkinCatalog.ProbeSkinProviders([item], gamePack).Any(), "Native package isolated: "+name);
         }
         CheckStyleUi(gamePack, workshop);
+        CheckOptionalMenuPacks(gamePack, workshop);
         var probes = SkinCatalog.ProbeSkinProviders(descriptors, gamePack);
         foreach (var descriptor in descriptors.Where(d => !d.AffectsGameplay))
             Require(probes.Any(p => p.Id == descriptor.Id && p.VisualGroupCount > 0), "Provider not recognized: " + descriptor.Id);
@@ -168,6 +175,8 @@ internal static class CznCompatibilityTests
         {
             var assembly = Assembly.LoadFrom(dll);
             CznPresentationBridge.EnsureInstalled();
+            SelectionModels.Install(typeof(SkinService).Assembly);
+            CheckMenuContract(assembly);
             AppearanceRouting.Install(logging, typeof(SkinService).Assembly, assembly);
             const string original = "res://animations/merchant/ironclad/ironclad_merchant_skel_data.tres";
             const string alias = "res://sts2_skin_runtime/session/002/animations/merchant/ironclad/ironclad_merchant_skel_data.tres";
@@ -196,6 +205,77 @@ internal static class CznCompatibilityTests
     }
 
     private static bool SkipLog() => false;
+
+    private static void CheckOptionalMenuPacks(string gamePack, string workshop)
+    {
+        foreach (var (id, name, group, character) in new[]
+        {
+            ("3797937241", "arabella", "ironclad", ""),
+            ("3841712767", "VeronicaMod", "veronica", "VeronicaMod.VeronicaCharacter")
+        })
+        {
+            var root = Path.Combine(workshop, id);
+            var path = Path.Combine(root, name + ".pck");
+            if (!File.Exists(path)) continue;
+            var actor = SelectionModels.Resolve(group, name, character)!;
+            using var pck = PckArchive.Open(path);
+            Require(pck.Contains(actor.Data) || pck.Contains(actor.Data + ".remap"), "Missing menu skeleton " + name);
+            if (actor.Material != null) Require(pck.Contains(actor.Material), "Missing menu material " + name);
+            if (name == "arabella")
+            {
+                using var catalog = SkinCatalog.Build(gamePack, [new SkinModDescriptor(name, name, path, false, root, true)]);
+                Require(catalog.Groups.Any(g => g.Id == group && g.Options.Any(o => o.EffectiveProviderId == name)),
+                    "Arabella not present in Ironclad selection");
+            }
+            Console.WriteLine("Optional menu pack passed: " + name);
+        }
+    }
+
+    private static void CheckMenuContract(Assembly core)
+    {
+        var runtime = core.GetType("CznCore.Presentation.CharacterSelectPresentationRuntime", true)!;
+        var lobby = core.GetType("CznCore.Presentation.LobbySceneInteraction", true)!;
+        var sc = typeof(SkinService).Assembly;
+        var osty = sc.GetType("STS2SkinChanger.Ui.OstyModelPreviewControls", true)!;
+        foreach (var (target, method, feature) in new[]
+        {
+            (runtime, "PlaySelectedVoice", "selection-voice"), (runtime, "ApplyScreenSelection", "selection-voice"),
+            (lobby, "Bind", "selection-stop"), (lobby, "Bind", "narja-dialogue"), (osty, "TryLoadSceneForCurrentSelection", "elysion"),
+            (osty, "LoadSkeletonForCurrentSelection", "elysion"),
+            (sc.GetType("STS2SkinChanger.Core.FrameworkModelPreview", true)!, "TryRefresh", "preview")
+        })
+            Require(Harmony.GetPatchInfo(AccessTools.Method(target, method))?.Owners.Contains(Bridge.Id + "." + feature) == true,
+                "Missing selection callback " + method);
+        var ticket = new SelectionVoice.Ticket();
+        var first = new object();
+        Require(ticket.Change(first) && !ticket.Change(first) && ticket.Generation == 1, "Duplicate selection voice");
+        Require(ticket.Change(new object()) && ticket.Generation == 2 && ticket.Change(null) &&
+            ticket.Change(first) && ticket.Generation == 4, "Stale selection or lost re-entry");
+        const string narja = SelectionModels.Narja;
+        Require(SelectionModels.Follow("osty", true, narja) && !SelectionModels.Follow("osty", false, narja)
+            && !SelectionModels.Follow("osty", true, "CznNecrobinderReiSkin")
+            && !SelectionModels.Follow("other", true, narja), "Elysion follow isolation");
+        Require(SelectionModels.Resolve("ironclad", "arabella", null)?.Idle == "idle" &&
+            SelectionModels.Resolve("ironclad", "CznIroncladChizuruSkin", null) == null &&
+            SelectionModels.Resolve("necrobinder", narja, null)?.Data.Contains("narja_body") == true &&
+            SelectionModels.Resolve(null, null, "VeronicaMod.VeronicaCharacter")?.Idle == "idle_30_0" &&
+            SelectionModels.Resolve("veronica", "__base__", "VeronicaMod.VeronicaCharacter")?.Idle == "idle_30_0" &&
+            SelectionModels.Resolve(null, "another", "VeronicaMod.VeronicaCharacter") == null, "Actor isolation");
+        foreach (var width in new[] { 1280, 1920, 2560 })
+        {
+            var view = new Godot.Rect2(0, 0, width, 1080);
+            var size = new Godot.Vector2(width * .24f, 145);
+            var panels = new[] { new Godot.Rect2(width * .46f, 250, width * .14f, 480),
+                new Godot.Rect2(width * .60f, 250, width * .13f, 480) };
+            foreach (var x in new[] { .60f, .80f, .99f })
+            {
+                var point = NarjaDialogue.Place(view, new Godot.Vector2(x * width, 355), size, panels);
+                var rect = new Godot.Rect2(point, size);
+                Require(view.Encloses(rect) && !panels.Any(p => rect.Intersects(p)), "Dialogue outside viewport or behind actor");
+            }
+        }
+        Console.WriteLine("Menu callbacks, voice coalescing, isolated preview ownership and nine dialogue placements passed.");
+    }
 
     private static void CheckMerchantOwnership(Assembly core)
     {
