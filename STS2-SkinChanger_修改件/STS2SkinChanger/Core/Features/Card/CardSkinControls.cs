@@ -34,11 +34,16 @@ internal static class CardSkinControls
     private const string PresetPanelMarginName = "Margin";
     private const string PresetContentName = "PresetContent";
     private const string AvailabilityFilterName = "STS2SkinnedCardsOnly";
+    private const string LockedFilterName = "STS2LockedCardsOnly";
     private const string LibraryToolbarParentPath = "Sidebar/MarginContainer/TopVBox";
     private const string AvailabilityFilterMeta = "sts2_skinned_cards_only";
+    private const string LockedFilterMeta = "sts2_locked_cards_only";
+    private const string PriorityStatusMeta = "sts2_priority_copy_status";
     private const string GroupMeta = "sts2_card_skin_group";
     private const string SourceIndicatorName = "STS2CardSkinSources";
     private const string SourceSignatureMeta = "sts2_card_skin_source_signature";
+    internal const string LockIconTexturePath = "res://images/packed/character_select/char_select_lock3.png";
+    internal const string UnlockIconTexturePath = "res://images/packed/character_select/char_select_lock3_unlocked.png";
     private const float CardVisualRightEdge = 150f;
     private const float CardVisualBottomEdge = 211f;
     private const string NormalTextBackgroundOverlayName = "STS2ManagedNormalTextBackgroundOverlay";
@@ -216,6 +221,15 @@ internal static class CardSkinControls
     private static NLibraryStatTickbox? FindAvailabilityFilter(NCardLibrary screen) =>
         screen.GetNodeOrNull<NLibraryStatTickbox>($"{LibraryToolbarParentPath}/{ToolbarName}/{AvailabilityFilterName}");
 
+    private static NLibraryStatTickbox? FindLockedFilter(NCardLibrary screen) =>
+        screen.GetNodeOrNull<NLibraryStatTickbox>($"{LibraryToolbarParentPath}/{ToolbarName}/{LockedFilterName}");
+
+    internal static Texture2D? LoadLockIconTexture(bool locked) =>
+        ResourceLoader.Load<Texture2D>(
+            locked ? LockIconTexturePath : UnlockIconTexturePath,
+            null,
+            ResourceLoader.CacheMode.Reuse);
+
     public static void Attach(NCardLibrary screen)
     {
         SkinService.InitializeCardGroupsAfterModels();
@@ -271,6 +285,7 @@ internal static class CardSkinControls
         toolbar.AddChild(selector);
 
         NLibraryStatTickbox? availabilityFilter = null;
+        NLibraryStatTickbox? lockedFilter = null;
         var filterScene = ResourceLoader.Load<PackedScene>(
             "res://scenes/screens/card_library/card_library_tickbox.tscn");
         if (filterScene != null)
@@ -286,6 +301,17 @@ internal static class CardSkinControls
                 NTickbox.SignalName.Toggled,
                 Callable.From<NTickbox>(tickbox =>
                     SetAvailabilityFilter(screen, AvailabilityFilterMeta, tickbox.IsTicked)));
+
+            lockedFilter = filterScene.Instantiate<NLibraryStatTickbox>(
+                PackedScene.GenEditState.Disabled);
+            lockedFilter.Name = LockedFilterName;
+            toolbar.AddChild(lockedFilter);
+            lockedFilter.SetLabel(ModLocalization.LockedCardsOnlyFilter);
+            lockedFilter.IsTicked = false;
+            lockedFilter.Connect(
+                NTickbox.SignalName.Toggled,
+                Callable.From<NTickbox>(tickbox =>
+                    SetAvailabilityFilter(screen, LockedFilterMeta, tickbox.IsTicked)));
         }
 
         screen.AddChild(priorityOverlay);
@@ -297,6 +323,7 @@ internal static class CardSkinControls
         ModLocalization.Bind(screen, () =>
         {
             availabilityFilter?.SetLabel(ModLocalization.Get(ModText.SkinnedCardsOnly));
+            lockedFilter?.SetLabel(ModLocalization.LockedCardsOnlyFilter);
             var groupId = selector.GetMeta(GroupMeta, string.Empty).AsString();
             if (string.IsNullOrWhiteSpace(groupId))
             {
@@ -381,7 +408,8 @@ internal static class CardSkinControls
         var selector = library == null ? null : FindToolbarSelector(library);
         var displayGroupId = selector?.GetMeta(GroupMeta, string.Empty).AsString();
         var sources = SkinService.GetCardSkinSources(card.Model, displayGroupId);
-        if (sources.Count == 0)
+        var isLocked = SkinService.IsCardPriorityLocked(card.Model);
+        if (sources.Count == 0 && !isLocked)
         {
             RemoveSourceIndicators(card);
             return;
@@ -393,7 +421,7 @@ internal static class CardSkinControls
                                 SkinService.InheritCardSelectionId, StringComparison.OrdinalIgnoreCase)
             ? InheritedSelectionText(card.Model) : null;
         var signature = ModLocalization.CurrentLanguage + "\n" + displayGroupId + "\n" + inheritedText + "\n" +
-                        isExtLibOff + "\n" +
+                        isExtLibOff + "\n" + isLocked + "\n" +
                         string.Join("\n", sources.Select(source =>
                             $"{source.OptionId}:{source.Enabled}:{source.ColorIndex}:{source.IsCurrent}"));
         var indicatorParent = card.GetNodeOrNull<Control>("%CardContainer") ?? card;
@@ -405,10 +433,11 @@ internal static class CardSkinControls
         }
 
         RemoveSourceIndicators(card);
-        var tooltip = BuildSourceTooltip(sources, inheritedText, isExtLibOff);
+        var tooltip = BuildSourceTooltip(sources, inheritedText, isExtLibOff, isLocked);
         const float tabHeight = 12f;
+        const float lockBadgeHeight = 22f;
         const float tabBottomInset = 36f;
-        var height = sources.Count * tabHeight;
+        var height = sources.Count * tabHeight + (isLocked ? lockBadgeHeight : 0f);
         var bottom = CardVisualBottomEdge - tabBottomInset;
         var indicator = new VBoxContainer
         {
@@ -426,6 +455,39 @@ internal static class CardSkinControls
         };
         indicator.AddThemeConstantOverride("separation", 0);
         indicator.SetMeta(SourceSignatureMeta, signature);
+
+        if (isLocked)
+        {
+            var lockIcon = LoadLockIconTexture(locked: true);
+            if (lockIcon != null)
+            {
+                indicator.AddChild(new TextureRect
+                {
+                    Texture = lockIcon,
+                    CustomMinimumSize = new Vector2(20, 20),
+                    SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin,
+                    ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                    StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                    MouseFilter = Control.MouseFilterEnum.Stop,
+                    TooltipText = tooltip
+                });
+            }
+            else
+            {
+                var lockLabel = new Label
+                {
+                    Text = "L",
+                    CustomMinimumSize = new Vector2(20, 20),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    MouseFilter = Control.MouseFilterEnum.Stop,
+                    TooltipText = tooltip
+                };
+                lockLabel.AddThemeFontSizeOverride("font_size", 14);
+                ModThemeRuntime.AccentText(lockLabel);
+                indicator.AddChild(lockLabel);
+            }
+        }
 
         foreach (var source in sources.Reverse())
         {
@@ -453,9 +515,15 @@ internal static class CardSkinControls
     private static string BuildSourceTooltip(
         IReadOnlyList<CardSkinSourceState> sources,
         string? inheritedText,
-        bool isExtLibOff)
+        bool isExtLibOff,
+        bool isLocked)
     {
         var lines = new List<string>();
+        if (isLocked)
+        {
+            lines.Add(ModLocalization.CardLockedBadge);
+        }
+
         var current = sources.FirstOrDefault(source => source.IsCurrent);
         if (current != null)
         {
@@ -471,10 +539,14 @@ internal static class CardSkinControls
             if (inheritedText != null) lines.Add(inheritedText);
         }
 
-        lines.Add(string.Format(
-            ModLocalization.Get(ModText.AvailableCardSources),
-            string.Join(" · ", sources.Select(source =>
-                ModLocalization.DisplayOptionName(source.Name)))));
+        if (sources.Count > 0)
+        {
+            lines.Add(string.Format(
+                ModLocalization.Get(ModText.AvailableCardSources),
+                string.Join(" · ", sources.Select(source =>
+                    ModLocalization.DisplayOptionName(source.Name)))));
+        }
+
         return string.Join("\n", lines);
     }
 
@@ -1360,12 +1432,18 @@ internal static class CardSkinControls
     public static void ResetAvailabilityFilter(NCardLibrary screen)
     {
         screen.SetMeta(AvailabilityFilterMeta, false);
+        screen.SetMeta(LockedFilterMeta, false);
         var availabilityFilter = FindAvailabilityFilter(screen);
         if (availabilityFilter != null)
         {
             availabilityFilter.IsTicked = false;
         }
 
+        var lockedFilter = FindLockedFilter(screen);
+        if (lockedFilter != null)
+        {
+            lockedFilter.IsTicked = false;
+        }
     }
 
     public static void ApplyAvailabilityFilter(
@@ -1384,13 +1462,45 @@ internal static class CardSkinControls
         }
 
         var skinsOnly = library.GetMeta(AvailabilityFilterMeta, false).AsBool();
-        if (!skinsOnly)
+        var lockedOnly = library.GetMeta(LockedFilterMeta, false).AsBool();
+        if (!skinsOnly && !lockedOnly)
         {
             return;
         }
 
         var original = filter;
-        filter = card => original(card) && SkinService.HasCardSkin(card);
+        filter = card =>
+            original(card) &&
+            (!skinsOnly || SkinService.HasCardSkin(card)) &&
+            (!lockedOnly || SkinService.IsCardPriorityLocked(card));
+    }
+
+    internal static void RefreshLockedFilterIfActive(Node? root)
+    {
+        if (root == null)
+        {
+            return;
+        }
+
+        foreach (var library in Descendants(root).OfType<NCardLibrary>())
+        {
+            if (!GodotObject.IsInstanceValid(library))
+            {
+                continue;
+            }
+
+            if (library.GetMeta(LockedFilterMeta, false).AsBool())
+            {
+                try
+                {
+                    UpdateLibraryFilterMethod.Invoke(library, [false]);
+                }
+                catch (Exception exception)
+                {
+                    ModLog.Error("刷新已锁定卡牌筛选失败：" + exception);
+                }
+            }
+        }
     }
 
     private static void SetAvailabilityFilter(NCardLibrary screen, string meta, bool enabled)
@@ -1425,7 +1535,7 @@ internal static class CardSkinControls
         }
 
         selector.SetMeta(GroupMeta, group.Id);
-        var options = SkinService.GetCardPriorityOptions(group.Id);
+        var options = SkinService.GetCardPriorityCopyTemplateOptions(group.Id);
         button.Text = string.Format(
             ModLocalization.Get(ModText.CardSkinPriority),
             options.Count(option => option.Enabled));
@@ -1799,9 +1909,21 @@ internal static class CardSkinControls
         HBoxContainer selector,
         Control overlay)
     {
+        overlay.RemoveMeta(PriorityStatusMeta);
         BuildPriorityOverlay(screen, selector, overlay);
         overlay.Visible = true;
         overlay.MoveToFront();
+    }
+
+    private static IReadOnlyList<CardModel> GetFilteredLibraryCards(NCardLibrary screen)
+    {
+        var grid = Descendants(screen).OfType<NCardLibraryGrid>().FirstOrDefault();
+        if (grid?.VisibleCards == null)
+        {
+            return [];
+        }
+
+        return grid.VisibleCards.Where(card => card != null).ToArray();
     }
 
     private static void BuildPriorityOverlay(
@@ -1820,19 +1942,37 @@ internal static class CardSkinControls
             return;
         }
 
+        var options = SkinService.GetCardPriorityCopyTemplateOptions(groupId);
+        var filteredCards = GetFilteredLibraryCards(screen);
+        var lockedCount = filteredCards.Count(SkinService.IsCardPriorityLocked);
+        var unlockedCount = filteredCards.Count - lockedCount;
+
         var title = new Label
         {
-            Text = string.Format(
-                ModLocalization.Get(ModText.CardSkinPriority),
-                SkinService.GetCardPriorityOptions(groupId).Count(option => option.Enabled)),
+            Text = ModLocalization.BatchCopyPriorityTitle(options.Count(option => option.Enabled)),
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
-        title.AddThemeFontSizeOverride("font_size", 25);
+        title.AddThemeFontSizeOverride("font_size", 24);
         ModThemeRuntime.AccentText(title);
         content.AddChild(title);
 
-        scroll.CustomMinimumSize = new Vector2(670, 350);
+        var statusText = overlay.GetMeta(PriorityStatusMeta, string.Empty).AsString();
+        var summary = new Label
+        {
+            Text = string.IsNullOrWhiteSpace(statusText)
+                ? ModLocalization.FilteredCardsSummary(filteredCards.Count, unlockedCount, lockedCount)
+                : statusText,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        summary.AddThemeFontSizeOverride("font_size", 16);
+        summary.AddThemeColorOverride(
+            "font_color",
+            string.IsNullOrWhiteSpace(statusText) ? new Color("afcdde") : new Color("f4d37a"));
+        content.AddChild(summary);
+
+        scroll.CustomMinimumSize = new Vector2(670, 320);
         scroll.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
         ScrollListRebuild.PlaceAfterHeader(scroll);
         var rows = new VBoxContainer
@@ -1842,7 +1982,6 @@ internal static class CardSkinControls
         rows.AddThemeConstantOverride("separation", 6);
         scroll.AddChild(rows);
 
-        var options = SkinService.GetCardPriorityOptions(groupId);
         foreach (var option in options)
         {
             var row = new HBoxContainer
@@ -1870,7 +2009,7 @@ internal static class CardSkinControls
             enabled.AddThemeFontSizeOverride("font_size", 17);
             enabled.AddThemeColorOverride("font_color", new Color("fff6e2"));
             enabled.AddThemeColorOverride("font_hover_color", Colors.White);
-            enabled.Toggled += value => QueuePriorityChange(
+            enabled.Toggled += value => QueueGlobalPriorityToggle(
                 screen,
                 selector,
                 overlay,
@@ -1911,12 +2050,12 @@ internal static class CardSkinControls
             };
             ContextualSkinControls.ApplyGameTheme(up);
             up.AddThemeFontSizeOverride("font_size", 18);
-            up.Pressed += () => QueuePriorityChange(
+            up.Pressed += () => QueuePriorityTemplateChange(
                 screen,
                 selector,
                 overlay,
                 groupId,
-                () => SkinService.MoveCardPriority(groupId, option.OptionId, -1));
+                () => SkinService.MoveCardPriorityCopyTemplate(groupId, option.OptionId, -1));
             row.AddChild(up);
 
             var down = new Button
@@ -1927,25 +2066,37 @@ internal static class CardSkinControls
             };
             ContextualSkinControls.ApplyGameTheme(down);
             down.AddThemeFontSizeOverride("font_size", 18);
-            down.Pressed += () => QueuePriorityChange(
+            down.Pressed += () => QueuePriorityTemplateChange(
                 screen,
                 selector,
                 overlay,
                 groupId,
-                () => SkinService.MoveCardPriority(groupId, option.OptionId, 1));
+                () => SkinService.MoveCardPriorityCopyTemplate(groupId, option.OptionId, 1));
             row.AddChild(down);
         }
+
+        var copyToFiltered = new Button
+        {
+            Text = ModLocalization.CopyPriorityToFilteredButton(unlockedCount),
+            Disabled = unlockedCount == 0,
+            CustomMinimumSize = new Vector2(250, 42)
+        };
+        ContextualSkinControls.ApplyGameTheme(copyToFiltered);
+        copyToFiltered.AddThemeFontSizeOverride("font_size", 18);
+        copyToFiltered.Pressed += () => QueueBatchCopyPriority(screen, selector, overlay, groupId);
 
         var close = new Button
         {
             Text = ModLocalization.Get(ModText.Close),
-            CustomMinimumSize = new Vector2(180, 42),
-            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter
+            CustomMinimumSize = new Vector2(130, 42)
         };
         ContextualSkinControls.ApplyGameTheme(close);
-        close.AddThemeFontSizeOverride("font_size", 19);
+        close.AddThemeFontSizeOverride("font_size", 18);
         close.Pressed += () => overlay.Visible = false;
+
         var footer = new HBoxContainer();
+        footer.AddThemeConstantOverride("separation", 10);
+        footer.AddChild(copyToFiltered);
         footer.AddChild(close);
         footer.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
         footer.AddChild(SkinWorkshopEntry.CreatePriorityButton(screen, "cards", groupId,
@@ -1953,7 +2104,7 @@ internal static class CardSkinControls
         content.AddChild(footer);
     }
 
-    private static void QueuePriorityChange(
+    private static void QueueGlobalPriorityToggle(
         NCardLibrary screen,
         HBoxContainer selector,
         Control overlay,
@@ -1964,43 +2115,142 @@ internal static class CardSkinControls
         {
             if (!GodotObject.IsInstanceValid(screen) || !GodotObject.IsInstanceValid(selector) ||
                 !GodotObject.IsInstanceValid(overlay)) return;
-            var started = Stopwatch.GetTimestamp();
-            var before = CaptureCardSelections(screen, groupId);
-            var captured = Stopwatch.GetTimestamp();
+            var before = CaptureAllVisibleCardSelections(screen);
             if (!change())
             {
-                ModLog.Error($"调整卡牌皮肤优先级失败：{SkinService.LastError}");
+                ModLog.Error($"切换整套 Mod 卡牌皮肤开关失败：{SkinService.LastError}");
                 return;
             }
-            var changed = Stopwatch.GetTimestamp();
+
+            overlay.RemoveMeta(PriorityStatusMeta);
             Populate(selector, groupId);
             BuildPriorityOverlay(screen, selector, overlay);
-            var rebuilt = Stopwatch.GetTimestamp();
-            RefreshVisibleCards(screen, groupId, before);
+            RefreshAllVisibleCards(screen, before);
             CardPoolFilterPortraits.Sync(screen);
-            ModLog.Info($"卡牌优先级耗时：{groupId}；选择快照={Stopwatch.GetElapsedTime(started, captured).TotalMilliseconds:F1} ms，" +
-                $"资源与保存={Stopwatch.GetElapsedTime(captured, changed).TotalMilliseconds:F1} ms，" +
-                $"列表={Stopwatch.GetElapsedTime(changed, rebuilt).TotalMilliseconds:F1} ms，" +
-                $"卡面={Stopwatch.GetElapsedTime(rebuilt).TotalMilliseconds:F1} ms。");
         }).CallDeferred();
     }
 
-    private static Dictionary<NCard, (CardModel Model, string RefreshKey)>? CaptureCardSelections(NCardLibrary screen, string groupId)
+    private static void QueuePriorityTemplateChange(
+        NCardLibrary screen,
+        HBoxContainer selector,
+        Control overlay,
+        string groupId,
+        Func<bool> change)
+    {
+        Callable.From(() =>
+        {
+            if (!GodotObject.IsInstanceValid(screen) || !GodotObject.IsInstanceValid(selector) ||
+                !GodotObject.IsInstanceValid(overlay)) return;
+            if (!change())
+            {
+                ModLog.Error($"调整卡牌优先级模板失败：{SkinService.LastError}");
+                return;
+            }
+
+            overlay.RemoveMeta(PriorityStatusMeta);
+            Populate(selector, groupId);
+            BuildPriorityOverlay(screen, selector, overlay);
+        }).CallDeferred();
+    }
+
+    private static void QueueBatchCopyPriority(
+        NCardLibrary screen,
+        HBoxContainer selector,
+        Control overlay,
+        string groupId)
+    {
+        Callable.From(() =>
+        {
+            if (!GodotObject.IsInstanceValid(screen) || !GodotObject.IsInstanceValid(selector) ||
+                !GodotObject.IsInstanceValid(overlay)) return;
+            var filteredCards = GetFilteredLibraryCards(screen);
+            var before = CaptureAllVisibleCardSelections(screen);
+            var result = SkinService.CopyCardPriorityTemplateToCards(groupId, filteredCards);
+            if (result == null)
+            {
+                ModLog.Error($"批量复制卡牌皮肤优先级失败：{SkinService.LastError}");
+                return;
+            }
+
+            overlay.SetMeta(
+                PriorityStatusMeta,
+                result.CopiedCount > 0
+                    ? ModLocalization.BatchCopyDone(result.CopiedCount, result.SkippedLockedCount)
+                    : ModLocalization.BatchCopyNothing);
+            Populate(selector, groupId);
+            BuildPriorityOverlay(screen, selector, overlay);
+            if (result.CopiedCount > 0)
+            {
+                RefreshAllVisibleCards(screen, before);
+                CardPoolFilterPortraits.Sync(screen);
+            }
+        }).CallDeferred();
+    }
+
+    private static Dictionary<NCard, (CardModel Model, string RefreshKey)>? CaptureAllVisibleCardSelections(NCardLibrary screen)
     {
         try
         {
             return Descendants(screen).OfType<NCard>()
-                .Where(card => GodotObject.IsInstanceValid(card) && card.Model != null && SkinService.CardBelongsToGroup(card.Model, groupId))
+                .Where(card => GodotObject.IsInstanceValid(card) && card.Model != null)
                 .ToDictionary(card => card, card => (card.Model!, SkinService.GetCardLibraryRefreshKey(card.Model!, card)));
         }
         catch (Exception exception)
         {
-            // An optional optimization must not prevent a change when an external card cannot
-            // report its old identity. Null uses the established full-refresh fallback.
             ModLog.Warn("读取卡牌换肤前状态失败，本次使用完整刷新：" + exception.GetBaseException().Message);
             return null;
         }
     }
+
+    private static void RefreshAllVisibleCards(
+        NCardLibrary screen,
+        IReadOnlyDictionary<NCard, (CardModel Model, string RefreshKey)>? before)
+    {
+        try
+        {
+            CardSurfaceView.RefreshTinyCards();
+            var refreshed = 0;
+            var skipped = 0;
+            foreach (var card in Descendants(screen).OfType<NCard>())
+            {
+                if (card.Model == null)
+                {
+                    continue;
+                }
+
+                if (before != null && before.TryGetValue(card, out var old) &&
+                    ReferenceEquals(old.Model, card.Model) &&
+                    old.RefreshKey.Equals(SkinService.GetCardLibraryRefreshKey(card.Model, card), StringComparison.OrdinalIgnoreCase))
+                {
+                    UpdateLibrarySourceIndicators(card);
+                    skipped++;
+                    continue;
+                }
+
+                CardRefreshDiagnostics.Begin(card, refreshed < 3 && (
+                    PresentationLayouts.TryGetValue(card, out _) ||
+                    SkinService.GetCardPresentation(card.Model) != null));
+                try
+                {
+                    RefreshCardSkin(card);
+                }
+                finally
+                {
+                    CardRefreshDiagnostics.End(card);
+                }
+
+                refreshed++;
+            }
+
+            ModLog.Info($"卡牌筛选批量复制刷新：重载={refreshed}，来源未变跳过={skipped}。");
+        }
+        catch (Exception exception)
+        {
+            ModLog.Error("刷新批量复制后的卡牌总览失败：" + exception);
+        }
+    }
+
+    internal static Color GetSourceColor(int index) => SourceColor(index);
 
     public static void RememberPreviewMode(NCard card, CardPreviewMode previewMode)
     {
@@ -2267,6 +2517,12 @@ internal static class CardInspectSkinControls
     private const string SelectorName = "STS2IndividualCardSkinSelector";
     private const string DragHandleName = "IndividualCardSkinDragHandle";
     private const string DropdownName = "IndividualCardSkinDropdown";
+    private const string PriorityButtonName = "IndividualCardPriorityButton";
+    private const string LockButtonName = "IndividualCardLockButton";
+    private const string PriorityOverlayName = "STS2IndividualCardPriorityOverlay";
+    private const string PriorityPanelName = "Panel";
+    private const string PriorityPanelMarginName = "Margin";
+    private const string PriorityContentName = "PriorityContent";
     private const string UpdatingMeta = "sts2_individual_card_skin_updating";
     private const string OptionsCardMeta = "sts2_individual_card_skin_options_card";
     private const string PreviewCardMeta = "sts2_individual_card_skin_preview_card";
@@ -2310,7 +2566,7 @@ internal static class CardInspectSkinControls
         var dropdown = new OptionButton
         {
             Name = DropdownName,
-            CustomMinimumSize = new Vector2(308, 48),
+            CustomMinimumSize = new Vector2(268, 48),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             FitToLongestItem = false,
             ClipText = true,
@@ -2318,6 +2574,30 @@ internal static class CardInspectSkinControls
         };
         ContextualSkinControls.ApplyGameTheme(dropdown);
         dropdown.AddThemeFontSizeOverride("font_size", 20);
+        var priorityOverlay = CreateIndividualPriorityOverlay(screen);
+        var priorityButton = new Button
+        {
+            Name = PriorityButtonName,
+            Text = ModLocalization.IndividualCardPriorityButton,
+            CustomMinimumSize = new Vector2(104, 48),
+            Alignment = HorizontalAlignment.Center
+        };
+        ContextualSkinControls.ApplyGameTheme(priorityButton);
+        priorityButton.AddThemeFontSizeOverride("font_size", 18);
+        priorityButton.Pressed += () => OpenIndividualPriorityOverlay(screen, priorityOverlay);
+
+        var lockButton = new Button
+        {
+            Name = LockButtonName,
+            CustomMinimumSize = new Vector2(48, 48),
+            Alignment = HorizontalAlignment.Center,
+            IconAlignment = HorizontalAlignment.Center,
+            ExpandIcon = true
+        };
+        ContextualSkinControls.ApplyGameTheme(lockButton);
+        lockButton.AddThemeFontSizeOverride("font_size", 18);
+        lockButton.Pressed += () => ToggleCurrentCardLock(screen, priorityOverlay);
+
         var popup = dropdown.GetPopup();
         popup.AddThemeFontSizeOverride("font_size", 20);
         popup.AboutToPopup += () => PopulateOptions(screen, selector, dropdown);
@@ -2333,6 +2613,7 @@ internal static class CardInspectSkinControls
         {
             if (!screen.Visible)
             {
+                priorityOverlay.Visible = false;
                 RestorePreview(screen);
             }
         };
@@ -2391,13 +2672,22 @@ internal static class CardInspectSkinControls
         };
         selector.AddChild(dragHandle);
         selector.AddChild(dropdown);
+        selector.AddChild(priorityButton);
+        selector.AddChild(lockButton);
         screen.AddChild(selector);
+        screen.AddChild(priorityOverlay);
+        priorityOverlay.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         DragHandleHoverVisibility.Attach(selector, dragHandle, () => dragging);
         ApplyStoredSelectorPosition(screen, selector);
         ModLocalization.Bind(screen, () =>
         {
             dragHandle.TooltipText = ModLocalization.Get(ModText.CardSkinSelectorDragHint);
+            priorityButton.Text = ModLocalization.IndividualCardPriorityButton;
             Sync(screen);
+            if (priorityOverlay.Visible)
+            {
+                BuildIndividualPriorityOverlay(screen, priorityOverlay);
+            }
         });
         dragHandle.TooltipText = ModLocalization.Get(ModText.CardSkinSelectorDragHint);
     }
@@ -2526,9 +2816,437 @@ internal static class CardInspectSkinControls
         dropdown.SetItemMetadata(0, selected);
         dropdown.Select(0);
         SkinWorkshopEntry.RefreshSelectionColor(dropdown);
+        SyncPriorityAndLockButtons(screen, selector, card);
         selector.SetMeta(UpdatingMeta, false);
         selector.Visible = true;
         SyncSignatureSwitchVisibility(screen, cardNode, card);
+    }
+
+    private static void SyncPriorityAndLockButtons(
+        NInspectCardScreen screen,
+        HBoxContainer selector,
+        CardModel card)
+    {
+        var priorityButton = selector.GetNodeOrNull<Button>(PriorityButtonName);
+        if (priorityButton != null)
+        {
+            priorityButton.Text = ModLocalization.IndividualCardPriorityButton;
+        }
+
+        var lockButton = selector.GetNodeOrNull<Button>(LockButtonName);
+        if (lockButton != null)
+        {
+            var isLocked = SkinService.IsCardPriorityLocked(card);
+            var icon = CardSkinControls.LoadLockIconTexture(isLocked);
+            lockButton.Icon = icon;
+            lockButton.Text = icon != null ? string.Empty : (isLocked ? "L" : "U");
+            lockButton.TooltipText =
+                (isLocked ? ModLocalization.CardLockedBadge : ModLocalization.UnlockCardPriority) +
+                "\n" + ModLocalization.LockCardPriorityTooltip;
+            lockButton.Modulate = isLocked ? new Color("ffde7a") : Colors.White;
+        }
+
+        var overlay = screen.GetNodeOrNull<Control>(PriorityOverlayName);
+        if (overlay is { Visible: true })
+        {
+            BuildIndividualPriorityOverlay(screen, overlay);
+        }
+    }
+
+    private static void ToggleCurrentCardLock(NInspectCardScreen screen, Control overlay)
+    {
+        var card = screen.GetNodeOrNull<NCard>("Card")?.Model;
+        if (card == null)
+        {
+            return;
+        }
+
+        var nextLocked = !SkinService.IsCardPriorityLocked(card);
+        SetCurrentCardLock(screen, overlay, card, nextLocked);
+    }
+
+    private static void SetCurrentCardLock(
+        NInspectCardScreen screen,
+        Control overlay,
+        CardModel card,
+        bool locked)
+    {
+        if (!SkinService.SetCardPriorityLocked(card, locked))
+        {
+            ModLog.Error($"切换单卡优先级锁定状态失败：{SkinService.LastError}");
+            return;
+        }
+
+        var cardId = card.Id.ToString();
+        Callable.From(() =>
+        {
+            if (!GodotObject.IsInstanceValid(screen))
+            {
+                return;
+            }
+
+            Sync(screen);
+            if (GodotObject.IsInstanceValid(overlay) && overlay.Visible)
+            {
+                BuildIndividualPriorityOverlay(screen, overlay);
+            }
+
+            RefreshMatchingCardIndicators(screen.GetTree()?.Root, cardId);
+            CardSkinControls.RefreshLockedFilterIfActive(screen.GetTree()?.Root);
+        }).CallDeferred();
+    }
+
+    private static Control CreateIndividualPriorityOverlay(NInspectCardScreen screen)
+    {
+        var overlay = new Control
+        {
+            Name = PriorityOverlayName,
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            ZIndex = 2000
+        };
+        var mask = new ColorRect
+        {
+            Name = "Mask",
+            Color = new Color(0f, 0f, 0f, 0.68f),
+            MouseFilter = Control.MouseFilterEnum.Stop
+        };
+        mask.GuiInput += input =>
+        {
+            if (input is not InputEventMouseButton
+                {
+                    Pressed: true,
+                    ButtonIndex: MouseButton.Left
+                })
+            {
+                return;
+            }
+
+            overlay.Visible = false;
+            RestorePreview(screen);
+            mask.AcceptEvent();
+        };
+        overlay.AddChild(mask);
+        mask.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+
+        var panel = new PanelContainer
+        {
+            Name = PriorityPanelName,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            AnchorLeft = 0.5f,
+            AnchorTop = 0.5f,
+            AnchorRight = 0.5f,
+            AnchorBottom = 0.5f,
+            OffsetLeft = -410,
+            OffsetTop = -280,
+            OffsetRight = 410,
+            OffsetBottom = 280
+        };
+        panel.AddThemeStyleboxOverride(
+            "panel",
+            ContextualSkinControls.CreateStyleBox(new Color("241a30"), new Color("79547e"), 2));
+        ModThemeRuntime.Panel(panel);
+        overlay.AddChild(panel);
+        var margin = new MarginContainer { Name = PriorityPanelMarginName };
+        margin.AddThemeConstantOverride("margin_left", 20);
+        margin.AddThemeConstantOverride("margin_top", 18);
+        margin.AddThemeConstantOverride("margin_right", 20);
+        margin.AddThemeConstantOverride("margin_bottom", 18);
+        panel.AddChild(margin);
+        var content = new VBoxContainer { Name = PriorityContentName };
+        content.AddThemeConstantOverride("separation", 10);
+        margin.AddChild(content);
+        return overlay;
+    }
+
+    private static void OpenIndividualPriorityOverlay(
+        NInspectCardScreen screen,
+        Control overlay)
+    {
+        SkinService.InitializeCardGroupsAfterModels();
+        BuildIndividualPriorityOverlay(screen, overlay);
+        overlay.Visible = true;
+        overlay.MoveToFront();
+    }
+
+    private static void BuildIndividualPriorityOverlay(
+        NInspectCardScreen screen,
+        Control overlay)
+    {
+        var card = screen.GetNodeOrNull<NCard>("Card")?.Model;
+        var content = overlay.GetNode<VBoxContainer>(
+            $"{PriorityPanelName}/{PriorityPanelMarginName}/{PriorityContentName}");
+        var scrollKey = card?.Id.ToString() ?? string.Empty;
+        var scroll = ScrollListRebuild.Begin(content, scrollKey);
+        if (card == null)
+        {
+            return;
+        }
+
+        var cardTitle = card.Title ?? card.Id.Entry;
+        var title = new Label
+        {
+            Text = ModLocalization.IndividualCardPriorityTitle(cardTitle),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        title.AddThemeFontSizeOverride("font_size", 24);
+        ModThemeRuntime.AccentText(title);
+        content.AddChild(title);
+
+        var isLocked = SkinService.IsCardPriorityLocked(card);
+        var lockRow = new HBoxContainer
+        {
+            CustomMinimumSize = new Vector2(760, 38),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            Alignment = BoxContainer.AlignmentMode.Center
+        };
+        lockRow.AddThemeConstantOverride("separation", 8);
+        var lockIcon = CardSkinControls.LoadLockIconTexture(isLocked);
+        if (lockIcon != null)
+        {
+            lockRow.AddChild(new TextureRect
+            {
+                Texture = lockIcon,
+                CustomMinimumSize = new Vector2(24, 24),
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                MouseFilter = Control.MouseFilterEnum.Ignore
+            });
+        }
+
+        var lockCheck = new CheckBox
+        {
+            ButtonPressed = isLocked,
+            Text = ModLocalization.LockCardPriority,
+            TooltipText = ModLocalization.LockCardPriorityTooltip
+        };
+        ContextualSkinControls.ApplyGameTheme(lockCheck);
+        lockCheck.AddThemeFontSizeOverride("font_size", 18);
+        lockCheck.AddThemeColorOverride("font_color", isLocked ? new Color("ffde7a") : new Color("fff6e2"));
+        lockCheck.AddThemeColorOverride("font_hover_color", Colors.White);
+        lockCheck.Toggled += value => SetCurrentCardLock(screen, overlay, card, value);
+        lockRow.AddChild(lockCheck);
+        content.AddChild(lockRow);
+
+        scroll.CustomMinimumSize = new Vector2(760, 370);
+        scroll.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
+        ScrollListRebuild.PlaceAfterHeader(scroll);
+        var rows = new VBoxContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+        };
+        rows.AddThemeConstantOverride("separation", 8);
+        scroll.AddChild(rows);
+
+        var options = SkinService.GetIndividualCardPriorityOptions(card);
+        if (options.Count == 0)
+        {
+            var empty = new Label
+            {
+                Text = ModLocalization.NoCardSkinsForCard,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                CustomMinimumSize = new Vector2(740, 120),
+                MouseFilter = Control.MouseFilterEnum.Ignore
+            };
+            empty.AddThemeFontSizeOverride("font_size", 19);
+            empty.AddThemeColorOverride("font_color", new Color("b9adbd"));
+            rows.AddChild(empty);
+        }
+
+        foreach (var option in options)
+        {
+            var rowPanel = new PanelContainer
+            {
+                CustomMinimumSize = new Vector2(740, 68),
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+            };
+            rowPanel.AddThemeStyleboxOverride(
+                "panel",
+                ContextualSkinControls.CreateStyleBox(
+                    option.IsCurrent ? new Color("342544") : new Color("2a1f38"),
+                    option.IsCurrent ? new Color("e2b969") : new Color("5a4061"),
+                    option.IsCurrent ? 2 : 1));
+            rows.AddChild(rowPanel);
+
+            var rowMargin = new MarginContainer();
+            rowMargin.AddThemeConstantOverride("margin_left", 8);
+            rowMargin.AddThemeConstantOverride("margin_top", 5);
+            rowMargin.AddThemeConstantOverride("margin_right", 8);
+            rowMargin.AddThemeConstantOverride("margin_bottom", 5);
+            rowPanel.AddChild(rowMargin);
+
+            var row = new HBoxContainer
+            {
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+            };
+            row.AddThemeConstantOverride("separation", 10);
+            rowMargin.AddChild(row);
+
+            row.AddChild(new ColorRect
+            {
+                Color = CardSkinControls.GetSourceColor(option.ColorIndex),
+                CustomMinimumSize = new Vector2(10, 56),
+                MouseFilter = Control.MouseFilterEnum.Ignore
+            });
+
+            var previewFrame = new PanelContainer
+            {
+                CustomMinimumSize = new Vector2(76, 58),
+                MouseFilter = Control.MouseFilterEnum.Stop,
+                TooltipText = ModLocalization.DisplayOptionName(option.Name)
+            };
+            previewFrame.AddThemeStyleboxOverride(
+                "panel",
+                ContextualSkinControls.CreateStyleBox(new Color("17111f"), new Color("6f5278"), 1));
+            var previewTexture = SkinService.TryLoadCardOptionPreviewTexture(card, option.OptionId);
+            var previewRect = new TextureRect
+            {
+                Texture = previewTexture,
+                CustomMinimumSize = new Vector2(72, 54),
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                MouseFilter = Control.MouseFilterEnum.Ignore
+            };
+            previewFrame.AddChild(previewRect);
+            previewFrame.MouseEntered += () => PreviewOptionId(screen, option.OptionId);
+            previewFrame.MouseExited += () => RestorePreview(screen);
+            row.AddChild(previewFrame);
+
+            var name = new Label
+            {
+                Text = option.IsCurrent
+                    ? $"● {ModLocalization.DisplayOptionName(option.Name)} ({ModLocalization.PriorityActiveMarker})"
+                    : ModLocalization.DisplayOptionName(option.Name),
+                ClipText = true,
+                CustomMinimumSize = new Vector2(340, 40),
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                VerticalAlignment = VerticalAlignment.Center,
+                TooltipText = ModLocalization.DisplayOptionName(option.Name)
+            };
+            name.AddThemeFontSizeOverride("font_size", 18);
+            name.AddThemeColorOverride(
+                "font_color",
+                option.IsCurrent
+                    ? new Color("ffe184")
+                    : option.Enabled
+                        ? new Color("fff6e2")
+                        : new Color(1f, 0.96f, 0.89f, SkinPriorityDisplayPolicy.UncheckedAlpha));
+            row.AddChild(name);
+
+            var up = new Button
+            {
+                Text = "↑",
+                Disabled = option == options[0],
+                CustomMinimumSize = new Vector2(42, 36),
+                SizeFlagsVertical = Control.SizeFlags.ShrinkCenter
+            };
+            ContextualSkinControls.ApplyGameTheme(up);
+            up.AddThemeFontSizeOverride("font_size", 18);
+            up.Pressed += () => QueueIndividualPriorityChange(
+                screen,
+                overlay,
+                card,
+                () => SkinService.MoveIndividualCardPriority(card, option.OptionId, -1));
+            row.AddChild(up);
+
+            var down = new Button
+            {
+                Text = "↓",
+                Disabled = option == options[^1],
+                CustomMinimumSize = new Vector2(42, 36),
+                SizeFlagsVertical = Control.SizeFlags.ShrinkCenter
+            };
+            ContextualSkinControls.ApplyGameTheme(down);
+            down.AddThemeFontSizeOverride("font_size", 18);
+            down.Pressed += () => QueueIndividualPriorityChange(
+                screen,
+                overlay,
+                card,
+                () => SkinService.MoveIndividualCardPriority(card, option.OptionId, 1));
+            row.AddChild(down);
+        }
+
+        var reset = new Button
+        {
+            Text = ModLocalization.ResetIndividualPriority,
+            Disabled = !SkinService.HasIndividualCardPriority(card),
+            CustomMinimumSize = new Vector2(180, 42)
+        };
+        ContextualSkinControls.ApplyGameTheme(reset);
+        reset.AddThemeFontSizeOverride("font_size", 18);
+        reset.Pressed += () => QueueIndividualPriorityChange(
+            screen,
+            overlay,
+            card,
+            () => SkinService.ResetIndividualCardPriority(card));
+
+        var close = new Button
+        {
+            Text = ModLocalization.Get(ModText.Close),
+            CustomMinimumSize = new Vector2(150, 42)
+        };
+        ContextualSkinControls.ApplyGameTheme(close);
+        close.AddThemeFontSizeOverride("font_size", 18);
+        close.Pressed += () =>
+        {
+            overlay.Visible = false;
+            RestorePreview(screen);
+        };
+
+        var footer = new HBoxContainer();
+        footer.AddThemeConstantOverride("separation", 12);
+        footer.AddChild(reset);
+        footer.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        footer.AddChild(close);
+        content.AddChild(footer);
+    }
+
+    private static void QueueIndividualPriorityChange(
+        NInspectCardScreen screen,
+        Control overlay,
+        CardModel card,
+        Func<bool> change)
+    {
+        var cardId = card.Id.ToString();
+        Callable.From(() =>
+        {
+            if (!GodotObject.IsInstanceValid(screen) || !GodotObject.IsInstanceValid(overlay))
+            {
+                return;
+            }
+
+            RestorePreview(screen);
+            if (!change())
+            {
+                ModLog.Error($"调整单卡优先级失败：{SkinService.LastError}");
+                return;
+            }
+
+            RefreshMatchingCards(screen.GetTree()?.Root, cardId);
+            Sync(screen);
+            if (overlay.Visible)
+            {
+                BuildIndividualPriorityOverlay(screen, overlay);
+            }
+        }).CallDeferred();
+    }
+
+    private static void RefreshMatchingCardIndicators(Node? root, string cardId)
+    {
+        if (root == null)
+        {
+            return;
+        }
+
+        foreach (var card in Descendants(root).OfType<NCard>())
+        {
+            if (card.Model?.Id.ToString().Equals(cardId, StringComparison.OrdinalIgnoreCase) == true)
+            {
+                CardSkinControls.UpdateLibrarySourceIndicators(card);
+            }
+        }
     }
 
     internal static void SyncSignatureSwitchVisibility(
@@ -2711,6 +3429,12 @@ internal static class CardInspectSkinControls
             return;
         }
 
+        var optionId = dropdown.GetItemMetadata(index).AsString();
+        PreviewOptionId(screen, optionId);
+    }
+
+    private static void PreviewOptionId(NInspectCardScreen screen, string optionId)
+    {
         var cardNode = screen.GetNodeOrNull<NCard>("Card");
         var card = cardNode?.Model;
         if (cardNode == null || card == null)
@@ -2719,7 +3443,6 @@ internal static class CardInspectSkinControls
         }
 
         var cardId = card.Id.ToString();
-        var optionId = dropdown.GetItemMetadata(index).AsString();
         if (!WorkshopCatalogPolicy.IsSkinChoice(optionId)) { RestorePreview(screen); return; }
         if (screen.GetMeta(PreviewCardMeta, string.Empty).AsString().Equals(
                 cardId,
