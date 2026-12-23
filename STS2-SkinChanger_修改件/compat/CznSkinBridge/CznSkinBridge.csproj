@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <AssemblyName>WhiteCat.CznSkinBridge</AssemblyName>
-    <Version>1.1.1</Version>
+    <Version>1.1.2</Version>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>

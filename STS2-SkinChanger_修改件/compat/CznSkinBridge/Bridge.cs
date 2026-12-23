@@ -70,24 +70,44 @@ public static class Bridge
                 throw new NotSupportedException("Unsupported Skin Changer. Please update.");
             foreach (var mod in ModManager.Mods) Discover(mod, BridgeLog.Warn);
             BridgeLog.Info($"Detected {Characters.Count} skins: {string.Join(", ", Characters.Keys)}");
+            if (Characters.Count == 0)
+                BridgeLog.Info("No active CZN character skins. Check enabled packs, their dependencies and load order, then restart.");
             if (legacy) LegacyDeclaration.Install(Hooks,sc);
             else
             {
                 if (!Register()) return;
                 CznPresentationBridge.EnsureInstalled();
                 SelectionModels.Install(sc);
+                if (ModManager.Mods.Any(m => m.manifest?.id == "arabella" &&
+                    m.state is ModLoadState.None or ModLoadState.Loaded))
+                    SelectionModels.InstallArabella(sc);
+                if (core.GetType("CznCore.Presentation.CharacterSelectDescriptionLayout") is { } layout)
+                    Optional("description", h => h.Patch(AccessTools.Method(layout, "Restore", Type.EmptyTypes),
+                        transpiler: new HarmonyMethod(typeof(Bridge), nameof(GuardLayoutCleanup))));
                 Optional("relics", CznRelicCollectionCompat.Install);
                 if (ModManager.Mods.Any(m => m.manifest?.id == "HildeFoolSkin"))
                     Optional("hilde", h => h.CreateClassProcessor(typeof(HildeAncientDialogueCompat)).Patch());
             }
             AppearanceRouting.Install(Hooks, sc, core);
-            BridgeLog.Info("1.1.1 active / " + (legacy ? "existing presentation hooks" : "external adapter"));
+            BridgeLog.Info("1.1.2 active / " + (legacy ? "existing presentation hooks" : "external adapter"));
         }
         catch (Exception ex)
         {
             Hooks.UnpatchAll(Id);
             BridgeLog.Warn("Initialization failed: " + ex);
         }
+    }
+
+    // The outgoing background may already have disconnected its resize handler.
+    // Preserve every other part of CznCore's restore, including the native text.
+    private static IEnumerable<CodeInstruction> GuardLayoutCleanup(IEnumerable<CodeInstruction> instructions) =>
+        instructions.MethodReplacer(typeof(Control).GetEvent(nameof(Control.Resized))!.RemoveMethod!,
+            AccessTools.Method(typeof(Bridge), nameof(DisconnectResize)));
+
+    private static void DisconnectResize(Control frame, Action layout)
+    {
+        if (GodotObject.IsInstanceValid(frame) && frame.IsConnected(Control.SignalName.Resized, Callable.From(layout)))
+            frame.Resized -= layout;
     }
 
     // Kept out of Initialize so public builds with built-in hooks never resolve the new API.

@@ -1,0 +1,13 @@
+CZN × Skin Changer 1.1.2
+
+• 修复 Narja、Rei 在选人页模型过小、残留原版蓝火的问题。调整随从预览大小，给待机动作留出空间。
+• 奥斯提选择“跟随角色皮肤”时，Narja 对应 Elysion，Rei 对应 Coco。手动选择游戏默认或其他随从时，保留你的选择。
+• 修复 Arabella 视频背景缺失和 Veronica 预览模型被隐藏的问题。减少切换背景和移除预览时的重复报错。
+• 补丁没有识别到角色皮肤时，日志会提示检查启用状态、前置和加载顺序。更新后请完全退出并重启游戏。
+• 在游戏 v0.115.0、皮肤切换器 1.0.48、CznCore 2.5.5 下逐一检查了九款角色皮肤，并进行了混装测试。Rin 切回原版再切回皮肤、重启后均显示正常。若仍只有小模型变化，请附上复现当次的 godot.log 和皮肤版本。
+
+• Fixed undersized Narja and Rei models and lingering blue flames on the character selection screen. Resized companion previews to leave room for idle animations.
+• When Osty follows the character skin, Narja brings Elysion and Rei brings Coco. Selecting the game default or a different companion keeps your manual choice.
+• Restored Arabella’s video background and Veronica’s model preview. Fixed repeated errors when changing backgrounds and removing previews.
+• If no character skins are detected, the log now suggests checking enabled packs, dependencies and load order. Restart the game after updating.
+• Tested all nine character skins individually and together on game v0.115.0 with Skin Changer 1.0.48 and CznCore 2.5.5. Rin displayed correctly after switching to the default and back, and after restarting. If only the small model changes, please include your skin version and godot.log from the affected session.

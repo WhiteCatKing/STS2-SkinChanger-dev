@@ -42,6 +42,11 @@ internal static class CznCompatibilityTests
                 "Automatic discovery missed " + name);
             using var pck = PckArchive.Open(Path.Combine(root,name+".pck"));
             Require(pck.Contains(entry.Body) || pck.Contains(entry.Body+".remap"), "Missing body resource " + entry.Body);
+            if (name == SelectionModels.Rei)
+            {
+                var actor = SelectionModels.Resolve(target, name, null)!;
+                Require(pck.Contains(actor.Data) && pck.Contains(SelectionModels.Coco), "Rei preview resources");
+            }
             if (name == SelectionModels.Narja)
             {
                 var actor = SelectionModels.Resolve(target, name, null)!;
@@ -176,6 +181,7 @@ internal static class CznCompatibilityTests
             var assembly = Assembly.LoadFrom(dll);
             CznPresentationBridge.EnsureInstalled();
             SelectionModels.Install(typeof(SkinService).Assembly);
+            SelectionModels.InstallArabella(typeof(SkinService).Assembly);
             CheckMenuContract(assembly);
             AppearanceRouting.Install(logging, typeof(SkinService).Assembly, assembly);
             const string original = "res://animations/merchant/ironclad/ironclad_merchant_skel_data.tres";
@@ -246,15 +252,26 @@ internal static class CznCompatibilityTests
         })
             Require(Harmony.GetPatchInfo(AccessTools.Method(target, method))?.Owners.Contains(Bridge.Id + "." + feature) == true,
                 "Missing selection callback " + method);
+        var preview = sc.GetType("STS2SkinChanger.Ui.OstyModelPreviewPanel", true)!;
+        Require(Harmony.GetPatchInfo(AccessTools.Method(preview, "TryFrameModel"))?.Postfixes.Any(p =>
+            p.owner == Bridge.Id + ".coco") == true, "Missing companion framing");
+        var loader = sc.GetType("STS2SkinChanger.Core.ManagedSkinModLoader", true)!;
+        Require(Harmony.GetPatchInfo(AccessTools.Method(loader, "PatchAllTolerant"))?.Transpilers.Any(p =>
+            p.owner == Bridge.Id + ".arabella-attributes") == true, "Missing Arabella hook");
         var ticket = new SelectionVoice.Ticket();
         var first = new object();
         Require(ticket.Change(first) && !ticket.Change(first) && ticket.Generation == 1, "Duplicate selection voice");
         Require(ticket.Change(new object()) && ticket.Generation == 2 && ticket.Change(null) &&
             ticket.Change(first) && ticket.Generation == 4, "Stale selection or lost re-entry");
         const string narja = SelectionModels.Narja;
-        Require(SelectionModels.Follow("osty", true, narja) && !SelectionModels.Follow("osty", false, narja)
-            && !SelectionModels.Follow("osty", true, "CznNecrobinderReiSkin")
-            && !SelectionModels.Follow("other", true, narja), "Elysion follow isolation");
+        const string rei = SelectionModels.Rei;
+        Require(SelectionModels.CompanionPath("osty", true, narja) == SelectionModels.Elysion
+            && SelectionModels.CompanionPath("osty", true, rei) == SelectionModels.Coco
+            && SelectionModels.CompanionPath("osty", false, narja) == null
+            && SelectionModels.CompanionPath("osty", false, rei) == null
+            && SelectionModels.CompanionPath("osty", true, null) == null
+            && SelectionModels.CompanionPath("osty", true, "other") == null
+            && SelectionModels.CompanionPath("other", true, narja) == null, "Companion follow isolation");
         Require(SelectionModels.Resolve("ironclad", "arabella", null)?.Idle == "idle" &&
             SelectionModels.Resolve("ironclad", "CznIroncladChizuruSkin", null) == null &&
             SelectionModels.Resolve("necrobinder", narja, null)?.Data.Contains("narja_body") == true &&
