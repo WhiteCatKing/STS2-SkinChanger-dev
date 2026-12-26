@@ -92,6 +92,8 @@ Give each pack its own folder. Without a manifest, place the folder alongside a 
 
 Use the C# card class name or the vanilla art filename for its pool. Add a pool folder for names shared across pools. Unmatched images can be skipped. Check the ID and folder before adding more art.
 
+For Mad Science, a PCK can use `MegaCrit.Sts2.Core.Models.Cards.MadScience|tinker=Attack` as the `cardId` in `card_replacements.json` or `framed_card_project.json`. Use `Attack`, `Skill` or `Power` for the three card types. Append `|branch=1`, `|branch=2` or `|branch=3` for individual effects in event order. Each layer checks the chosen branch, then its card type, then the base card in the selected pack. Before the player picks an effect, the preview skips branch entries.
+
 ### 4.5 Full art
 
 Portrait-oriented PNGs in loose folders and Card Art Editor packs can use the expanded layout automatically. Landscape and square images use the regular window. PCKs can declare custom framing with supported `frame_replacements.json` or `framed_card_project.json` files. `card_replacements.json` can declare art and supported layouts.

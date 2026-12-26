@@ -3491,8 +3491,9 @@ internal static partial class SkinService
         lock (Sync)
         {
             var lookup = GetCardLookup(card);
-            return lookup.OptionsById.GetValueOrDefault(GetEffectiveCardSelection(card, lookup))?
-                .Option.CardSurfaces.GetValueOrDefault(lookup.CardType);
+            var surfaces = lookup.OptionsById.GetValueOrDefault(GetEffectiveCardSelection(card, lookup))?
+                .Option.CardSurfaces;
+            return surfaces?.GetValueOrDefault(TinkerCardArt.Key(card, lookup.CardType, surfaces));
         }
     }
 
@@ -3509,7 +3510,8 @@ internal static partial class SkinService
             }
             if (option.Option.StatefulArt != null)
                 return StatefulCardArtRuntime.For(option.Option)?.Presentation(card);
-            var presentation = option.Option.CardPresentations.GetValueOrDefault(lookup.CardType);
+            var presentations = option.Option.CardPresentations;
+            var presentation = presentations.GetValueOrDefault(TinkerCardArt.Key(card, lookup.CardType, presentations));
             return presentation is { UseExpandedPortraitLayout: true, UseFullFrameArt: false } &&
                    CardMemoryGuard.IsInCooldown()
                 ? null
@@ -3895,9 +3897,9 @@ internal static partial class SkinService
             return null;
         }
 
-        var configuredPath = optionLookup.Option.GetPortraitPath(
-            lookup.CardType,
-            IsAncientStyleEnabled(optionLookup.Option, lookup.CardType, card));
+        var option = optionLookup.Option;
+        var portraitKey = TinkerCardArt.Key(card, lookup.CardType, option.NormalPortraits, option.AncientPortraits);
+        var configuredPath = option.GetPortraitPath(portraitKey, IsAncientStyleEnabled(option, portraitKey, card));
         if (optionLookup.Option.StatefulArt != null && StatefulCardArtRuntime.For(optionLookup.Option) is {} runtime)
         {
             if (!runtime.Enabled && FrameworkCardVisualGuard.TryGetBaselinePortraitPath(card, out var originalPath))
@@ -4485,7 +4487,8 @@ internal static partial class SkinService
                 .Where(assetPath => CardArtMatches(assetPath, identity))
                 .ToArray()
             : [];
-        return option.CardPresentations.ContainsKey(cardType) || matchedAssetPaths.Length > 0
+        return option.CardPresentations.ContainsKey(cardType) || matchedAssetPaths.Length > 0 ||
+               TinkerCardArt.Covers(option, cardType)
             ? new CardOptionLookup(option, matchedAssetPaths)
             : null;
     }
@@ -4500,6 +4503,7 @@ internal static partial class SkinService
             : option.NormalPortraits.ContainsKey(cardType) ||
               option.AncientPortraits.ContainsKey(cardType) ||
               option.CardPresentations.ContainsKey(cardType) ||
+              TinkerCardArt.Covers(option, cardType) ||
               (cardIdentity is { } identity &&
                option.Assets.Keys.Any(assetPath => CardArtMatches(assetPath, identity)));
 
@@ -4944,7 +4948,8 @@ internal static partial class SkinService
             // presentation that explicitly requests the Ancient layout is different: choosing
             // the normal/base image there would produce an Ancient frame with vanilla art.
             var requestsAncientLayout = option.CardPresentations
-                .GetValueOrDefault(cardType)?.UseAncientLayout == true;
+                .GetValueOrDefault(TinkerCardArt.Key(card, card.GetType().Name, option.CardPresentations))
+                ?.UseAncientLayout == true;
             return AncientStyleMethodPolicy.ResolveWithoutProviderMethod(
                 card.Rarity == CardRarity.Ancient,
                 requestsAncientLayout);

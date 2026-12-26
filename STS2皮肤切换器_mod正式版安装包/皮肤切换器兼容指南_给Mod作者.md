@@ -92,6 +92,8 @@
 
 用卡牌 C# 类名或该卡池的原版卡图名。跨池同名卡加卡池目录。无法匹配的图片可能被忽略，先核对 ID 和目录再补图。
 
+“疯狂科学”可以在 PCK 的 `card_replacements.json` 或 `framed_card_project.json` 中用 `MegaCrit.Sts2.Core.Models.Cards.MadScience|tinker=Attack` 作为 `cardId`。攻击、技能、能力分别填 `Attack`、`Skill`、`Power`。若每个效果单独配图，按事件选项顺序在末尾加 `|branch=1`、`|branch=2` 或 `|branch=3`。每一层先找选中包内的效果分支，再找同形态共用图，最后找这张卡的通用图。尚未选择效果时，预览跳过分支。
+
 ### 4.5 全画幅
 
 散图和 Card Art Editor 包的竖向 PNG 可自动用扩展画面，横图或方图沿用普通窗口。PCK 普通卡图可用受支持的 `frame_replacements.json` 或 `framed_card_project.json` 声明自定义牌框；`card_replacements.json` 可声明卡图与受支持的布局。

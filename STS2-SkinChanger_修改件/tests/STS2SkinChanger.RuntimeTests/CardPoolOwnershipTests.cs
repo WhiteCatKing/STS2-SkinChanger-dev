@@ -11,7 +11,7 @@ using STS2SkinChanger.Pck;
 
 // #11 / #217：卡池未被识别的 Mod 卡与借用其它角色占位 PortraitPath 的 Mod 卡（如久留美），
 // 不得匹配其它角色的卡图包，也不得在旧配置残留时被覆盖原图。
-internal static class CardPoolOwnershipTests
+internal static partial class CardPoolOwnershipTests
 {
     internal static void Run()
     {
@@ -34,6 +34,7 @@ internal static class CardPoolOwnershipTests
         CheckBorrowedIroncladPlaceholderIsolation();
         CheckSingleFlatPackMatchingTwoCharactersAtRuntime();
         CheckRealCatalogBuildRuntimeLookup();
+        CheckTinkerCardArt();
         CheckPrivateBinaryPortraits();
         CheckStockPresentationFallback();
 

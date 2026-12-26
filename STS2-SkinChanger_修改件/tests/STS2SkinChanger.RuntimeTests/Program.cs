@@ -224,6 +224,12 @@ if (args.Length == 1 && args[0] == "--test-relic-ownership")
     return;
 }
 
+if (args is ["--audit-tinker-card-art", var gameArchive, var cardArchive])
+{
+    CardPoolOwnershipTests.CheckTinkerCardArt(gameArchive, cardArchive);
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--test-card-pool-ownership")
 {
     CardPoolOwnershipTests.Run();

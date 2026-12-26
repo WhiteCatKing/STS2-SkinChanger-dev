@@ -5061,6 +5061,15 @@ internal sealed partial class SkinCatalog : IDisposable
             return owner;
         }
 
+        // Variant IDs are explicit mappings only. They must not participate in filename
+        // matching, card pool ownership, or a stateful provider's own atlas resolver.
+        var exportedCards = preparedCards;
+        if (cardEntries.FirstOrDefault(card => card.IsGameCard &&
+                card.TypeName == nameof(MegaCrit.Sts2.Core.Models.Cards.MadScience)) is { } science)
+        {
+            exportedCards = [.. preparedCards, .. TinkerCardArt.Keys.Select(key =>
+                new PreparedCard(science with { TypeName = key }, null))];
+        }
         foreach (var option in _pckCardOptions)
         {
             var preparedAssets = option.Assets
@@ -5075,7 +5084,7 @@ internal sealed partial class SkinCatalog : IDisposable
             var presentationsByGroup =
                 new Dictionary<string, Dictionary<string, CardPresentationDefinition>>(
                     StringComparer.OrdinalIgnoreCase);
-            foreach (var preparedCard in preparedCards)
+            foreach (var preparedCard in option.StatefulArt == null ? exportedCards : preparedCards)
             {
                 var card = preparedCard.Entry;
                 var assets = preparedCard.Identity is { } cardIdentity
