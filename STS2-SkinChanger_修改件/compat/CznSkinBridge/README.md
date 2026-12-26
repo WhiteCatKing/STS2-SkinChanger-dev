@@ -1,14 +1,47 @@
-# CZN × Skin Changer 独立兼容补丁 1.1.2
+# CZN × Skin Changer 独立兼容补丁 1.1.6
 
-用于皮肤切换器和 Pelleas 的 CZN 系列。支持蕾伊（Rei）及沿用相同注册方式的新角色皮肤。补丁不包含皮肤、音乐、CznCore 或游戏文件。
+用于皮肤切换器和多位作者制作的《卡厄思梦境》（Chaos Zero Nightmare）角色皮肤。补丁不包含皮肤、音乐、CznCore 或游戏文件。
 
 ## 安装
 
-1. 安装皮肤切换器、CznCore 和需要的皮肤。蕾伊至少需要 CznCore 2.4.4，建议使用已验证的 2.5.5 或更新的兼容版本。Mei Lin 需要 Watcher，Nine、Olga、Tiphera 需要 RitsuLib，Hilde 需要包含愚者的游戏版本。
+1. 安装皮肤切换器、CznCore 和需要的皮肤。推荐切换器 1.0.48。使用新版角色包时请配套更新 CznCore，Rin 1.3.0 和 Rei 1.1.1 要求核心至少为 3.0.2。Mei Lin 需要 Watcher，Nine、Olga、Tiphera 需要 RitsuLib，Hilde 需要包含愚者的游戏版本。
 2. 本地安装时先退出游戏，把 WhiteCat.CznSkinBridge 整个目录放入游戏的 mods 文件夹。更新时将旧文件夹移到 mods 外再替换。已订阅本补丁时只保留一种安装方式，不要单独安装 Source。
 3. 先启用皮肤切换器和 CznCore，再启用本补丁，最后启用所需的 CZN 系列包。保存顺序，完全退出并重新启动游戏。
 
-若日志出现 `[CznSkinBridge] Detected 0 skins`，请检查对应角色包是否启用，搜索该包的 ID 和 `disabled in settings`。只开启核心和补丁无法提供角色皮肤。两个作者做的同名皮肤应按模组 ID 区分，排查时只保留目标包。若仍有问题，请切换到出错的角色并截图，退出后保留这次的 godot.log。
+日志中的 `Detected` 统计 CznCore 角色皮肤，`Independent candidates` 列出识别到的独立包。若缺少某款皮肤，请搜索该包的 ID 和 `disabled in settings`。两个作者做的同名皮肤应按模组 ID 区分。若仍有问题，请切换到出错的角色并截图，退出后保留这次的 godot.log。
+
+## 1.1.6 选人预览和房间换装
+
+- 赛雷妮尔在选人页左下角切换服装后，中间的模型预览会重新读取当前服装的骨架。切回默认装时恢复基础模型。无需在上方重新选择皮肤包。
+- 商店和火堆允许 CznCore 在房间专用模型上应用所选服装。动作、比例和隐藏部件仍由作者的房间设置控制。
+- 同样支持通过 CznCore 提供独立换装骨架、使用切换器标准角色预览的皮肤。独立作者自建的换装按钮和模型需要另行验证。
+
+复测时请在选人页切换“默认 → 夏装 → 默认 → 夏装”，确认左下角和中间的小人服装一致。选定夏装后新开一局，观察商店和火堆，再退出并继续游戏检查存档。两处小人的动作和朝向可以不同。排查时可在 godot.log 中搜索 `[CznSkinBridge] Preview outfit`。
+
+## 1.1.5 火堆随从和多作者支持
+
+- 使用皮肤切换器 1.0.48，选择 Rei，将奥斯提设为“跟随角色皮肤”。火堆会复用包内 Coco 的 `idle_loop`。手动指定“游戏默认”或其他随从时，保留手动选择。Coco 无法加载或播放时保留奥斯提。
+- CznCore 皮肤可以使用自己的包名。补丁会检查注册接口、目标角色和本体骨架。火堆特效也能按同名的骨架和图集配对读取。
+- 独立包沿用切换器的角色列表。商店骨架缺少 `relaxed_loop` 时，补丁会检查场景指定的待机动作是否可用。阿拉贝拉指定了 `idle`，独立版蒂菲拉指定了 `stop`。
+- 建议复测火堆里跟随、手动默认、其他随从、重新跟随的切换过程，再切换角色皮肤。联机时请确认左右两侧的随从位置、朝向和蓝火。旧版切换器的内置兼容分支没有这些新增功能。
+
+## 1.1.4 商店和火堆
+
+- 阿拉贝拉 1.2.2 的商店场景复用角色骨架。原版待机动作 `relaxed_loop` 不存在时，按作者的设置播放 `idle`，保留其他动作。
+- Rei 的火堆模型支持原版场景中的 `Necro` 节点。角色换好后隐藏原版头部蓝火。
+- 千鹤的火堆前后景特效可直接读取包内已导入的骨架资源。
+
+安装后可先用阿拉贝拉进入商店，再切回默认并重选阿拉贝拉，确认两次都能循环待机。火堆中从 Rei 切到 Narja、默认，再切回 Rei，确认人物和蓝火随选择更新，休息和锻造按钮可用。
+
+## 1.1.3 兼容 CznCore 3
+
+- 增加对新版 Rin 注册方式的识别。铁甲战士的列表可同时显示 Rin、千鹤和 Arabella。
+- 保留 CznCore 的商店事件，让 Hilde 和 Rei 能换上对应模型，Tressa、Heidemarie 和 Narja 按各自的商店比例显示。Narja 和 Rei 的模型生效后隐藏原版蓝火。
+- 在战斗外败北时，若切换器已装好角色骨架，继续由 CznCore 设置比例和败北动画。
+
+建议将模型缩放保留在 100% 复测。先在选人页切换铁甲皮肤，再在商店依次切换 Narja、Rei、游戏默认和 Narja。默认骨妹应恢复蓝火。另检查在事件中败北时的模型大小。
+
+若铁甲皮肤仍缺失，选中铁甲并切换一次皮肤，查看本次 godot.log 中的 `[CznSkinBridge] Menu ironclad`。每组首次刷新时记录一次。`visible` 表示已列出，`hidden` 表示已收录但未显示，请检查皮肤合并或皮肤包中的隐藏来源设置。`missing` 表示角色目录里没有对应的包。反馈时请保留同次启动的日志和截图。
 
 ## 1.1.2 选人界面
 
@@ -16,7 +49,7 @@
 - 修正 Arabella 叠加 Harmony 标记导致的选人视频缺失，仅在启用该包时处理。
 - 修正 Veronica 复制选人面板时隐藏当前模型的问题。避免切换预览时重复释放事件。
 
-建议使用皮肤切换器 1.0.48 和 CznCore 2.5.5。旧版切换器若只内置早期适配接口，仍沿用其内置逻辑。这里的改动只作用于选人页。
+旧版切换器若只内置早期适配接口，仍沿用其内置逻辑。以下为选人页检查步骤。
 
 - 在 CznCore 设置中开启语音，依次选择千鹤、Tressa、Heidemarie、Narja、Sereniel、Hilde 和 Mei Lin。每次等待该套背景自带的语音播完。快速切人只应留下最后一人的声音。关闭语音后应保持静音。
 - 选择 Narja，奥斯提设为跟随角色，检查人物和 Elysion 各占一个预览框。改成游戏默认或其他随从，确认手动选择优先。切回 Rei 或原版时检查是否有残留。
@@ -32,12 +65,16 @@
 
 ## 自动识别范围
 
-补丁从已启用的 CZN 角色外观包读取角色和模型信息。包需沿用 CznCore 的注册接口、命名规则、同名 DLL 和 PCK，且能明确识别角色本体。遇到多个无法区分的身体模型会跳过该包并记录提示。独立玩法角色、敌人包、主菜单和界面包不作为角色皮肤登记。
+补丁只处理启用的纯外观包。CznCore 路线需要同名 DLL 和 PCK、可识别的注册接口及唯一角色本体。独立包通过清单中的 CZN 标识和包内角色资源识别，角色列表仍需切换器本身支持。商店适配需要可读取的场景、明确的私有骨架和可用的待机动作。自定义脚本、多义资源、缺少随从资源的包无法保证自动适配。独立玩法角色、敌人包、主菜单和界面包不作为角色皮肤登记。
 
 ## Installation
 
-Version 1.1.2 fixes undersized Narja and Rei previews, leftover blue flames and the vanilla hand in follow mode. Explicit companion selections take priority. It also supports the private Arabella and Veronica preview actors. Use Skin Changer 1.0.48 and CznCore 2.5.5 for these menu changes. Both RitsuLib packs require game 0.115.0 or later.
+Version 1.1.6 refreshes the center model preview when a CznCore outfit changes. It also lets Core apply the selected body to private shop and rest-site models. Test Sereniel by switching between her default and summer outfits, then start a run and check both rooms.
 
-Install Skin Changer, CznCore and the desired CZN packs separately. Rei requires CznCore 2.4.4 or later. This build was tested with 2.5.5. Keep one copy of this patch. Load Skin Changer and CznCore first, then this patch, then the individual CZN packs. Restart after changing the load order. Select Rei under Necrobinder. Follow mode previews Coco for Rei and Elysion for Narja.
+Version 1.1.5 adds Coco to Rei's rest site in follow mode on Skin Changer 1.0.48. Manual choices take priority. It recognizes additional CznCore naming conventions and reads supported shop idle animations from independent CZN skins. These packs must already be selectable in Skin Changer. CznCore remains required for this patch.
+
+Version 1.1.3 detects the new Rin registration, preserves CznCore shop events and lets Core finish scaling bodies already loaded on the standalone defeat screen. Check Narja and Rei in the shop at 100% scale. The blue flame should return only when switching back to the default Necrobinder. If an Ironclad skin is missing, switch once and look for `[CznSkinBridge] Menu ironclad` in godot.log. A hidden entry can be a source hidden by a merged skin or a bundle.
+
+Install Skin Changer, CznCore and the desired CZN packs separately. Use Skin Changer 1.0.48 and match Core to the skin versions. Rin 1.3.0 and Rei 1.1.1 require CznCore 3.0.2 or later. Keep one copy of this patch. Load Skin Changer and CznCore first, then this patch, then the individual CZN packs. Restart after changing the load order. Follow mode previews Coco for Rei and Elysion for Narja. Manual companion choices take priority.
 
 New CZN character skins using the same bootstrap, naming and body resource conventions are detected automatically. If a skin is missing, check the [CznSkinBridge] entries in godot.log.

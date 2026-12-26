@@ -22,6 +22,7 @@ internal static class CznPresentationBridge
     private static readonly Dictionary<Assembly, string> Owners = new();
     private static readonly Dictionary<string, Binding> Profiles = new(StringComparer.Ordinal);
     private static readonly List<object> SelectionRuntimes = [];
+    private static readonly HashSet<string> ReportedGroups = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Harmony Harmony = new(Bridge.Id + ".czn-presentation");
     private static bool _installed;
     [ThreadStatic] private static (Player Player, NMerchantCharacter Visual)? _nonCombatOwner;
@@ -29,6 +30,8 @@ internal static class CznPresentationBridge
 
     internal static void RegisterAssembly(string provider, Assembly assembly)
     {
+        if (provider == SelectionModels.Rei && !Owners.ContainsKey(assembly))
+            RoomPresentation.InstallReiContext(assembly.GetType("CznNecrobinderReiSkin.Entry+CampingContext"));
         Owners[assembly] = provider;
         EnsureInstalled();
     }
@@ -203,6 +206,13 @@ internal static class CznPresentationBridge
 
     internal static void ReapplySelection(Control screen, CharacterModel character, NCharacterSelectButton button)
     {
+        try
+        {
+            if (Api.Ready && Api.GroupId(character) is { } group && ReportedGroups.Add(group) &&
+                SkinDiscovery.MenuStatus(typeof(Api).Assembly, group) is { } status)
+                BridgeLog.Info(status);
+        }
+        catch (Exception e) { BridgeLog.Warn("Menu check: " + e.GetBaseException().Message); }
         foreach (var runtime in SelectionRuntimes.ToArray())
         {
             try
@@ -239,6 +249,38 @@ internal static class CznPresentationBridge
         return true;
     }
 
+    // Resolve on each build. A wardrobe change keeps the SC provider and its
+    // registered base profile, but Core supplies a different body for the menu.
+    internal static string? OutfitBody(object profile, string provider)
+    {
+        if (!Bridge.Characters.TryGetValue(provider, out var entry)) return null;
+        var resolved = AccessTools.Method(profile.GetType(), "For", [typeof(Player)])?.Invoke(profile, [null]);
+        if (resolved == null || !Equals(Get(resolved, "ProfileId"), Get(profile, "ProfileId")) ||
+            Get(resolved, "BodySkeletonDataPath") is not string path || path == entry.Body ||
+            !path.StartsWith($"res://{provider}/", StringComparison.Ordinal) ||
+            path.Contains("..") || path.Contains('\\') || !path.EndsWith(".tres", StringComparison.Ordinal)) return null;
+        return path;
+    }
+
+    private static Resource? OutfitResource(object profile, string provider)
+    {
+        try
+        {
+            // Variant resources are in the author's mounted pack, outside the
+            // switcher's canonical combat-body mapping.
+            if (OutfitBody(profile, provider) is not { } path) return null;
+            if (ResourceLoader.Exists(path) && ResourceLoader.Load<Resource>(path) is { } data &&
+                data.GetClass() == "SpineSkeletonDataResource")
+            {
+                BridgeLog.Info("Preview outfit: " + path);
+                return data;
+            }
+            BridgeLog.Warn("Missing preview outfit: " + path);
+        }
+        catch (Exception ex) { BridgeLog.Warn("Preview outfit: " + ex.GetBaseException().Message); }
+        return null;
+    }
+
     internal static bool ApplyPreviewBody(NCreatureVisuals visuals, CharacterModel character, string? groupId)
     {
         if (groupId == null) return false;
@@ -253,7 +295,8 @@ internal static class CznPresentationBridge
         var sprites = Descendants(visuals).Where(n => n.GetClass().ToString() == "SpineSprite").ToArray();
         if (sprites.Length != 1) return false;
         var sprite = sprites[0];
-        var resource = Api.RuntimeResource(groupId, path, includeProviderDependencies: true);
+        var resource = OutfitResource(binding.Profile, binding.Provider) ??
+            Api.RuntimeResource(groupId, path, includeProviderDependencies: true);
         if (resource.GetClass().ToString() != "SpineSkeletonDataResource")
             throw new InvalidOperationException("CZN 预览骨架资源类型不正确：" + path);
         sprite.Set("skeleton_data_res", resource);

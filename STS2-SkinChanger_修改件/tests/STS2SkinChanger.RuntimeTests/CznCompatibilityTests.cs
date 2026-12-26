@@ -1,4 +1,7 @@
 using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Characters;
 using STS2SkinChanger.Pck;
 using WhiteCat.Czn;
 using System.Reflection;
@@ -18,14 +21,18 @@ internal static class CznCompatibilityTests
                 "Dedicated handlers must stay outside the main DLL.");
         CheckDiscoveryGuards();
         var options = new JsonSerializerOptions { IncludeFields = true };
+        var mods = new List<Mod>();
         foreach (var file in Directory.EnumerateDirectories(workshop)
-            .SelectMany(dir => Directory.EnumerateFiles(dir,"Czn*.json")))
+            .SelectMany(dir => Directory.EnumerateFiles(dir,"*.json").Where(f => File.Exists(Path.ChangeExtension(f, ".pck")))))
         {
             var mod = new Mod { path = Path.GetDirectoryName(file)!, state = ModLoadState.None,
                 manifest = JsonSerializer.Deserialize<ModManifest>(File.ReadAllText(file), options)! };
             Bridge.Discover(mod, Console.WriteLine);
             Bridge.Discover(mod, Console.WriteLine);
+            mods.Add(mod);
         }
+        ExternalSkins.Discover(typeof(SkinService).Assembly, mods, message => throw new Exception(message));
+        Console.WriteLine("Independent candidates: " + string.Join(", ", ExternalSkins.Providers));
         Require(!Bridge.Characters.Keys.Any(id => id.EndsWith("Character") || id is "CznEnemySkin" or "CznStyleUI"),
             "Non-character skins leaked into the CZN body registry.");
         Require(Bridge.Register() && !Bridge.Register(), "Register once across external / embedded copies.");
@@ -42,13 +49,59 @@ internal static class CznCompatibilityTests
                 "Automatic discovery missed " + name);
             using var pck = PckArchive.Open(Path.Combine(root,name+".pck"));
             Require(pck.Contains(entry.Body) || pck.Contains(entry.Body+".remap"), "Missing body resource " + entry.Body);
+            if (name == "CznIroncladChizuruSkin")
+            {
+                foreach (var (side, suffix) in new[] { ("Back", "b"), ("Front", "f") })
+                {
+                    var stem = $"res://{name}/spine_effects/rest_site_camping_{suffix}/rest_site_camping_{suffix}";
+                    var layer = stem + ".atlas";
+                    var path = RoomPresentation.CampingData(layer, stem + ".skel");
+                    Require(path != null && pck.Contains(path) && pck.Contains(stem + ".skel.import") &&
+                        pck.Contains(stem + ".atlas.import") && RoomPresentation.CampingData(layer, "other.skel") == null &&
+                        RoomPresentation.CampingData("unrelated", stem + ".skel") == null, "Chizuru layer: " + side);
+                }
+            }
+            var effect = $"res://{name}/spine_effects/new_pack/camp";
+            Require(RoomPresentation.CampingData(effect + ".atlas", effect + ".skel") == effect + "_skel_data.tres" &&
+                RoomPresentation.CampingData(effect + ".atlas", effect + "../camp.skel") == null &&
+                RoomPresentation.CampingData("res://unknown/spine_effects/camp.atlas", "res://unknown/spine_effects/camp.skel") == null,
+                "Camp effects should be scoped to declared providers");
             if (name == SelectionModels.Rei)
             {
                 var actor = SelectionModels.Resolve(target, name, null)!;
                 Require(pck.Contains(actor.Data) && pck.Contains(SelectionModels.Coco), "Rei preview resources");
+                var companion = System.Text.Encoding.UTF8.GetString(pck.ReadFile("res://" + name + "/coco/companion.gd"));
+                Require(companion.Contains("set_skin_by_name(\"normal\")") && companion.Contains("set_animation(\"idle_loop\""),
+                    "Coco author skin / animation contract changed");
+                using var game = PckArchive.Open(gamePack);
+                var scene = System.Text.Encoding.UTF8.GetString(game.ReadFile("res://scenes/rest_site/characters/necrobinder_rest_site.tscn"));
+                var camp = RoomPresentation.NecroCamp;
+                Require(scene.Contains("name=\"Necro\" type=\"SpineSprite\"") && scene.Contains(camp) &&
+                    scene.Contains("name=\"Osty\" type=\"SpineSprite\"") && scene.Contains("name=\"NecroFire\"") &&
+                    RoomPresentation.IsReiCampBody(name, camp) &&
+                    RoomPresentation.IsReiCampBody(name, "res://sts2_skin_runtime/s/01/" + camp[6..]) &&
+                    RoomPresentation.IsReiCampBody(name, actor.Data) &&
+                    !RoomPresentation.IsReiCampBody(name, camp.Replace("necrobinder_skel", "osty_skel")) &&
+                    !RoomPresentation.IsReiCampBody(SelectionModels.Narja, camp) &&
+                    !RoomPresentation.IsReiCampBody("__base__", camp), "Rei camp body or companion isolation");
             }
             if (name == SelectionModels.Narja)
             {
+                const string merchant = "res://animations/merchant/necrobinder/necrobinder_merchant_skel_data.tres";
+                const string combat = "res://animations/characters/necrobinder/necrobinder_skel_data.tres";
+                const string alias = "res://sts2_skin_runtime/session/012/";
+                Require(pck.Contains(merchant) && pck.Contains(combat) &&
+                    RoomPresentation.HasRoomBody(name, alias + merchant[6..], false, true) &&
+                    RoomPresentation.HasRoomBody(name, alias + combat[6..], false, false) &&
+                    RoomPresentation.HasRoomBody(name, entry.Body, false, false) &&
+                    !RoomPresentation.HasRoomBody(name, merchant, false, false) &&
+                    !RoomPresentation.HasRoomBody(name, combat, false, true) &&
+                    !RoomPresentation.HasRoomBody(name, alias + "../" + combat[6..], false, false) &&
+                    !RoomPresentation.HasRoomBody(SelectionModels.Rei, merchant, true, true) &&
+                    !RoomPresentation.HasRoomBody(SelectionModels.Rei, entry.Body, true, true) &&
+                    RoomPresentation.HasRoomBody(SelectionModels.Rei, Bridge.Characters[SelectionModels.Rei].Body, true, true) &&
+                    !RoomPresentation.HasRoomBody("__base__", combat, false, false),
+                    "Shop/defeat body matching confused a private body with a default or unrelated one.");
                 var actor = SelectionModels.Resolve(target, name, null)!;
                 Require(pck.Contains(actor.Data) && pck.Contains(actor.Material!) && pck.Contains(SelectionModels.Elysion),
                     "Missing Narja menu assets");
@@ -74,6 +127,27 @@ internal static class CznCompatibilityTests
         }
         CheckStyleUi(gamePack, workshop);
         CheckOptionalMenuPacks(gamePack, workshop);
+        var arabella = Path.Combine(workshop, "3797937241");
+        if (File.Exists(Path.Combine(arabella, "arabella.pck")))
+            descriptors.Add(new("arabella", "Arabella", Path.Combine(arabella, "arabella.pck"), false, arabella, true));
+        var external = new[] { ("3842913337","TipheraSkin","necrobinder"),
+            ("3747788291","Chaos_XC_necrobinder01","necrobinder"), ("3748172835","Chaos_XC_silent01","silent"),
+            ("3748172927","Chaos_XC_ironclad01","ironclad"), ("3748174613","Chaos_XC_defect01","defect") };
+        foreach (var (folder, id, _) in external)
+        {
+            var root = Path.Combine(workshop, folder);
+            var path = Path.Combine(root, id + ".pck");
+            if (!File.Exists(path)) continue;
+            Require(ExternalSkins.Providers.Contains(id) && !Bridge.Characters.ContainsKey(id), "Independent ownership: " + id);
+            descriptors.Add(new(id, id, path, false, root, true));
+            if (id == "TipheraSkin")
+            {
+                const string body = "res://tiphera_skin/t/CznTipheraCharacter/animations/body/tiphera_body_skel_data.tres";
+                Require(RoomPresentation.ShopAnimation("relaxed_loop", body, a => a is "idle" or "stop") == "stop" &&
+                    RoomPresentation.ShopAnimation("relaxed_loop", body, a => a == "idle") == "relaxed_loop",
+                    "Merchant must honor the linked scene's idle");
+            }
+        }
         var probes = SkinCatalog.ProbeSkinProviders(descriptors, gamePack);
         foreach (var descriptor in descriptors.Where(d => !d.AffectsGameplay))
             Require(probes.Any(p => p.Id == descriptor.Id && p.VisualGroupCount > 0), "Provider not recognized: " + descriptor.Id);
@@ -82,6 +156,10 @@ internal static class CznCompatibilityTests
         using (var built = SkinCatalog.Build(gamePack, descriptors))
         {
             CheckReiSwitch(built);
+            CheckOutfitRooms(built, workshop);
+            foreach (var (_, id, group) in external.Where(e => descriptors.Any(d => d.Id == e.Item2)))
+                Require(built.Groups.Single(g => g.Id == group).Options.Count(o => o.EffectiveProviderId == id) == 1,
+                    "Independent dropdown isolation: " + id);
             foreach (var (id, target) in specs)
             {
                 var name = descriptors.Single(d => d.RootPath == Path.Combine(workshop, id)).Id;
@@ -95,6 +173,94 @@ internal static class CznCompatibilityTests
         Require(SkinPreloader.IsImmutableResourcePath("res://sts2_skin_runtime/session/001/body.tres"), "Private immutable paths remain eligible.");
         Require(!SkinPreloader.IsImmutableResourcePath("res://sts2_skin_runtime/../body.tres"), "Private path escape rejected.");
         Console.WriteLine("CZN compatibility passed: nine real skin declarations/probes, gameplay exclusion, shared-event ownership and immutable preloading.");
+    }
+
+    private const string OutfitProvider = "CznDefectSerenielSkin";
+    private const string SummerBody = "res://CznDefectSerenielSkin/variants/swimsuit/body/body_skel_data.tres";
+
+    private static void CheckOutfitRooms(SkinCatalog catalog, string workshop)
+    {
+        using var pack = PckArchive.Open(Path.Combine(workshop, "3761681399", OutfitProvider + ".pck"));
+        Require(pack.Contains(SummerBody), "Missing Sereniel summer body");
+        foreach (var (room, body) in new[] { ("merchant", "defect_merchant"), ("rest_site", "rest_site_defect") })
+        {
+            var canonical = $"res://animations/{room}/defect/{body}_skel_data.tres";
+            var graph = catalog.BuildRuntimeResourceOverlay("defect", OutfitProvider,
+                [$"res://scenes/{room}/characters/defect_{room}.tscn"], "outfit/" + room, true);
+            var alias = graph.Files.Keys.Single(p => p.EndsWith("/" + body + "_skel_data.tres", StringComparison.Ordinal));
+            Require(RoomPresentation.MatchesRoomBody(alias, [canonical]) &&
+                !RoomPresentation.MatchesRoomBody(alias, [canonical.Replace("defect","silent")]),
+                "Outfit room alias not recognized: " + alias);
+            Console.WriteLine("Outfit room alias: " + alias);
+        }
+    }
+
+    private static void CheckOutfitSelection(Assembly assembly, Type catalog)
+    {
+        var panel = typeof(SkinService).Assembly.GetType("STS2SkinChanger.Ui.CharacterModelPreviewPanel", true)!;
+        Require(AccessTools.Field(panel, "_character") != null && AccessTools.Field(panel, "_boundAppearance") != null &&
+            AccessTools.Method(panel, "QueueRefresh", Type.EmptyTypes) != null, "SC preview refresh contract changed");
+        var choose = AccessTools.Method(assembly.GetType("CznCore.Presentation.AppearanceSelection", true)!, "Choose");
+        Require(Harmony.GetPatchInfo(choose)?.Postfixes.Any(p => p.PatchMethod.Name == "AfterChoose") == true,
+            "Outfit selection callback missing");
+        // Exercise Core's actual profile.For(null) and ChoiceCache without starting Godot or the skin DLL.
+        var profile = assembly.GetType("CznCore.Presentation.CharacterSkinProfile", true)!;
+        var choice = assembly.GetType("CznCore.Presentation.CharacterAppearanceChoice", true)!;
+        var entry = catalog.GetNestedType("Entry", BindingFlags.NonPublic)!;
+        var entries = (System.Collections.IDictionary)AccessTools.Field(catalog, "Entries").GetValue(null)!;
+        var cache = (System.Collections.IDictionary)AccessTools.Field(catalog, "ChoiceCache").GetValue(null)!;
+        var slot = typeof(Defect);
+        const string key = "test_sereniel";
+        object Model(string path)
+        {
+            var model = RuntimeHelpers.GetUninitializedObject(profile);
+            AccessTools.Property(profile, "ProfileId").SetValue(model, key);
+            AccessTools.Property(profile, "BodySkeletonDataPath").SetValue(model, path);
+            return model;
+        }
+        var original = Model(Bridge.Characters[OutfitProvider].Body);
+        var appearance = AccessTools.Property(profile, "Appearance");
+        var definition = RuntimeHelpers.GetUninitializedObject(appearance.PropertyType);
+        var provider = AccessTools.Property(appearance.PropertyType, "ProviderId");
+        provider.SetValue(definition, OutfitProvider);
+        appearance.SetValue(original, definition);
+        const string merchant = "res://animations/merchant/defect/defect_merchant_skel_data.tres";
+        const string camp = "res://animations/rest_site/defect/rest_site_defect_skel_data.tres";
+        AccessTools.Property(profile, "NonCombatBodySkeletonPaths").SetValue(original, new[] { merchant, camp });
+        const string prefix = "res://sts2_skin_runtime/session/003/";
+        Require(AccessTools.Property(profile, "UseProfileBodyInRooms").GetValue(original) is false &&
+            RoomPresentation.CanAliasRoomBody(original, prefix + merchant[6..]) &&
+            RoomPresentation.CanAliasRoomBody(original, prefix + camp[6..]) &&
+            !RoomPresentation.CanAliasRoomBody(original, prefix + camp[6..].Replace("defect", "silent")),
+            "Room-specific default bodies must still allow a wardrobe change");
+        provider.SetValue(definition, "not-registered");
+        Require(!RoomPresentation.CanAliasRoomBody(original, prefix + camp[6..]), "Unknown room owner accepted");
+        provider.SetValue(definition, OutfitProvider);
+        var variants = (System.Collections.IDictionary)Activator.CreateInstance(
+            typeof(Dictionary<,>).MakeGenericType(typeof(string), profile))!;
+        variants.Add("default", original);
+        variants.Add("swimsuit", Model(SummerBody));
+        variants.Add("foreign", Model(SummerBody.Replace(OutfitProvider, "another")));
+        var previous = cache[slot];
+        var cached = cache.Contains(slot);
+        try
+        {
+            entries.Add(key, Activator.CreateInstance(entry, [original, slot, (Func<string>)(() => key),
+                variants, new Dictionary<string,Func<string>>()]));
+            foreach (var variant in new[] { "swimsuit", "default", "foreign", "swimsuit", "default" })
+            {
+                cache[slot] = Activator.CreateInstance(choice, [key, variant]);
+                Require(CznPresentationBridge.OutfitBody(original, OutfitProvider) ==
+                    (variant == "swimsuit" ? SummerBody : null), "Preview outfit mismatch: " + variant);
+            }
+        }
+        finally
+        {
+            entries.Remove(key);
+            if (cached) cache[slot] = previous;
+            else cache.Remove(slot);
+        }
+        Console.WriteLine("Core outfit resolution and preview refresh contract passed.");
     }
 
     private sealed record TestAppearance(string ProfileId)
@@ -113,6 +279,27 @@ internal static class CznCompatibilityTests
         {
             catalogSetter.Invoke(null, [catalog]);
             configSetter.Invoke(null, [new SkinConfig()]);
+            var options = SkinService.GetCharacterSkinOptions("ironclad");
+            foreach (var id in new[] { "CznIroncladChizuruSkin", "CznIroncladRinSkin" })
+                Require(options.Count(o => o.EffectiveProviderId == id) == 1, "Missing or duplicate Ironclad entry: " + id);
+            var status = SkinDiscovery.MenuStatus(typeof(SkinService).Assembly, "ironclad");
+            Require(status?.Contains("CznIroncladChizuruSkin=visible") == true &&
+                status.Contains("CznIroncladRinSkin=visible"), "Ironclad menu diagnostics lost the active options.");
+            Console.WriteLine("Ironclad dropdown: " + string.Join(", ", options.Select(o => o.EffectiveProviderId)));
+            var necro = (Necrobinder)RuntimeHelpers.GetUninitializedObject(typeof(Necrobinder));
+            AccessTools.Field(typeof(AbstractModel), "<Id>k__BackingField").SetValue(necro, new ModelId("CHARACTER", "NECROBINDER"));
+            var player = (Player)RuntimeHelpers.GetUninitializedObject(typeof(Player));
+            AccessTools.Field(typeof(Player), "<Character>k__BackingField").SetValue(player, necro);
+            foreach (var (skin, manual, expected) in new[] { (rei,false,SelectionModels.Coco), (rei,true,null),
+                         (narja,false,null), ("__base__",false,null), (rei,false,SelectionModels.Coco) })
+            {
+                SkinService.Config.Selections["necrobinder"] = skin;
+                SkinService.Config.CompanionSelectionDecoupled = manual;
+                var choice = MultiplayerSkinSync.ResolveCompanionSelection(player, "osty");
+                Require(CampCompanion.PathFor(choice.FollowsOwnerBody, choice.OwnerEffectiveProviderId) == expected,
+                    $"Camp companion for {skin} manual={manual}: {choice.Mode} / {choice.OwnerEffectiveProviderId}");
+            }
+            Console.WriteLine("Camp companion follow, manual default, other owners and reselect passed.");
             // Fake bootstrap types only. Do not execute third-party mod initializers.
             foreach (var (id, profile) in new[] { (rei,"rei"), (narja,"narja") })
             {
@@ -148,6 +335,15 @@ internal static class CznCompatibilityTests
         Require(SkinDiscovery.Candidate(id,false,true) && !SkinDiscovery.Candidate(id,true,true) &&
             !SkinDiscovery.Candidate(id,false,false) && !SkinDiscovery.Candidate("CznOlgaCharacter",false,true),
             "Discovery scope changed.");
+        Require(SkinDiscovery.Candidate("Studio.New-Hero_01", false, true) &&
+            !SkinDiscovery.Candidate("../Studio", false, true) &&
+            SkinDiscovery.Target("Studio.New-Hero_01", ["Silent"]) == "silent" &&
+            SkinDiscovery.Target("Studio.New-Hero_01", ["Silent","Regent"]) == null &&
+            SkinDiscovery.Target("Studio.New-Hero_01", []) == null, "Independent Core packages require one target");
+        Require(ExternalSkins.Candidate("Unknown", "卡厄思梦境", null) &&
+            ExternalSkins.Candidate("Unknown", "A", "Chaos Zero Nightmare") &&
+            !ExternalSkins.Candidate("Unknown", "chaos", null) && !ExternalSkins.Candidate("../bad", "CZN", null),
+            "External family probe");
         Require(SkinDiscovery.UniqueBody(id,[body,body,body.Replace("/body/","/ping/"),
             body.Replace(id,"OtherMod")]) == body, "Unrelated skeleton overrode character body.");
         Require(SkinDiscovery.UniqueBody(id,[body,body.Replace("model/","other/")]) == null &&
@@ -180,10 +376,30 @@ internal static class CznCompatibilityTests
         {
             var assembly = Assembly.LoadFrom(dll);
             CznPresentationBridge.EnsureInstalled();
+            CheckShopEvents(logging, assembly);
             SelectionModels.Install(typeof(SkinService).Assembly);
-            SelectionModels.InstallArabella(typeof(SkinService).Assembly);
+            SelectionModels.InstallExternal(typeof(SkinService).Assembly);
+            Bridge.Optional("camp-companion", h => CampCompanion.Install(h, typeof(SkinService).Assembly));
+            Require(Harmony.GetPatchInfo(AccessTools.Method(typeof(RestSiteCompanionCoordinator), "BindCharacter"))
+                ?.Owners.Contains(Bridge.Id + ".camp-companion") == true, "Missing camp companion hook");
+            RoomPresentation.InstallCamp(assembly);
+            var finder = assembly.GetType("CznCore.Presentation.CharacterRoomPresentation+BodyCamping");
+            if (finder == null)
+            {
+                var oldRei = Assembly.LoadFrom(Path.Combine(Path.GetDirectoryName(dll)!, "..", "3858250471", SelectionModels.Rei + ".dll"));
+                finder = oldRei.GetType("CznNecrobinderReiSkin.Entry+CampingContext", true)!;
+                RoomPresentation.InstallReiContext(finder);
+            }
+            var restRuntime = assembly.GetType("CznCore.Presentation.RestSitePresentationRuntime", true)!;
+            Require(Harmony.GetPatchInfo(AccessTools.Method(finder, "FindSpineSprites"))?.Owners.Contains(Bridge.Id + ".rei-camp") == true &&
+                Harmony.GetPatchInfo(AccessTools.Method(restRuntime, "CreateCampingLayer"))?.Owners.Contains(Bridge.Id + ".camp-layers") == true &&
+                Harmony.GetPatchInfo(AccessTools.Method(typeof(MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantCharacter), "PlayAnimation"))?
+                    .Owners.Contains(Bridge.Id + ".external-shop") == true, "Missing shop or camp hook.");
             CheckMenuContract(assembly);
             AppearanceRouting.Install(logging, typeof(SkinService).Assembly, assembly);
+            var applyBody = AccessTools.Method(assembly.GetType("CznCore.Presentation.BodyAppearanceResources", true)!, "Apply");
+            Require(Harmony.GetPatchInfo(applyBody)?.Postfixes.Any(p => p.PatchMethod.Name == "FinishRoomBody") == true,
+                "Room body finishing hook missing.");
             const string original = "res://animations/merchant/ironclad/ironclad_merchant_skel_data.tres";
             const string alias = "res://sts2_skin_runtime/session/002/animations/merchant/ironclad/ironclad_merchant_skel_data.tres";
             Require(RoomPresentation.MatchesRoomBody(alias, [original]) &&
@@ -192,6 +408,7 @@ internal static class CznCompatibilityTests
                 !RoomPresentation.MatchesRoomBody(alias.Replace("session",".."), [original]),
                 "Only a matching private room skeleton may be handed to the active profile.");
             var catalog = assembly.GetType("CznCore.Presentation.CharacterAppearanceCatalog", true)!;
+            CheckOutfitSelection(assembly, catalog);
             foreach (var method in catalog.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
                          .Where(m => m.Name is "IsSelected" or "IsActive"))
                 Require(Harmony.GetPatchInfo(method)?.Prefixes.Any(p => p.owner.EndsWith(".czn-presentation", StringComparison.Ordinal)) == true,
@@ -211,6 +428,39 @@ internal static class CznCompatibilityTests
     }
 
     private static bool SkipLog() => false;
+
+    private static class MerchantSkinFixture
+    {
+        internal static void Postfix() { }
+    }
+
+    private static void CheckShopEvents(Harmony hooks, Assembly core)
+    {
+        var guard = AccessTools.Method(typeof(VisualPatchGuard), "IsMerchantFacingPatch");
+        var publishers = new List<(MethodInfo Target, HarmonyLib.Patch Callback)>();
+        foreach (var (type, name) in new[] {
+            (typeof(MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantCharacter), "MerchantCharacterReadyPatch"),
+            (typeof(MegaCrit.Sts2.Core.Nodes.Events.Custom.NFakeMerchant), "FakeMerchantRoomLoadedPatch") })
+        {
+            var publisher = core.GetType("CznCore.Presentation.SkinTransportPatches+" + name, true)!;
+            var target = AccessTools.Method(type, type.Name == "NFakeMerchant" ? "AfterRoomIsLoaded" : "_Ready");
+            hooks.Patch(target, postfix: new HarmonyMethod(publisher, "Postfix"));
+            var patch = Harmony.GetPatchInfo(target)!.Postfixes.Single(p => p.PatchMethod.DeclaringType == publisher);
+            Require((bool)guard.Invoke(null, [patch])!, "Expected the unpatched guard to target " + name);
+            publishers.Add((target, patch));
+        }
+        RoomPresentation.PreserveShopEvents(hooks, typeof(SkinService).Assembly, core);
+        Require(publishers.All(p => !(bool)guard.Invoke(null, [p.Callback])!), "Core merchant event publisher would be removed.");
+        var ready = publishers[0].Target;
+        hooks.Patch(ready, postfix: new HarmonyMethod(typeof(MerchantSkinFixture), "Postfix"));
+        var unrelated = Harmony.GetPatchInfo(ready)!.Postfixes.Single(p => p.PatchMethod.DeclaringType == typeof(MerchantSkinFixture));
+        Require((bool)guard.Invoke(null, [unrelated])!, "An unrelated merchant patch escaped the normal guard.");
+        VisualPatchGuard.RemoveProviderVisualPatches([Path.GetDirectoryName(core.Location)!]);
+        foreach (var (target, callback) in publishers)
+            Require(Harmony.GetPatchInfo(target)?.Postfixes.Any(p => p.PatchMethod == callback.PatchMethod) == true,
+                "Merchant transport lost after SC cleanup.");
+        Console.WriteLine("Both Core shop event publishers survive Skin Changer cleanup.");
+    }
 
     private static void CheckOptionalMenuPacks(string gamePack, string workshop)
     {
@@ -232,6 +482,20 @@ internal static class CznCompatibilityTests
                 using var catalog = SkinCatalog.Build(gamePack, [new SkinModDescriptor(name, name, path, false, root, true)]);
                 Require(catalog.Groups.Any(g => g.Id == group && g.Options.Any(o => o.EffectiveProviderId == name)),
                     "Arabella not present in Ironclad selection");
+                const string shop = "res://scenes/merchant/characters/ironclad_merchant.tscn";
+                var scene = System.Text.Encoding.UTF8.GetString(pck.ReadFile("res://arabella/scenes/characters/arabella_merchant.tscn"));
+                var graph = catalog.BuildRuntimeResourceOverlay(group, name, [shop], "shop/01", true);
+                var body = graph.Files.Keys.Single(p => p.EndsWith("/30115_skel_data.tres", StringComparison.Ordinal));
+                const string loop = "relaxed_loop";
+                Require(scene.Contains(actor.Data) && scene.Contains("preview_animation = \"idle\"") &&
+                    RoomPresentation.ShopAnimation(loop, body, a => a is "idle" or "stop") == "idle" &&
+                    RoomPresentation.ShopAnimation(loop, actor.Data, a => a == "idle") == "idle" &&
+                    RoomPresentation.ShopAnimation(loop, body, _ => true) == loop &&
+                    RoomPresentation.ShopAnimation(loop, body, _ => false) == loop &&
+                    RoomPresentation.ShopAnimation("die", body, a => a == "idle") == "die" &&
+                    RoomPresentation.ShopAnimation(loop, body.Replace("arabella/", "other/"), a => a == "idle") == loop,
+                    "Arabella shop idle mapping or provider isolation");
+                Console.WriteLine("Arabella shop body: " + body);
             }
             Console.WriteLine("Optional menu pack passed: " + name);
         }
@@ -257,7 +521,12 @@ internal static class CznCompatibilityTests
             p.owner == Bridge.Id + ".coco") == true, "Missing companion framing");
         var loader = sc.GetType("STS2SkinChanger.Core.ManagedSkinModLoader", true)!;
         Require(Harmony.GetPatchInfo(AccessTools.Method(loader, "PatchAllTolerant"))?.Transpilers.Any(p =>
-            p.owner == Bridge.Id + ".arabella-attributes") == true, "Missing Arabella hook");
+            p.owner == Bridge.Id + ".external-attributes") == true, "Missing Arabella hook");
+        Require(CampCompanion.PathFor(true, SelectionModels.Rei) == SelectionModels.Coco &&
+            CampCompanion.PathFor(false, SelectionModels.Rei) == null &&
+            CampCompanion.PathFor(true, SelectionModels.Narja) == null &&
+            CampCompanion.PathFor(true, null) == null && CampCompanion.PathFor(true, "__base__") == null,
+            "Camp companion independent / default / authored ownership");
         var ticket = new SelectionVoice.Ticket();
         var first = new object();
         Require(ticket.Change(first) && !ticket.Change(first) && ticket.Generation == 1, "Duplicate selection voice");

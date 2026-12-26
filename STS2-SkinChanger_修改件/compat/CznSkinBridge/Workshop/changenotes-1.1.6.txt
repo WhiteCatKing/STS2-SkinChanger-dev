@@ -1,0 +1,15 @@
+CZN × Skin Changer 1.1.6
+
+• 支持 CznCore 3 的新注册方式，修复新版 Rin 在铁甲战士列表中缺失的问题。日志会标明皮肤已显示、已隐藏或未收录，方便排查合并后的列表。
+• 选人页左下角切换赛雷妮尔的服装后，中间的小人会跟着换装。进入商店和火堆也会使用所选服装，切回默认装时恢复原来的房间模型。
+• 奥斯提设为“跟随角色皮肤”时，Rei 在火堆会带上 Coco。手动指定游戏默认或其他随从时保留你的选择。修复 Rei 火堆模型、头部蓝火和千鹤火堆前后景特效。
+• 修复 Hilde、Rei 商店模型缺失，Tressa、Heidemarie、Narja 商店模型过小，以及 Narja 和 Rei 残留原版蓝火的问题。修正战斗外败北时的模型比例与倒地动作。
+• 扩展对不同作者的 CZN 外观包的识别。商店缺少原版待机动作时，可按作者场景设定播放，例如 Arabella 的 idle 和独立版蒂菲拉的 stop。保留作者原有的其他动作。
+• 推荐皮肤切换器 1.0.48。使用新版 Rin、Rei 或赛雷妮尔时请将 CznCore 更新至 3.0.2 或更高。更新后请完全退出并重启游戏。
+
+• Added support for the new CznCore 3 registration method so newer Rin packs appear under Ironclad. The log now distinguishes visible, hidden and missing skins, including merged entries.
+• Changing Sereniel’s outfit in the lower left now updates the center preview, shop and rest site. Switching back restores the original room models.
+• When Osty follows the character skin, Coco joins Rei at rest sites. Manual choices still take priority. Fixed Rei’s missing rest-site model and lingering blue flame, and restored Chizuru’s foreground and background camp effects.
+• Restored Hilde and Rei in shops, corrected shop model sizes for Tressa, Heidemarie and Narja, and removed stray blue flames on Narja and Rei. Corrected model scale and animations on defeat outside combat.
+• Recognizes more CZN skins from different creators. If the usual shop idle is missing, supported scenes use the creator’s chosen animation, such as idle for Arabella and stop for the standalone Tiphera skin. Other animations are preserved.
+• Skin Changer 1.0.48 is recommended. Update CznCore to 3.0.2 or later for recent Rin, Rei and Sereniel packs. Fully restart the game after updating.

@@ -8,9 +8,30 @@ namespace WhiteCat.Czn;
 // Inspect metadata only. Do not load a provider DLL or mount its PCK here.
 internal static class SkinDiscovery
 {
+    // The pre-load probe in the SC log can predate our declaration. Check the
+    // actual dropdown separately, respecting merged skins and hidden sources.
+    internal static string? MenuStatus(System.Reflection.Assembly sc, string group)
+    {
+        var ids = Bridge.Characters.Where(p => p.Value.Group == group).Select(p => p.Key).ToArray();
+        if (ids.Length == 0) return null;
+        var service = sc.GetType("STS2SkinChanger.Core.SkinService");
+        var provider = sc.GetType("STS2SkinChanger.Catalog.SkinOption")?.GetProperty("EffectiveProviderId");
+        if (service == null || provider == null) return null;
+        HashSet<string>? ReadOptions(string method) =>
+            (service.GetMethod(method, [typeof(string)])?.Invoke(null, [group]) as IEnumerable<object>)?
+                .Select(o => provider.GetValue(o)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var raw = ReadOptions("GetRawCharacterSkinOptions");
+        var shown = ReadOptions("GetCharacterSkinOptions");
+        if (raw == null || shown == null) return null;
+        return $"Menu {group}: " + string.Join(", ", ids.Select(id =>
+            id + "=" + (shown.Contains(id) ? "visible" : raw.Contains(id) ? "hidden" : "missing")));
+    }
+
     internal static bool Candidate(string id, bool gameplay, bool coreDependency) =>
-        !gameplay && coreDependency && id.Length > 8 && id.StartsWith("Czn", StringComparison.Ordinal)
-        && id.EndsWith("Skin", StringComparison.Ordinal) && id.All(char.IsAsciiLetterOrDigit);
+        !gameplay && coreDependency && SafeId(id) && !id.EndsWith("Character", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool SafeId(string id) => id.Length > 0 && !id.Contains("..") &&
+        id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.');
 
     internal static (string Group, string Body)? Read(string root, string id)
     {
@@ -35,17 +56,13 @@ internal static class SkinDiscovery
             if (ns != "CznCore.Presentation" || type.ResolutionScope.Kind != HandleKind.AssemblyReference) continue;
             var assembly = reader.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope);
             if (reader.GetString(assembly.Name) != "CznCore") continue;
-            bootstrap |= name == "CharacterSkinModBootstrap";
+            // Core 3 packs can call SkinPresentation.Init, which delegates to the old bootstrap.
+            bootstrap |= name is "CharacterSkinModBootstrap" or "SkinPresentation";
             profile |= name == "CharacterSkinProfile";
         }
         if (!bootstrap || !profile) return null;
-        // Some packs resolve optional characters by name to support both game branches.
-        targets.Add("Fool");
-        targets.Add("Watcher");
-        var group = targets.Where(t => id.StartsWith("Czn"+t,StringComparison.OrdinalIgnoreCase)
-            && id.Length > t.Length + 7 && char.IsAsciiLetterUpper(id[3+t.Length]))
-            .OrderByDescending(t => t.Length).FirstOrDefault()?.ToLowerInvariant();
-        if (group == null || !group.All(char.IsAsciiLetterOrDigit)) return null;
+        var group = Target(id, targets);
+        if (group == null) return null;
 
         IEnumerable<string> Literals()
         {
@@ -58,6 +75,17 @@ internal static class SkinDiscovery
             }
         }
         return UniqueBody(id,Literals()) is { } body ? (group,body) : null;
+    }
+
+    internal static string? Target(string id, HashSet<string> targets)
+    {
+        // Existing packs can resolve Fool and Watcher by name across game branches.
+        var named = targets.Concat(["Fool","Watcher"]).Where(t =>
+            id.StartsWith("Czn"+t,StringComparison.OrdinalIgnoreCase) &&
+            id.Length > t.Length + 7 && char.IsAsciiLetterUpper(id[3+t.Length]))
+            .OrderByDescending(t => t.Length).FirstOrDefault();
+        var type = named ?? (targets.Count == 1 ? targets.Single() : null);
+        return type is { Length: > 0 } && type.All(char.IsAsciiLetterOrDigit) ? type.ToLowerInvariant() : null;
     }
 
     internal static string? UniqueBody(string id,IEnumerable<string> literals)

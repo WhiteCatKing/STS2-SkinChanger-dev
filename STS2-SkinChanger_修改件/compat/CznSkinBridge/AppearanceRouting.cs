@@ -99,6 +99,9 @@ internal static class AppearanceRouting
 
     private static void AfterChoose(Type __0, string __1, string __2, bool __result)
     {
-        if (__result && Targets.ContainsKey(__0)) Outfits[__1] = Choice.Invoke([__1,__2]);
+        if (!__result || !Targets.TryGetValue(__0, out var slots) ||
+            slots.Find(s => s.Profile == __1) is not { } slot) return;
+        Outfits[__1] = Choice.Invoke([__1,__2]);
+        SelectionModels.OutfitChanged(__0, slot.Group, slot.Provider);
     }
 }

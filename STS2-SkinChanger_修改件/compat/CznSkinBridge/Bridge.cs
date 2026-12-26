@@ -34,7 +34,8 @@ public static class Bridge
         try
         {
             if (SkinDiscovery.Read(mod.path, id) is { } entry) Characters.Add(id, entry);
-            else if (id != "CznEnemySkin") warn($"No unambiguous character declaration for {id}. Skipping.");
+            else if (id.StartsWith("Czn") && id.EndsWith("Skin") && id != "CznEnemySkin")
+                warn($"No unambiguous character declaration for {id}. Skipping.");
         }
         catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException
             or ArgumentException or InvalidOperationException or OverflowException)
@@ -69,18 +70,26 @@ public static class Bridge
             if (legacy && sc.GetType("STS2SkinChanger.Core.CznPresentationBridge") == null)
                 throw new NotSupportedException("Unsupported Skin Changer. Please update.");
             foreach (var mod in ModManager.Mods) Discover(mod, BridgeLog.Warn);
-            BridgeLog.Info($"Detected {Characters.Count} skins: {string.Join(", ", Characters.Keys)}");
-            if (Characters.Count == 0)
+            if (!legacy)
+            {
+                try { ExternalSkins.Discover(sc, ModManager.Mods, BridgeLog.Warn); }
+                catch (Exception ex) { BridgeLog.Warn("Independent skins: " + ex.GetBaseException().Message); }
+            }
+            BridgeLog.Info($"Detected {Characters.Count} CznCore skins: {string.Join(", ", Characters.Keys)}");
+            BridgeLog.Info($"Independent candidates: {string.Join(", ", ExternalSkins.Providers)}");
+            if (Characters.Count == 0 && ExternalSkins.Providers.Count == 0)
                 BridgeLog.Info("No active CZN character skins. Check enabled packs, their dependencies and load order, then restart.");
             if (legacy) LegacyDeclaration.Install(Hooks,sc);
             else
             {
                 if (!Register()) return;
                 CznPresentationBridge.EnsureInstalled();
+                Optional("shop-events", h => RoomPresentation.PreserveShopEvents(h, sc, core));
+                RoomPresentation.InstallCamp(core);
                 SelectionModels.Install(sc);
-                if (ModManager.Mods.Any(m => m.manifest?.id == "arabella" &&
-                    m.state is ModLoadState.None or ModLoadState.Loaded))
-                    SelectionModels.InstallArabella(sc);
+                if (Characters.ContainsKey(SelectionModels.Rei))
+                    Optional("camp-companion", h => CampCompanion.Install(h, sc));
+                if (ExternalSkins.Providers.Count != 0) SelectionModels.InstallExternal(sc);
                 if (core.GetType("CznCore.Presentation.CharacterSelectDescriptionLayout") is { } layout)
                     Optional("description", h => h.Patch(AccessTools.Method(layout, "Restore", Type.EmptyTypes),
                         transpiler: new HarmonyMethod(typeof(Bridge), nameof(GuardLayoutCleanup))));
@@ -89,7 +98,7 @@ public static class Bridge
                     Optional("hilde", h => h.CreateClassProcessor(typeof(HildeAncientDialogueCompat)).Patch());
             }
             AppearanceRouting.Install(Hooks, sc, core);
-            BridgeLog.Info("1.1.2 active / " + (legacy ? "existing presentation hooks" : "external adapter"));
+            BridgeLog.Info("1.1.6 active / " + (legacy ? "existing presentation hooks" : "external adapter"));
         }
         catch (Exception ex)
         {

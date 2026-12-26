@@ -19,14 +19,15 @@ internal static class SelectionModels
     private static readonly Actor NarjaActor = new("res://CznNecrobinderNarjaSkin/animations/body/narja_body_skel_data.tres",
         "res://CznNecrobinderNarjaSkin/materials/narja_premultiplied_alpha.tres", "idle");
     private static readonly Actor ReiActor = new("res://CznNecrobinderReiSkin/animations/body/body_skel_data.tres", null, "idle");
-    private static readonly Actor Arabella = new("res://arabella/animations/characters/Arabella/30115_skel_data.tres",
+    internal static readonly Actor Arabella = new("res://arabella/animations/characters/Arabella/30115_skel_data.tres",
         "res://arabella/animations/characters/Arabella/Shader_pma.tres", "idle");
     private static readonly Actor Veronica = new("res://VeronicaMod/spine/1033_a50bf11dd3e4.tres", null, "idle_30_0");
     private static Func<bool> _follow = null!;
 
-    internal static void InstallArabella(Assembly sc)
+    internal static void InstallExternal(Assembly sc)
     {
-        Bridge.Optional("arabella-attributes", h =>
+        Bridge.Optional("external-shop", RoomPresentation.InstallShop);
+        Bridge.Optional("external-attributes", h =>
         {
             var loader = sc.GetType("STS2SkinChanger.Core.ManagedSkinModLoader");
             if (loader != null && AccessTools.DeclaredMethod(loader, "PatchAllTolerant",
@@ -73,7 +74,7 @@ internal static class SelectionModels
     }
 
     private static HarmonyPatch? PatchMarker(MemberInfo member) =>
-        member.Module.Assembly.GetName().Name == "arabella"
+        ExternalSkins.Providers.Contains(member.Module.Assembly.GetName().Name ?? "")
             ? member.GetCustomAttributes<HarmonyPatch>().FirstOrDefault()
             : member.GetCustomAttribute<HarmonyPatch>();
 
@@ -149,7 +150,7 @@ internal static class SelectionModels
         catch (Exception e) { BridgeLog.Warn("Companion preview: " + e.GetBaseException().Message); return true; }
     }
 
-    private static void PrepareCoco(Node2D __0, Resource __1)
+    internal static void PrepareCoco(Node2D __0, Resource __1)
     {
         if (__1.ResourcePath != Coco) return;
         using var skeleton = __0.Call("get_skeleton");
@@ -175,10 +176,33 @@ internal static class SelectionModels
         __0.Position = center - __1.GetCenter() * __0.Scale;
     }
 
+    private static WeakReference<Control>? _previewPanel;
+
+    internal static void OutfitChanged(Type target, string group, string provider)
+    {
+        // The panel caches by SC selection. Invalidate just this panel and let
+        // its own deferred refresh handle rapid clicks, visibility and docking.
+        try
+        {
+            if (_previewPanel == null || !_previewPanel.TryGetTarget(out var panel) ||
+                !GodotObject.IsInstanceValid(panel) || !panel.IsInsideTree() || panel.IsQueuedForDeletion() ||
+                AccessTools.Field(panel.GetType(), "_character")?.GetValue(panel) is not CharacterModel character ||
+                !target.IsInstanceOfType(character) || !Api.Ready ||
+                !provider.Equals(Api.CreatureProvider(group), StringComparison.OrdinalIgnoreCase)) return;
+            var queue = AccessTools.Method(panel.GetType(), "QueueRefresh", Type.EmptyTypes);
+            if (queue == null || AccessTools.Field(panel.GetType(), "_boundAppearance") is not { } cache) return;
+            cache.SetValue(panel, null);
+            queue.Invoke(panel, null);
+        }
+        catch (Exception ex) { BridgeLog.Warn("Outfit refresh: " + ex.GetBaseException().Message); }
+    }
+
     private static bool Preview(Node __0, CharacterModel __1, ref bool __result)
     {
         if (__0 is not Control panel || !Api.Ready || panel.GetNodeOrNull<Node2D>("VisualContainer") is not { } host)
             return true;
+        if (panel.GetType().FullName == "STS2SkinChanger.Ui.CharacterModelPreviewPanel")
+            _previewPanel = new(panel);
         Node2D? sprite = null;
         try
         {
