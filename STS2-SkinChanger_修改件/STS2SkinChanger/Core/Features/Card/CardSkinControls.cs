@@ -306,7 +306,7 @@ internal static class CardSkinControls
             Alignment = HorizontalAlignment.Center
         };
         ContextualSkinControls.ApplyGameTheme(priorityButton);
-        priorityButton.AddThemeFontSizeOverride("font_size", 19);
+        CardTextLayout.Bind(priorityButton, 19);
         priorityButton.Pressed += () => OpenPriorityOverlay(screen, selector, priorityOverlay);
         selector.AddChild(priorityButton);
 
@@ -317,7 +317,7 @@ internal static class CardSkinControls
             Alignment = HorizontalAlignment.Center
         };
         ContextualSkinControls.ApplyGameTheme(presetButton);
-        presetButton.AddThemeFontSizeOverride("font_size", 18);
+        CardTextLayout.Bind(presetButton, 18);
         presetButton.Pressed += () => OpenPresetOverlay(screen, selector, presetOverlay);
         selector.AddChild(presetButton);
 
@@ -334,6 +334,7 @@ internal static class CardSkinControls
             availabilityFilter.Name = AvailabilityFilterName;
             // Adding it to the live sidebar runs _Ready, which binds the label used by SetLabel.
             toolbar.AddChild(availabilityFilter);
+            CardTextLayout.FitFilter(availabilityFilter, ModLocalization.Get(ModText.SkinnedCardsOnly));
             availabilityFilter.SetLabel(ModLocalization.Get(ModText.SkinnedCardsOnly));
             availabilityFilter.IsTicked = false;
             availabilityFilter.Connect(
@@ -345,6 +346,7 @@ internal static class CardSkinControls
                 PackedScene.GenEditState.Disabled);
             lockedFilter.Name = LockedFilterName;
             toolbar.AddChild(lockedFilter);
+            CardTextLayout.FitFilter(lockedFilter, ModLocalization.LockedCardsOnlyFilter);
             lockedFilter.SetLabel(ModLocalization.LockedCardsOnlyFilter);
             lockedFilter.IsTicked = false;
             lockedFilter.Connect(
@@ -361,8 +363,16 @@ internal static class CardSkinControls
         ShowFirstAvailableGroup(selector);
         ModLocalization.Bind(screen, () =>
         {
-            availabilityFilter?.SetLabel(ModLocalization.Get(ModText.SkinnedCardsOnly));
-            lockedFilter?.SetLabel(ModLocalization.LockedCardsOnlyFilter);
+            if (availabilityFilter != null)
+            {
+                CardTextLayout.FitFilter(availabilityFilter, ModLocalization.Get(ModText.SkinnedCardsOnly));
+                availabilityFilter.SetLabel(ModLocalization.Get(ModText.SkinnedCardsOnly));
+            }
+            if (lockedFilter != null)
+            {
+                CardTextLayout.FitFilter(lockedFilter, ModLocalization.LockedCardsOnlyFilter);
+                lockedFilter.SetLabel(ModLocalization.LockedCardsOnlyFilter);
+            }
             var groupId = selector.GetMeta(GroupMeta, string.Empty).AsString();
             if (string.IsNullOrWhiteSpace(groupId))
             {
@@ -1592,12 +1602,10 @@ internal static class CardSkinControls
 
         selector.SetMeta(GroupMeta, group.Id);
         var options = SkinService.GetCardPriorityOptions(group.Id);
-        button.Text = string.Format(
+        CardTextLayout.Set(button, string.Format(
             ModLocalization.Get(ModText.CardSkinPriority),
-            options.Count(option => option.Enabled));
-        button.TooltipText = string.Empty;
-        presetButton.Text = ModLocalization.Get(ModText.CardPresets);
-        presetButton.TooltipText = string.Empty;
+            options.Count(option => option.Enabled)), 19);
+        CardTextLayout.Set(presetButton, ModLocalization.Get(ModText.CardPresets), 18);
         selector.Visible = true;
     }
 
@@ -1691,11 +1699,12 @@ internal static class CardSkinControls
         };
         title.AddThemeFontSizeOverride("font_size", 25);
         ModThemeRuntime.AccentText(title);
+        CardTextLayout.Bind(title, 25);
         content.AddChild(title);
 
         var createRow = new HBoxContainer
         {
-            CustomMinimumSize = new Vector2(890, 44),
+            CustomMinimumSize = new Vector2(0, 44),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
         createRow.AddThemeConstantOverride("separation", 10);
@@ -1703,8 +1712,9 @@ internal static class CardSkinControls
         var newName = new LineEdit
         {
             PlaceholderText = ModLocalization.Get(ModText.CardPresetName),
+            TooltipText = ModLocalization.Get(ModText.CardPresetName),
             MaxLength = SkinService.CardSkinPresetNameMaxLength,
-            CustomMinimumSize = new Vector2(600, 40),
+            CustomMinimumSize = new Vector2(360, 40),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
         ModThemeRuntime.Input(newName, 18);
@@ -1715,7 +1725,7 @@ internal static class CardSkinControls
             CustomMinimumSize = new Vector2(220, 40)
         };
         ContextualSkinControls.ApplyGameTheme(save);
-        save.AddThemeFontSizeOverride("font_size", 18);
+        CardTextLayout.Bind(save, 18);
         save.Pressed += () => QueuePresetChange(
             screen,
             selector,
@@ -1733,7 +1743,7 @@ internal static class CardSkinControls
             refreshCards: false);
         createRow.AddChild(save);
 
-        scroll.CustomMinimumSize = new Vector2(890, 360);
+        scroll.CustomMinimumSize = new Vector2(0, 300);
         scroll.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
         ScrollListRebuild.PlaceAfterHeader(scroll);
         var rows = new VBoxContainer
@@ -1751,10 +1761,11 @@ internal static class CardSkinControls
                 Text = ModLocalization.Get(ModText.NoCardPresets),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                CustomMinimumSize = new Vector2(860, 100),
+                CustomMinimumSize = new Vector2(0, 100),
                 MouseFilter = Control.MouseFilterEnum.Ignore
             };
             empty.AddThemeFontSizeOverride("font_size", 19);
+            CardTextLayout.Bind(empty, 19);
             empty.AddThemeColorOverride("font_color", new Color("b9adbd"));
             rows.AddChild(empty);
         }
@@ -1763,7 +1774,7 @@ internal static class CardSkinControls
         {
             var row = new HBoxContainer
             {
-                CustomMinimumSize = new Vector2(870, 46),
+                CustomMinimumSize = new Vector2(0, 46),
                 SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
             };
             row.AddThemeConstantOverride("separation", 8);
@@ -1787,7 +1798,7 @@ internal static class CardSkinControls
                 Text = preset.DisplayName,
                 Editable = !preset.IsBundlePreset,
                 MaxLength = preset.IsBundlePreset ? 0 : SkinService.CardSkinPresetNameMaxLength,
-                CustomMinimumSize = new Vector2(310, 38),
+                CustomMinimumSize = new Vector2(220, 38),
                 SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
             };
             ModThemeRuntime.Input(name, 18, preset.IsBundlePreset);
@@ -1839,7 +1850,7 @@ internal static class CardSkinControls
                 if (!deleteArmed)
                 {
                     deleteArmed = true;
-                    delete.Text = ModLocalization.Get(ModText.ConfirmDeleteCardPreset);
+                    CardTextLayout.Set(delete, ModLocalization.Get(ModText.ConfirmDeleteCardPreset), 17);
                     return;
                 }
 
@@ -1868,7 +1879,7 @@ internal static class CardSkinControls
             CustomMinimumSize = new Vector2(width, 38)
         };
         ContextualSkinControls.ApplyGameTheme(button);
-        button.AddThemeFontSizeOverride("font_size", 17);
+        CardTextLayout.Bind(button, 17);
         return button;
     }
 
@@ -2017,6 +2028,7 @@ internal static class CardSkinControls
         };
         title.AddThemeFontSizeOverride("font_size", 24);
         ModThemeRuntime.AccentText(title);
+        CardTextLayout.Bind(title, 24);
         content.AddChild(title);
 
         if (templateMode)
@@ -2031,13 +2043,14 @@ internal static class CardSkinControls
                 MouseFilter = Control.MouseFilterEnum.Ignore
             };
             summary.AddThemeFontSizeOverride("font_size", 16);
+            CardTextLayout.Bind(summary, 16);
             summary.AddThemeColorOverride(
                 "font_color",
                 string.IsNullOrWhiteSpace(statusText) ? new Color("afcdde") : new Color("f4d37a"));
             content.AddChild(summary);
         }
 
-        scroll.CustomMinimumSize = new Vector2(670, templateMode ? 310 : 350);
+        scroll.CustomMinimumSize = new Vector2(0, 260);
         scroll.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
         ScrollListRebuild.PlaceAfterHeader(scroll);
         var rows = new VBoxContainer
@@ -2051,7 +2064,7 @@ internal static class CardSkinControls
         {
             var row = new HBoxContainer
             {
-                CustomMinimumSize = new Vector2(650, 42),
+                CustomMinimumSize = new Vector2(0, 42),
                 SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
             };
             row.AddThemeConstantOverride("separation", 8);
@@ -2067,11 +2080,11 @@ internal static class CardSkinControls
             {
                 ButtonPressed = option.Enabled,
                 Text = ModLocalization.Get(ModText.EnabledForCategory),
-                CustomMinimumSize = new Vector2(88, 32),
+                CustomMinimumSize = new Vector2(145, 32),
                 TooltipText = ModLocalization.DisplayOptionName(option.Name)
             };
             ContextualSkinControls.ApplyGameTheme(enabled);
-            enabled.AddThemeFontSizeOverride("font_size", 17);
+            CardTextLayout.Bind(enabled, 17);
             enabled.AddThemeColorOverride("font_color", new Color("fff6e2"));
             enabled.AddThemeColorOverride("font_hover_color", Colors.White);
             enabled.Disabled = templateMode;
@@ -2086,13 +2099,12 @@ internal static class CardSkinControls
             var name = new Label
             {
                 Text = ModLocalization.DisplayOptionName(option.Name),
-                ClipText = true,
-                CustomMinimumSize = new Vector2(270, 36),
+                CustomMinimumSize = new Vector2(180, 36),
                 SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                 VerticalAlignment = VerticalAlignment.Center,
                 TooltipText = ModLocalization.DisplayOptionName(option.Name)
             };
-            name.AddThemeFontSizeOverride("font_size", 18);
+            CardTextLayout.Bind(name, 18);
             name.AddThemeColorOverride("font_color", new Color("fff6e2"));
             row.AddChild(name);
 
@@ -2104,7 +2116,7 @@ internal static class CardSkinControls
                 VerticalAlignment = VerticalAlignment.Center,
                 MouseFilter = Control.MouseFilterEnum.Ignore
             };
-            coverage.AddThemeFontSizeOverride("font_size", 16);
+            CardTextLayout.Bind(coverage, 16);
             coverage.AddThemeColorOverride("font_color", new Color("afcdde"));
             row.AddChild(coverage);
 
@@ -2147,10 +2159,10 @@ internal static class CardSkinControls
         {
             Text = templateMode ? "← " + categoryTitle : ModLocalization.BatchTemplateButton,
             TooltipText = ModLocalization.BatchTemplateHint,
-            CustomMinimumSize = new Vector2(150, 42)
+            CustomMinimumSize = new Vector2(190, 42)
         };
         ContextualSkinControls.ApplyGameTheme(mode);
-        mode.AddThemeFontSizeOverride("font_size", 17);
+        CardTextLayout.Bind(mode, 17);
         mode.Pressed += () =>
         {
             overlay.SetMeta(TemplateModeMeta, !templateMode);
@@ -2165,10 +2177,11 @@ internal static class CardSkinControls
                 Text = ModLocalization.CopyPriorityToFilteredButton(unlockedCount),
                 TooltipText = ModLocalization.BatchTemplateHint,
                 Disabled = unlockedCount == 0,
-                CustomMinimumSize = new Vector2(240, 42)
+                CustomMinimumSize = new Vector2(240, 42),
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
             };
             ContextualSkinControls.ApplyGameTheme(copy);
-            copy.AddThemeFontSizeOverride("font_size", 17);
+            CardTextLayout.Bind(copy, 17);
             copy.Pressed += () => QueueBatchCopyPriority(screen, selector, overlay, groupId);
             footer.AddChild(copy);
         }
@@ -2179,12 +2192,16 @@ internal static class CardSkinControls
             CustomMinimumSize = new Vector2(118, 42)
         };
         ContextualSkinControls.ApplyGameTheme(close);
-        close.AddThemeFontSizeOverride("font_size", 18);
+        CardTextLayout.Bind(close, 18);
         close.Pressed += () => overlay.Visible = false;
-        footer.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
         if (!templateMode)
-            footer.AddChild(SkinWorkshopEntry.CreatePriorityButton(screen, "cards", groupId,
-                () => BuildPriorityOverlay(screen, selector, overlay)));
+        {
+            footer.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+            var workshop = SkinWorkshopEntry.CreatePriorityButton(screen, "cards", groupId,
+                () => BuildPriorityOverlay(screen, selector, overlay));
+            CardTextLayout.Bind(workshop, 21);
+            footer.AddChild(workshop);
+        }
         footer.AddChild(close);
         content.AddChild(footer);
     }
@@ -3330,6 +3347,7 @@ internal static class CardInspectSkinControls
         };
         ContextualSkinControls.ApplyGameTheme(dropdown);
         dropdown.AddThemeFontSizeOverride("font_size", 20);
+        dropdown.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         var priorityOverlay = CreateIndividualPriorityOverlay(screen);
         var priorityButton = new Button
         {
@@ -3339,7 +3357,7 @@ internal static class CardInspectSkinControls
             Alignment = HorizontalAlignment.Center
         };
         ContextualSkinControls.ApplyGameTheme(priorityButton);
-        priorityButton.AddThemeFontSizeOverride("font_size", 18);
+        CardTextLayout.Bind(priorityButton, 18);
         priorityButton.Pressed += () => OpenIndividualPriorityOverlay(screen, priorityOverlay);
 
         var lockButton = new Button
@@ -3442,7 +3460,6 @@ internal static class CardInspectSkinControls
         ModLocalization.Bind(screen, () =>
         {
             dragHandle.TooltipText = ModLocalization.Get(ModText.CardSkinSelectorDragHint);
-            priorityButton.Text = ModLocalization.IndividualCardPriorityButton;
             Sync(screen);
         });
         dragHandle.TooltipText = ModLocalization.Get(ModText.CardSkinSelectorDragHint);
@@ -3546,7 +3563,6 @@ internal static class CardInspectSkinControls
         selector.SetMeta(UpdatingMeta, true);
         selector.RemoveMeta(OptionsCardMeta);
         dropdown.Clear();
-        dropdown.TooltipText = string.Empty;
         var selected = SkinService.GetCardOverrideSelection(card);
         var displayText = SelectionDisplayName(selected, card);
         if (SkinService.IsCardExternalSignatureDisabledByLib(card, cardNode))
@@ -3557,9 +3573,9 @@ internal static class CardInspectSkinControls
                     ? "（异画库已关闭）"
                     : " (SignatureLib Off)";
             displayText += suffix;
-            dropdown.TooltipText = displayText;
         }
 
+        dropdown.TooltipText = displayText;
         dropdown.AddItem(displayText);
         dropdown.SetItemMetadata(0, selected);
         dropdown.Select(0);
@@ -3577,7 +3593,7 @@ internal static class CardInspectSkinControls
         var priorityButton = selector.GetNodeOrNull<Button>(PriorityButtonName);
         if (priorityButton != null)
         {
-            priorityButton.Text = ModLocalization.IndividualCardPriorityButton;
+            CardTextLayout.Set(priorityButton, ModLocalization.IndividualCardPriorityButton, 18);
         }
 
         var lockButton = selector.GetNodeOrNull<Button>(LockButtonName);
@@ -3736,12 +3752,13 @@ internal static class CardInspectSkinControls
         };
         title.AddThemeFontSizeOverride("font_size", 24);
         ModThemeRuntime.AccentText(title);
+        CardTextLayout.Bind(title, 24);
         content.AddChild(title);
 
         var isLocked = SkinService.IsCardPriorityLocked(card);
         var lockRow = new HBoxContainer
         {
-            CustomMinimumSize = new Vector2(760, 38),
+            CustomMinimumSize = new Vector2(0, 38),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             Alignment = BoxContainer.AlignmentMode.Center
         };
@@ -3762,18 +3779,19 @@ internal static class CardInspectSkinControls
         var lockCheck = new CheckBox
         {
             ButtonPressed = isLocked,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             Text = ModLocalization.LockCardPriority,
             TooltipText = ModLocalization.LockCardPriorityTooltip
         };
         ContextualSkinControls.ApplyGameTheme(lockCheck);
-        lockCheck.AddThemeFontSizeOverride("font_size", 18);
+        CardTextLayout.Bind(lockCheck, 18);
         lockCheck.AddThemeColorOverride("font_color", isLocked ? new Color("ffde7a") : new Color("fff6e2"));
         lockCheck.AddThemeColorOverride("font_hover_color", Colors.White);
         lockCheck.Toggled += value => SetCurrentCardLock(screen, overlay, card, value);
         lockRow.AddChild(lockCheck);
         content.AddChild(lockRow);
 
-        scroll.CustomMinimumSize = new Vector2(760, 370);
+        scroll.CustomMinimumSize = new Vector2(0, 300);
         scroll.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
         ScrollListRebuild.PlaceAfterHeader(scroll);
         var rows = new VBoxContainer
@@ -3791,10 +3809,11 @@ internal static class CardInspectSkinControls
                 Text = ModLocalization.NoCardSkinsForCard,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                CustomMinimumSize = new Vector2(740, 120),
+                CustomMinimumSize = new Vector2(0, 120),
                 MouseFilter = Control.MouseFilterEnum.Ignore
             };
             empty.AddThemeFontSizeOverride("font_size", 19);
+            CardTextLayout.Bind(empty, 19);
             empty.AddThemeColorOverride("font_color", new Color("b9adbd"));
             rows.AddChild(empty);
         }
@@ -3803,7 +3822,7 @@ internal static class CardInspectSkinControls
         {
             var rowPanel = new PanelContainer
             {
-                CustomMinimumSize = new Vector2(740, 68),
+                CustomMinimumSize = new Vector2(0, 68),
                 SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
             };
             rowPanel.AddThemeStyleboxOverride(
@@ -3877,13 +3896,12 @@ internal static class CardInspectSkinControls
                 Text = option.IsCurrent
                     ? $"● {ModLocalization.DisplayOptionName(option.Name)} ({ModLocalization.PriorityActiveMarker})"
                     : ModLocalization.DisplayOptionName(option.Name),
-                ClipText = true,
                 CustomMinimumSize = new Vector2(340, 40),
                 SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                 VerticalAlignment = VerticalAlignment.Center,
                 TooltipText = ModLocalization.DisplayOptionName(option.Name)
             };
-            name.AddThemeFontSizeOverride("font_size", 18);
+            CardTextLayout.Bind(name, 18);
             name.AddThemeColorOverride(
                 "font_color",
                 option.IsCurrent
@@ -3930,10 +3948,10 @@ internal static class CardInspectSkinControls
         {
             Text = ModLocalization.ResetIndividualPriority,
             Disabled = !SkinService.HasIndividualCardPriority(card),
-            CustomMinimumSize = new Vector2(180, 42)
+            CustomMinimumSize = new Vector2(300, 42)
         };
         ContextualSkinControls.ApplyGameTheme(reset);
-        reset.AddThemeFontSizeOverride("font_size", 18);
+        CardTextLayout.Bind(reset, 18);
         reset.Pressed += () => QueueIndividualPriorityChange(
             screen,
             overlay,
@@ -3946,7 +3964,7 @@ internal static class CardInspectSkinControls
             CustomMinimumSize = new Vector2(150, 42)
         };
         ContextualSkinControls.ApplyGameTheme(close);
-        close.AddThemeFontSizeOverride("font_size", 18);
+        CardTextLayout.Bind(close, 18);
         close.Pressed += () =>
         {
             overlay.Visible = false;

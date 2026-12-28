@@ -125,11 +125,17 @@ internal static class HinaUiOstyRegressionTests
 
         // Both archived scenes have a 288-wide sidebar with 16px margins, and
         // the BackButton (including its shadow) spans x=[-40, 218], y=[H-354, H-205].
-        // The first two rows are 40px and 42px high, with the default 4px separation.
+        // The button row is followed by two 42px filter rows (availability and lock).
+        var fitButtons = methods.Count(method => method.DeclaringType == typeof(CardTextLayout) &&
+            method.Name == nameof(CardTextLayout.Bind));
+        var fitFilters = methods.Count(method => method.DeclaringType == typeof(CardTextLayout) &&
+            method.Name == nameof(CardTextLayout.FitFilter));
+        Require(fitButtons >= 2 && fitFilters >= 2,
+            "分类按钮和两个筛选框必须约束长文本宽度。");
         const float toolbarLeft = 16f;
         const float toolbarTop = 16f;
         const float toolbarRight = 288f - 16f;
-        const float toolbarBottom = toolbarTop + 40f + 4f + 42f;
+        const float toolbarBottom = toolbarTop + 40f + 2 * (4f + 42f);
         foreach (var (viewportWidth, viewportHeight) in new[] { (1920f, 1080f), (1280f, 720f) })
         {
             var overlapsBack = toolbarLeft < 218f && toolbarRight > -40f &&

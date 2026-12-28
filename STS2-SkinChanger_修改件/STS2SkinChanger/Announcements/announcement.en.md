@@ -8,6 +8,11 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ### 1.0.48 (2026-12-19)
 
+#### 1.0.48.4 test build
+
+- Long labels in Russian and other languages no longer push the card library sidebar off-screen.
+- Card priority, lock filters, batch copy and preset controls fit their available width. Hover over shortened labels to read the full text.
+
 #### 1.0.48.3 test build
 
 - Thanks to S1nnerfps for contributing per-card priority, previews, locking, filtering and batch copy in GitHub PR #3.
