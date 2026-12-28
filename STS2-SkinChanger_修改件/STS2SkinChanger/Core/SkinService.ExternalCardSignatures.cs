@@ -25,6 +25,8 @@ internal static partial class SkinService
     {
         WireExternalSignatureBridge();
         var cards = cardsOverride ?? TryGetAllModelDbCards();
+        if (cardsOverride == null && SignatureCardPresentation.IsActive)
+            SignatureCardPresentation.RegisterPairedSignatures();
         var snapshot = SignatureCardPresentation.IsActive
             ? SignatureCardPresentation.CaptureCatalogSnapshot(cards)
             : [];
@@ -156,7 +158,7 @@ internal static partial class SkinService
             lookup.PackageIdByRawId.TryGetValue(externalStatus.CurrentRawId, out currentPackageId);
         }
 
-        return SignatureCardPresentation.EvaluateArbitration(
+        var decision = SignatureCardPresentation.EvaluateArbitration(
             effectiveIndividual,
             optionId => lookup.OptionsById.ContainsKey(optionId),
             optionId => SignatureCardPresentation.IsExternalSignaturePackageOptionId(optionId)
@@ -171,6 +173,13 @@ internal static partial class SkinService
             externalStatus.HasCurrent,
             externalStatus.CurrentRawId,
             currentPackageId);
+        // Keep the normal option's identity for priorities, presets and unchecked
+        // portraits. Project just its own registered full art while the box is on.
+        if (decision.Mode == CardSignatureMode.NormalCardPack && externalStatus.Enabled &&
+            lookup.OptionsById.TryGetValue(decision.EffectiveOptionId, out var winner) &&
+            winner.Option.PairedSignature is { } pair && pair.Registered.Contains(card.Id.Entry))
+            return decision with { Mode = CardSignatureMode.SelectedExternalSignature, SelectedExternalRawId = pair.Id };
+        return decision;
     }
 
     private static void MigrateCardAllOriginalIntentLocked()

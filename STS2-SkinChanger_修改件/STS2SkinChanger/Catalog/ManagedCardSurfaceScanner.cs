@@ -159,7 +159,7 @@ internal static partial class ManagedCardPresentationScanner
     }
 
     private sealed record SurfaceInstruction(OpCode Op, int? Integer, float? Float, string? Member,
-        int Offset, int? BranchTarget);
+        int Offset, int? BranchTarget, string? Literal);
     private static List<SurfaceInstruction> ReadSurfaceInstructions(MetadataReader reader, byte[] il)
     {
         var result = new List<SurfaceInstruction>();
@@ -175,13 +175,16 @@ internal static partial class ManagedCardPresentationScanner
                 ? op.Value - OpCodes.Ldc_I4_0.Value : op == OpCodes.Ldc_I4 ? BitConverter.ToInt32(il, offset)
                 : op == OpCodes.Ldc_I4_S ? (sbyte)il[offset] : null;
             float? number = op == OpCodes.Ldc_R4 ? BitConverter.ToSingle(il, offset) : null;
-            string? member = op.OperandType == OperandType.InlineMethod
+            string? member = op.OperandType is OperandType.InlineMethod or OperandType.InlineField
                 ? ResolveMemberName(reader, MetadataTokens.EntityHandle(BitConverter.ToInt32(il, offset)))
                 : op.OperandType == OperandType.InlineType
                     ? ResolveTypeName(reader, MetadataTokens.EntityHandle(BitConverter.ToInt32(il, offset))) : null;
             int? branch = op.OperandType == OperandType.ShortInlineBrTarget ? offset + size + (sbyte)il[offset] :
                 op.OperandType == OperandType.InlineBrTarget ? offset + size + BitConverter.ToInt32(il, offset) : null;
-            if (op != OpCodes.Nop) result.Add(new(op, integer, number, member, start, branch));
+            var literal = op == OpCodes.Ldstr
+                ? reader.GetUserString(MetadataTokens.UserStringHandle(BitConverter.ToInt32(il, offset) & 0xffffff))
+                : null;
+            if (op != OpCodes.Nop) result.Add(new(op, integer, number, member, start, branch, literal));
             offset += size;
         }
         return result;

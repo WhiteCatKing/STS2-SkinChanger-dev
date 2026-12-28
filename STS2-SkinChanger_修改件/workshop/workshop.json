@@ -4,7 +4,7 @@
   "title": "Skin Changer",
   "statementHeading": "Statement",
   "version": "1.0.48",
-  "internalTestVersion": "1.0.48.1",
+  "internalTestVersion": "1.0.48.2",
   "featureUpdate": "[h2]1.0.48[/h2]\nFixed a crash when selecting Random Character. The reveal now shows the selected skin, and portraits refresh when returning to character select. See Change Notes for the full list.",
   "cardPriorityUpdate": "",
   "multiplayerUpdate": "",

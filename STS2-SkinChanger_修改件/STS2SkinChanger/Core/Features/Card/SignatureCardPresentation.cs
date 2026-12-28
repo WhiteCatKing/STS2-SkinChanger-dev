@@ -75,7 +75,7 @@ internal readonly record struct NodePreviewOverride(string CardId, string Option
 /// Keeps author files and external save data untouched while enforcing Skin Changer precedence
 /// and per-node projection scopes.
 /// </summary>
-internal static class SignatureCardPresentation
+internal static partial class SignatureCardPresentation
 {
     public const string ExternalOptionIdPrefix = "extsig:";
     public const string ExternalPackageOptionIdPrefix = "extsigpack:";
@@ -453,6 +453,7 @@ internal static class SignatureCardPresentation
             LoggedMissingCardResources.Clear();
             LoggedCardRuntimeFailures.Clear();
             LateRegisteredAssemblies.Clear();
+            PairedInfos.Clear();
         }
 
         _scopeStack?.Clear();
@@ -517,6 +518,8 @@ internal static class SignatureCardPresentation
 
             foreach (var info in infos)
             {
+                // The ordinary option already represents this pack in the selector.
+                if (PairedInfos.TryGetValue(info, out _)) continue;
                 var rawId = ReadInfoId(contract, info);
                 if (string.IsNullOrWhiteSpace(rawId))
                 {
@@ -1776,6 +1779,9 @@ internal static class SignatureCardPresentation
                     });
             }
 
+            // The library restores per-card settings only for signatures registered by
+            // this point. A late binding still gets a chance during catalog sync.
+            TryPatchPairedRegistration(harmony, contract);
             _harmony = harmony;
             return true;
         }

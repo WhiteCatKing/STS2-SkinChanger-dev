@@ -8148,6 +8148,8 @@ internal sealed partial class SkinCatalog : IDisposable
             var exposeVariants = splitVariants ||
                                  (optionVariants[0].Key.Length > 0 && originalVariantKeys.Length > 1);
             var optionCount = optionVariants.Length + exportedPortraits.Modes.Count;
+            var pairedSignature = optionCount == 1
+                ? ManagedCardPresentationScanner.ScanPairedSignature(index) : null;
             var unnamedOptionOrdinal = 0;
             foreach (var variant in optionVariants)
             {
@@ -8191,6 +8193,7 @@ internal sealed partial class SkinCatalog : IDisposable
                             pair => pair.Value,
                             StringComparer.OrdinalIgnoreCase))
                 {
+                    PairedSignature = pairedSignature,
                     CardSurfaces = exportedSurface == null ? new Dictionary<string, CardSurfaceDefinition>() :
                         exportedPortraits.Normal.Keys.Concat(exportedPortraits.Ancient.Keys)
                             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -11085,6 +11088,7 @@ internal sealed record CardSkinOption(
     IReadOnlyDictionary<string, CardPresentationDefinition>? Presentations = null)
 {
     public StatefulCardArtContract? StatefulArt { get; init; }
+    public PairedCardSignature? PairedSignature { get; init; }
     public IReadOnlyDictionary<string, CardSurfaceDefinition> CardSurfaces { get; init; } =
         new Dictionary<string, CardSurfaceDefinition>(StringComparer.OrdinalIgnoreCase);
     public IReadOnlyDictionary<string, ResourceAsset> Assets { get; init; } =
@@ -11159,6 +11163,7 @@ internal sealed record CardSkinOption(
             ExternalSignaturePackageId = ExternalSignaturePackageId ?? other.ExternalSignaturePackageId,
             ExternalSignatureModelNames = externalModelNames,
             CardSurfaces = surfaces,
+            PairedSignature = PairedSignature ?? other.PairedSignature,
             ProviderRootPath = ProviderRootPath ?? other.ProviderRootPath,
             ProviderId = ProviderId ?? other.ProviderId,
             StatefulArt = StatefulArt ?? other.StatefulArt

@@ -188,7 +188,7 @@ internal static partial class CardPoolOwnershipTests
         }
     }
 
-    private static byte[] TestTexture(byte marker)
+    internal static byte[] TestTexture(byte marker)
     {
         var bytes = new byte[52];
         "GST2"u8.CopyTo(bytes);

@@ -8,8 +8,9 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ### 1.0.48 (2026-12-19)
 
-#### 1.0.48.1 test build fix
+#### 1.0.48.2 test build fixes
 
+- For packs with matching portraits and signature art, enable signatures to show the pack’s full artwork. Turn them off to keep its regular portrait.
 - Mad Science now shows the artwork provided for its card type and chosen effect. Some packs previously showed the original artwork instead.
 
 #### Added

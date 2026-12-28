@@ -484,6 +484,13 @@ if (args.Length == 1 && args[0] == "--test-card-portrait-session")
     return;
 }
 
+if (args is ["--audit-paired-signature", var pairedGame, var pairedPck])
+{
+    try { SignatureCardCompatTests.TestPairedCardSignature(pairedGame, pairedPck); }
+    catch (Exception ex) { Console.Error.WriteLine(ex); System.Environment.ExitCode = 1; }
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--test-signature-card-compat")
 {
     SignatureCardCompatTests.Run();

@@ -15,7 +15,7 @@ using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
-public static class SignatureCardCompatTests
+public static partial class SignatureCardCompatTests
 {
     private static readonly Assembly Mod = typeof(Entry).Assembly;
     private static readonly Type ServiceType = Mod.GetType("STS2SkinChanger.Core.SkinService", true)!;
@@ -56,6 +56,7 @@ public static class SignatureCardCompatTests
             TestArbitrationMatrixAndMigration();
             TestDiscoveryDeferredSyncAndDegrade();
             TestAuthorHookChainAndBaselineCleanup();
+            TestPairedCardSignature();
             TestNodeIsolationInspectPreviewAndZeroLibWrites();
             TestUnreadyCreationAndPostfixRaceOrdering();
             TestSingleCardDrawFailureLibraryFirstOrder();
@@ -2066,6 +2067,7 @@ public static class SignatureCardCompatTests
 
         public class FakeSignatureInfo
         {
+            public Vector2 Scale;
             public string Id = string.Empty;
             public Func<string>? Name;
             public Func<string>? Description;
@@ -2083,6 +2085,8 @@ public static class SignatureCardCompatTests
 
         public static class FakeSignatureManager
         {
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public static void LoadSignatureSetting() { }
             public static readonly Dictionary<ModelId, List<FakeSignatureInfo>> SignatureInfos = [];
             public static readonly Dictionary<ModelId, FakeSignatureInfo> CurrentSignature = [];
             public static readonly Dictionary<ModelId, bool> SignatureEnable = [];
