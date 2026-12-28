@@ -365,6 +365,8 @@ public static partial class SignatureCardCompatTests
                 typeof(FakeSignatureLib.FakeSignatureImgNode)
             ]), "统一仲裁测试绑定失败。");
 
+        Require(SignatureCardPresentation.GetPriorityPreviewPath(silentCard, idUpper) == "res://sig_silent/n.png",
+            "单卡缩略图应读取实际异画的图片路径。");
         var unifiedDecision = SkinService.ResolveCardVisualDecision(silentCard);
         var resolvedSel = SkinService.GetEffectiveCardSelection(silentCard);
         var badgeSources = SkinService.GetCardSkinSources(silentCard);
@@ -1276,6 +1278,22 @@ public static partial class SignatureCardCompatTests
                     cfg.CardSkinPriorities["silent"].Where(e => SignatureCardPresentation.IsExternalSignaturePackageOptionId(e.OptionId)).All(e => e.Enabled),
                 "首次出现的异画包必须整批置顶并默认启用，且不得排在首槽缺席普通包之后。");
 
+            // With SignatureLib active the same order must reach package arbitration and the dropdown.
+            Require(SkinService.MoveIndividualCardPriority(card1, "silent_normal", -10) &&
+                    SkinService.GetEffectiveCardSelection(card1) == "silent_normal" &&
+                    SkinService.GetCardSkinSources(card1).First().OptionId == "silent_normal",
+                "普通包升到单卡首位后，异画库仲裁与图鉴来源必须同时服从排序。");
+            Require(SkinService.MoveIndividualCardPriority(card1, pkg25D, -10) &&
+                    SkinService.ResolveCardVisualDecision(card1).SourcePackageId == pkg25D &&
+                    SkinService.GetPriorityPreviewId(card1, pkg25D) == SignatureCardPresentation.EncodeOptionId("25DSig") &&
+                    SkinService.GetCardOptionsForDisplay(card1).Options.First().Id == SignatureCardPresentation.EncodeOptionId("25DSig"),
+                "单卡按异画包排序，预览与下拉框必须解析成实际的异画 ID。");
+            Require(SkinService.SetCardPriorityEnabled("silent", pkg25D, false) &&
+                    SkinService.GetEffectiveCardSelection(card1) == "silent_normal" &&
+                    SkinService.SetCardPriorityEnabled("silent", pkg25D, true),
+                "全局关闭异画包后应立即顺延到单卡下一项。");
+            Require(SkinService.ResetIndividualCardPriority(card1), "重置单卡异画排序失败。");
+
             // 2. (b) Migration on Cloud pattern (87/8 split) + legacy disabled external-only does NOT trigger ExplicitAllOriginal!
             var legacyDaLeiId = SignatureCardPresentation.EncodeOptionId("DaLeiSig");
             var legacy25DId = SignatureCardPresentation.EncodeOptionId("25DSig");
@@ -1442,6 +1460,8 @@ public static partial class SignatureCardCompatTests
         SkinService.MoveCardPriority("defect", "normal:pack2", -1);
         Require(SkinService.GetEffectiveCardSelection(strike) == "normal:pack2",
             "无异画库时重排普通卡面包优先级必须生效。");
+
+        TestIndividualPriorityRoundTrip(scope, strike, zap);
 
         // Disable both -> explicit vanilla; reorder disabled normal packs -> stays vanilla.
         SkinService.SetCardPriorityEnabled("defect", "normal:pack2", false);

@@ -118,6 +118,11 @@ internal static partial class CardPoolOwnershipTests
                     Set(type, rider);
                     config.Selections.Remove(item);
                     Check(shared, expected);
+                    config.IndividualCardSkinPriorities[item] = [new("Branches", true), new(shared, true)];
+                    Check("Branches", $"res://Branches/art_{index}.png");
+                    config.IndividualCardSkinPriorities[item].Reverse();
+                    Check(shared, expected);
+                    config.IndividualCardSkinPriorities.Remove(item);
                     config.Selections[item] = "Branches";
                     Check("Branches", $"res://Branches/art_{index++}.png", true);
                 }

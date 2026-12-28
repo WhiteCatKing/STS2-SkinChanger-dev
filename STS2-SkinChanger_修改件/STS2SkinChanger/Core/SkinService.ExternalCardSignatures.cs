@@ -142,7 +142,7 @@ internal static partial class SkinService
         var priorityInputs = lookup.PriorityGroups
             .Select(group =>
             {
-                var groupEntries = GetCardPriorityEntriesInternal(group);
+                var groupEntries = GetOrderedCardEntriesLocked(key, group);
                 return new CardPriorityCategoryInput(
                     group.Id,
                     groupEntries,

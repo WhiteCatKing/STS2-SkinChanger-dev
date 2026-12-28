@@ -8,6 +8,12 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ### 1.0.48 (2026-12-19)
 
+#### 1.0.48.3 test build
+
+- Thanks to S1nnerfps for contributing per-card priority, previews, locking, filtering and batch copy in GitHub PR #3.
+- Open Priority in card details to preview and reorder sources. Lock cards to exclude them from batch copies.
+- Category ordering and switches still apply. Batch copy edits a separate template and applies it only to filtered, unlocked cards in the category. Manual picks are preserved.
+
 #### 1.0.48.2 test build fixes
 
 - For packs with matching portraits and signature art, enable signatures to show the pack’s full artwork. Turn them off to keep its regular portrait.

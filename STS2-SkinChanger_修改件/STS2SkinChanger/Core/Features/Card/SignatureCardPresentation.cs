@@ -1345,6 +1345,14 @@ internal static partial class SignatureCardPresentation
         }
     }
 
+    internal static string? GetPriorityPreviewPath(CardModel card, string optionId)
+    {
+        if (!TryDecodeOptionId(optionId, out var rawId) || GetActiveContract() is not { } contract)
+            return null;
+        var info = FindSignatureInfoObject(contract, card, rawId);
+        return info == null ? null : contract.ReadInfoImg(info);
+    }
+
     private static object? FindSignatureInfoObject(SignatureLibContract contract, CardModel card, string rawId)
     {
         try

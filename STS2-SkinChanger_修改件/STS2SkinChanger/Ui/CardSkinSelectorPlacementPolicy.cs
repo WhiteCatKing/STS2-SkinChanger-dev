@@ -4,7 +4,7 @@ internal readonly record struct NormalizedControlPosition(float X, float Y);
 
 internal static class CardSkinSelectorPlacementPolicy
 {
-    public const float SelectorWidth = 336f;
+    public const float SelectorWidth = 480f;
     public const float SelectorHeight = 48f;
     public const float ReferenceViewportHeight = 1200f;
 
