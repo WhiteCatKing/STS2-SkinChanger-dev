@@ -112,7 +112,7 @@ internal static class ManagedCardPortraitReplacementScanner
             FileMode.Open,
             FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
-        using var peReader = new PEReader(stream, PEStreamOptions.PrefetchEntireImage);
+        using var peReader = new PEReader(stream, MobileAssemblyScan.Options(stream));
         var portraits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (!peReader.HasMetadata)
         {

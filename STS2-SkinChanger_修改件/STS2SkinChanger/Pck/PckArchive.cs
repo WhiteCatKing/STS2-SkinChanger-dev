@@ -8,6 +8,8 @@ internal sealed class PckArchive : IDisposable
 {
     // Runtime storage supplies the shared budget. Standalone PCK tools keep their own output paths.
     internal static Action<string, long, Action>? WriteOutput { get; set; }
+    internal static bool ReuseCopyBuffer { get; set; }
+    internal static Action<long>? BeforeLargeRead { get; set; }
     private const uint HeaderMagic = 0x43504447;
     private const uint DirectoryEncrypted = 1;
     private const uint RelativeFileBase = 2;
@@ -180,6 +182,10 @@ internal sealed class PckArchive : IDisposable
         HashSet<string>? removedPaths,
         bool alignRawPath = false)
     {
+        // Mobile imports can contain tens of thousands of paths. Reuse a short scratch
+        // buffer and snapshot the length once on the same read-only file handle.
+        var scratch = ReuseCopyBuffer && fileCount > 0 ? new byte[512] : null;
+        var length = scratch != null ? stream.Length : (long?)null;
         var entries = new Dictionary<string, PckEntry>(checked((int)fileCount), StringComparer.OrdinalIgnoreCase);
         for (var i = 0U; i < fileCount; i++)
         {
@@ -189,10 +195,17 @@ internal sealed class PckArchive : IDisposable
                 throw new InvalidDataException($"{path} 的 PCK 路径长度异常。");
             }
 
-            var rawPath = reader.ReadBytes(checked((int)pathLength));
-            if (rawPath.Length != (int)pathLength)
+            Span<byte> rawPath;
+            if (scratch != null && pathLength <= scratch.Length)
             {
-                throw new InvalidDataException($"{path} 的 PCK 目录在读取路径时被截断。");
+                rawPath = scratch.AsSpan(0, (int)pathLength);
+                stream.ReadExactly(rawPath);
+            }
+            else
+            {
+                rawPath = reader.ReadBytes((int)pathLength);
+                if (rawPath.Length != pathLength)
+                    throw new InvalidDataException($"{path} 的 PCK 目录在读取路径时被截断。");
             }
 
             if (alignRawPath)
@@ -203,7 +216,9 @@ internal sealed class PckArchive : IDisposable
                         throw new InvalidDataException($"{path} 的 PCK 路径填充无效。");
             }
 
-            var resourcePath = Encoding.UTF8.GetString(rawPath).TrimEnd('\0');
+            var resourcePath = scratch == null
+                ? Encoding.UTF8.GetString(rawPath).TrimEnd('\0')
+                : Encoding.UTF8.GetString(rawPath.TrimEnd((byte)0));
             if (string.IsNullOrWhiteSpace(resourcePath) ||
                 resourcePath.Any(character => char.IsControl(character)))
             {
@@ -237,7 +252,7 @@ internal sealed class PckArchive : IDisposable
 
             var absoluteOffset = checked(fileBase + offset);
             var fileEnd = checked(absoluteOffset + size);
-            if (fileEnd > (ulong)stream.Length)
+            if (fileEnd > (ulong)(length ?? stream.Length))
             {
                 throw new InvalidDataException($"{path} 中的资源 {resourcePath} 超出文件范围。");
             }
@@ -265,6 +280,7 @@ internal sealed class PckArchive : IDisposable
             throw new InvalidDataException($"资源 {normalizedPath} 过大，无法载入内存。");
         }
 
+        if (entry.Size >= 8 * 1024 * 1024) BeforeLargeRead?.Invoke((long)entry.Size);
         var bytes = new byte[checked((int)entry.Size)];
         lock (_stream)
         {
@@ -313,17 +329,27 @@ internal sealed class PckArchive : IDisposable
         {
             _stream.Position = checked((long)entry.Offset);
             var remaining = entry.Size;
-            var buffer = new byte[128 * 1024];
-            while (remaining > 0)
+            // A large overlay may copy thousands of small entries. On mobile reuse one
+            // bounded scratch buffer instead of allocating a large object for each entry.
+            var pooled = ReuseCopyBuffer;
+            var buffer = pooled ? ArrayPool<byte>.Shared.Rent(64 * 1024) : new byte[128 * 1024];
+            try
             {
-                var read = _stream.Read(buffer, 0, checked((int)Math.Min((ulong)buffer.Length, remaining)));
-                if (read == 0)
+                while (remaining > 0)
                 {
-                    throw new EndOfStreamException($"读取 {resourcePath} 时意外到达 PCK 末尾。");
-                }
+                    var read = _stream.Read(buffer, 0, checked((int)Math.Min((ulong)buffer.Length, remaining)));
+                    if (read == 0)
+                    {
+                        throw new EndOfStreamException($"读取 {resourcePath} 时意外到达 PCK 末尾。");
+                    }
 
-                destination.Write(buffer, 0, read);
-                remaining -= checked((ulong)read);
+                    destination.Write(buffer, 0, read);
+                    remaining -= checked((ulong)read);
+                }
+            }
+            finally
+            {
+                if (pooled) ArrayPool<byte>.Shared.Return(buffer);
             }
         }
     }

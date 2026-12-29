@@ -93,7 +93,7 @@ internal static class FrameworkSkinContractScanner
             FileMode.Open,
             FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
-        using var peReader = new PEReader(stream, PEStreamOptions.PrefetchEntireImage);
+        using var peReader = new PEReader(stream, MobileAssemblyScan.Options(stream));
         if (!peReader.HasMetadata)
         {
             return [];
@@ -112,6 +112,8 @@ internal static class FrameworkSkinContractScanner
         foreach (var typeHandle in reader.TypeDefinitions)
         {
             var type = reader.GetTypeDefinition(typeHandle);
+            // Only a TypeSpec can supply the closed generic argument required below.
+            if (MobileAssemblyScan.Enabled && type.BaseType.Kind != HandleKind.TypeSpecification) continue;
             var typeName = GetTypeDefinitionFullName(reader, typeHandle);
             var baseType = DecodeType(reader, type.BaseType, typeProvider);
             if (baseType == null || baseType.GenericArguments.Count != 1)
@@ -120,6 +122,8 @@ internal static class FrameworkSkinContractScanner
             }
 
             var capability = TrimGenericArity(baseType.SimpleName);
+            if (MobileAssemblyScan.Enabled && capability is not ("CharacterSkin" or "OrbSkin" or "RelicSkin"))
+                continue;
             var targetModelName = TrimGenericArity(baseType.GenericArguments[0].SimpleName);
             var scalarResources = new Dictionary<string, string>(StringComparer.Ordinal);
             var listResources = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);

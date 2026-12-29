@@ -8,7 +8,8 @@ namespace STS2SkinChanger.Core;
 internal static partial class SkinService
 {
     private static readonly RuntimeBundleResidency<RuntimeResourceBundleState> StageRuntimeBundles =
-        new(RuntimeLoadSafety.StageBundleBudget, RuntimeLoadSafety.StageBundleLimit);
+        new(MobileRuntime.Enabled ? MobileRuntime.StageBudget : RuntimeLoadSafety.StageBundleBudget,
+            RuntimeLoadSafety.StageBundleLimit);
     private static readonly CardSourceCheckCache StageSourceChecks =
         new(static source => source.IsCurrent(), static () => System.Environment.TickCount64);
     private static readonly ConditionalWeakTable<Node, StageDisplayHold> StageDisplayHolds = new();

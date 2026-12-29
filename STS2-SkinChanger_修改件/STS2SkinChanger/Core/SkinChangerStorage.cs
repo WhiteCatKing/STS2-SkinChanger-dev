@@ -21,6 +21,10 @@ internal sealed class SkinChangerStorage : IDisposable
     public List<string> Warnings { get; } = [];
 
     public SkinChangerStorage(string userDirectory, string tempDirectory, string sessionId)
+        : this(userDirectory, tempDirectory, sessionId, null) { }
+
+    internal SkinChangerStorage(string userDirectory, string tempDirectory, string sessionId,
+        Func<string, long?>? availableBytes)
     {
         if (sessionId.Length == 0 || sessionId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
             throw new ArgumentException("Invalid cache session id.", nameof(sessionId));
@@ -31,7 +35,7 @@ internal sealed class SkinChangerStorage : IDisposable
         PckBudget = new CacheWriteBudget([
             Path.Combine(RootDirectory, "cache"),
             Path.Combine(RootDirectory, "overlay-cache")
-        ], currentSession: CacheDirectory);
+        ], currentSession: CacheDirectory, availableBytes: availableBytes);
     }
 
     public void MigrateConfiguration()

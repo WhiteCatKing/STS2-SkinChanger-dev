@@ -17,7 +17,7 @@ public static class Entry
     // Four-part versions are kept out of the game's manifest version field because older
     // loaders only accept three-part SemanticVersion values. This marker is embedded in the
     // assembly and printed at startup so an internal deployment can be identified unambiguously.
-    public const string InternalTestVersion = "1.0.48.4";
+    public const string InternalTestVersion = "1.0.49.0";
 
     public static bool IsSelfModId(string? modId) =>
         modId != null &&
@@ -26,6 +26,7 @@ public static class Entry
 
     public static void Initialize()
     {
+        MobileRuntime.Initialize();
         MlmLauncherUiCompat.Install();
         MlmEarlyLoadOrderGuard.Check();
         var assembly = typeof(Entry).Assembly;
@@ -40,6 +41,7 @@ public static class Entry
         CrashDiagnostics.Start();
         StartupWatchdog.Stage("路径与依赖就绪");
         FrameworkCompatibilityLayer.Initialize();
+        if (MobileRuntime.Enabled) StartupWatchdog.Stage("移动端皮肤提供者探测");
         ManagedSkinModLoader.Initialize();
         // 与框架类 Mod（RitsuLib、BaseLib 等）共存时，单个补丁类的目标类型可能因加载
         // 竞争解析失败。PatchAll 一处失败即中断且只能整体回滚，会把单类问题放大成整个
@@ -72,6 +74,7 @@ public static class Entry
         // those patches target runtime types discovered by reflection rather than [HarmonyPatch]
         // classes.
         EmperorCrabCompat.Install(harmony);
+        if (MobileRuntime.Enabled) MobileOrbs.Install(harmony);
         // "Custom Skeleton Loader" (Nexus 505) and a selected skin both own the same creature;
         // when this client shows a skin for a group, the loader keeps its hands off it.
         CustomSkeletonLoaderCompat.Install(harmony);
@@ -95,7 +98,9 @@ public static class Entry
             if (Engine.GetMainLoop() is SceneTree tree)
             {
                 tree.CreateTimer(25).Timeout += BackgroundSkinService.RunSelfCheck;
-                DebugSnapshot.EnsureInstalled();
+                if (MobileRuntime.Enabled)
+                    DeferredDispatch.CallDeferred("Mobile.InstallObserver", "global", SkinLoadingInputObserver.Install);
+                else DebugSnapshot.EnsureInstalled();
                 Ui.CacheWriteNotice.Install(tree);
             }
         }

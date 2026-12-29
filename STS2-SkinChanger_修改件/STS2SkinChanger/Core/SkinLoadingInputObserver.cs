@@ -13,6 +13,11 @@ internal partial class SkinLoadingInputObserver : Node
         _ => false
     };
     public override void _Input(InputEvent input) { if (CountsAsAction(input)) CharacterPackPrefetch.NoteAction(); }
+    public override void _Notification(int what)
+    {
+        if (what == NotificationOsMemoryWarning && MobileRuntime.Enabled) MobileRuntime.OnMemoryWarning();
+    }
+
     internal static void Install()
     {
         if (Engine.GetMainLoop() is SceneTree tree && tree.Root.GetNodeOrNull<Node>("SCSkinIdleInput") == null)

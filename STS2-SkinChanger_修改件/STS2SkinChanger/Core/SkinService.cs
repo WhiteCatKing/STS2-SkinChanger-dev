@@ -1180,10 +1180,7 @@ internal static partial class SkinService
                 if (trimmed.RemovedSessions > 0)
                     ModLog.Info($"皮肤缓存超出 16 GB 预算，已删除 {trimmed.RemovedSessions} 个旧会话（{trimmed.RemovedBytes / (1024 * 1024)} MB），剩余约 {trimmed.RemainingBytes / (1024 * 1024)} MB。");
                 foreach (var error in trimmed.Errors) ModLog.Warn("皮肤缓存预算清理失败：" + error);
-                var gamePckPath = GamePackLocator.Resolve(
-                    OS.GetExecutablePath(),
-                    GameCommandLine.Arguments(),
-                    message => ModLog.Warn("定位游戏主资源包：" + message));
+                var gamePckPath = GameCommandLine.ResolvePack();
                 ModLog.Info($"已定位游戏主资源包：{gamePckPath}");
                 var loadedMods = ManagedSkinModLoader.GetCatalogMods()
                     .Where(mod => mod.manifest is { id: not null })
@@ -1209,7 +1206,13 @@ internal static partial class SkinService
                 StandaloneMapMarkers.RegisterLoaded(mods);
                 mods = mods.Where(mod => !StandaloneMapMarkers.TryDescribe(mod, out _)).ToArray();
                 CaptureCharacterIds(loadedMods, mods);
+                if (MobileRuntime.Enabled) StartupWatchdog.Stage("移动端建立外观目录");
                 Catalog = SkinCatalog.BuildWithGlobalWriteAudit(gamePckPath, mods);
+                if (MobileRuntime.Enabled)
+                {
+                    MobileRuntime.ReleaseStartupRemaps();
+                    StartupWatchdog.Stage("移动端首次应用外观");
+                }
                 // 外观覆盖包的跨会话缓存：材质戳 = 游戏主包 + 每个皮肤包的大小/修改时间。
                 // 任何一方更新都会让它变化，从而整目录作废——这是"缓存不会挂到旧皮肤"的保证。
                 OverlayCacheStore.BeginSession(OverlayCacheStore.ComputeStamp(
@@ -1242,6 +1245,7 @@ internal static partial class SkinService
             {
                 Catalog?.Dispose();
                 Catalog = null;
+                if (MobileRuntime.Enabled) MobileRuntime.ReleaseStartupRemaps();
                 LastError = exception.ToString();
                 ModLog.Error("初始化失败：" + exception);
             }
@@ -1780,12 +1784,14 @@ internal static partial class SkinService
         IReadOnlyCollection<string> resourcePackPaths,
         Action<double>? reportProgress = null,
         CancellationToken cancellationToken = default) =>
-        CharacterPackPrefetch.WarmAsync(resourcePackPaths, cancellationToken, reportProgress);
+        MobileRuntime.Enabled ? Task.CompletedTask :
+            CharacterPackPrefetch.WarmAsync(resourcePackPaths, cancellationToken, reportProgress);
     private static void ScheduleRuntimeProviderPackWarm(
         SkinCatalog catalog,
         IEnumerable<string> activeProviders,
         string reason)
     {
+        if (MobileRuntime.Enabled) return;
         var generation = ++_runtimePackWarmGeneration;
         var paths = new List<string>();
         foreach (var path in activeProviders
@@ -3809,6 +3815,8 @@ internal static partial class SkinService
 
     public static void PreloadCardPortraits(IEnumerable<CardModel> cards)
     {
+        // Mobile resolves the requested portrait via the normal getter, never the entire tab.
+        if (MobileRuntime.Enabled) return;
         lock (Sync)
         {
             var started = Stopwatch.GetTimestamp();
@@ -4220,7 +4228,7 @@ internal static partial class SkinService
         lock (Sync)
             return CardPortraitMetrics.TakeSummary(scene, detail, textureBytes, managedBytes) +
                 $" reuse_hits={PrivateCardPortraits.Hits} reuse_evictions={PrivateCardPortraits.Evictions}" +
-                $" reuse_bytes={PrivateCardPortraits.EstimatedBytes} reuse_budget={PrivateCardBudget}" +
+                $" reuse_bytes={PrivateCardPortraits.EstimatedBytes} reuse_budget={PrivateCardPortraits.Budget}" +
                 $" other_card_bytes={SessionCardPortraits.EstimatedBytes}";
     }
 
@@ -4711,6 +4719,7 @@ internal static partial class SkinService
             throw new InvalidOperationException($"独立卡牌图片为空：{imagePath}");
         }
 
+        if (MobileRuntime.Enabled) MobileRuntime.CheckRaster(bytes, imagePath);
         var image = new Image();
         Error error;
         var attempted = true;
@@ -4822,6 +4831,8 @@ internal static partial class SkinService
             {
                 throw new InvalidOperationException("独立卡牌资源包没有产生新的可挂载文件。");
             }
+            if (MobileRuntime.Enabled)
+                MobileRuntime.RequireMemory(RuntimeLoadSafety.EstimateOverlayTextureBytes(newFiles));
             var overlayPath = System.IO.Path.Combine(
                 SkinChangerPaths.CacheDirectory,
                 $"sts2_skin_overlay_{_sessionId}_{generation:D3}_card_{sourceName}.pck");
@@ -6826,7 +6837,9 @@ internal static partial class SkinService
 
     private static Image LoadRuntimeImage(string imagePath)
     {
+        if (MobileRuntime.Enabled) MobileRuntime.RequireMemory(new FileInfo(imagePath).Length);
         var bytes = File.ReadAllBytes(imagePath);
+        if (MobileRuntime.Enabled) MobileRuntime.CheckRaster(bytes, imagePath);
         if (bytes.Length == 0)
         {
             throw new InvalidOperationException($"独立皮肤图片为空：{imagePath}");
@@ -8282,7 +8295,7 @@ internal static partial class SkinService
         STS2SkinChanger.Ui.CardSkinControls.FlushPendingDeactivationCardRefreshes();
         // 把本次选中皮肤的场景排进后台预加载：进战斗/火堆时这些资源已经在缓存里，
         // 不会再出现"切场景先黑一下"的同步读盘尖峰。
-        SkinPreloader.Schedule(catalog, effectiveSelections, groups);
+        if (!MobileRuntime.Enabled) SkinPreloader.Schedule(catalog, effectiveSelections, groups);
         ModLog.Info(
             $"已挂载 {groups.Count} 个外观分组/{files.Count} 个文件；" +
             $"目录={buildElapsed.TotalMilliseconds:F1} ms，" +

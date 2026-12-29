@@ -48,7 +48,7 @@ internal static partial class SkinService
         ModLog.Info($"内存紧张，{groupId} 沿用原版资源并保留皮肤行为。");
     }
 
-    private static void RequestRuntimePressureCleanup() =>
+    internal static void RequestRuntimePressureCleanup() =>
         Volatile.Write(ref _runtimePressureCleanupPending, true);
 
     internal static void TryRunDeferredRuntimePressureCleanup()
@@ -74,6 +74,7 @@ internal static partial class SkinService
 
     internal static void PrefetchCharacterChoices(string currentGroup)
     {
+        if (MobileRuntime.Enabled) return;
         if (CharacterPackPrefetch.TakeFailure() is { } failure) ModLog.Info("[预读] 已停止本次预读：" + failure);
         if (!SkinPreloader.GamePreloadSettled || Catalog == null) return;
         try
@@ -94,11 +95,14 @@ internal static partial class SkinService
     // mounted PCKs: scenes and Spine can still own them after this cache releases its reference.
     private static void TrimRuntimeResidency(string? keepKey = null)
     {
+        var budget = MobileRuntime.Enabled
+            ? MobileRuntime.ModelBudget(MobileRuntime.AvailableBytes(), MobileRuntime.UnderPressure)
+            : RuntimeLoadSafety.ResidentCacheBudget;
         var bytes = RuntimeResourceBundles.Values.Sum(bundle => bundle.EstimatedBytes);
         foreach (var pair in RuntimeResourceBundles.OrderBy(pair => pair.Value.LastUse).ToArray())
         {
             if (RuntimeResourceBundles.Count <= RuntimeLoadSafety.BundleLimit &&
-                bytes <= RuntimeLoadSafety.ResidentCacheBudget) break;
+                bytes <= budget) break;
             if (pair.Key == keepKey) continue;
             RuntimeResourceBundles.Remove(pair.Key);
             bytes -= pair.Value.EstimatedBytes;
@@ -114,7 +118,7 @@ internal static partial class SkinService
     {
         // 证据（2026-11-30 16G 玩家 godot.log L5258-L5539）：
         // 供独立呈现/图标资源统一执行 256 项容量封顶，避免 card-presentation:* 键只进不出。
-        while (RuntimeResourceCache.Count > 256) RuntimeResourceCache.Remove(RuntimeResourceCache.Keys.First());
+        while (RuntimeResourceCache.Count > (MobileRuntime.Enabled ? 64 : 256)) RuntimeResourceCache.Remove(RuntimeResourceCache.Keys.First());
     }
 
     // Every graph that passes the existing single-graph limit fits on its own. Keep a separate
@@ -147,7 +151,7 @@ internal static partial class SkinService
         var bytes = RelicBundles.Values.Sum(entry => entry.Prepared.EstimatedBytes);
         foreach (var entry in RelicBundles.OrderBy(entry => entry.Value.LastUse).ToArray())
         {
-            if (RelicBundles.Count <= RuntimeLoadSafety.BundleLimit && bytes <= RelicBundleBudget) break;
+            if (RelicBundles.Count <= RuntimeLoadSafety.BundleLimit && bytes <= (MobileRuntime.Enabled ? MobileRuntime.ResidentBudget : RelicBundleBudget)) break;
             if (entry.Key.Equals(groupId, StringComparison.OrdinalIgnoreCase)) continue;
             RelicBundles.Remove(entry.Key);
             bytes -= entry.Value.Prepared.EstimatedBytes;

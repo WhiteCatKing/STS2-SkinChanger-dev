@@ -8,7 +8,10 @@ internal static class SkinChangerPaths
 {
     private static readonly Lazy<SkinChangerStorage> Current = new(() =>
     {
-        var storage = new SkinChangerStorage(OS.GetUserDataDir(), Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var userDirectory = OS.GetUserDataDir();
+        var storage = new SkinChangerStorage(userDirectory,
+            MobileRuntime.Enabled ? Path.Combine(userDirectory, "Gurio.SkinChanger", "tmp") : Path.GetTempPath(),
+            Guid.NewGuid().ToString("N"), MobileRuntime.Enabled ? MobileRuntime.CacheSpace : null);
         PckArchive.WriteOutput = (path, bytes, write) => WritePckOutput(storage.PckBudget, path, bytes, write);
         try { storage.MigrateConfiguration(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

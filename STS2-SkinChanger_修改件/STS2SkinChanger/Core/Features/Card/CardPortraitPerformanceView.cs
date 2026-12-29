@@ -255,7 +255,8 @@ internal static class CardPortraitPerformanceView
         long? availCommit = null;
         try
         {
-            if (RuntimeLoadSafety.TryReadSystemMemoryHeadroom(out var headroom))
+            if (MobileRuntime.Enabled) availPhys = MobileRuntime.AvailableBytes();
+            else if (RuntimeLoadSafety.TryReadSystemMemoryHeadroom(out var headroom))
             {
                 availPhys = headroom.AvailablePhysicalBytes;
                 availCommit = headroom.AvailableCommitBytes;

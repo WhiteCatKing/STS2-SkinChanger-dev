@@ -127,7 +127,7 @@ internal sealed partial class SkinCatalog
         var path = SkinPackagePaths.Resolve(provider.RootPath!, provider.ResourceNamespaceId, ".dll");
         if (!File.Exists(path)) return null;
         using var stream = File.OpenRead(path);
-        using var pe = new PEReader(stream, PEStreamOptions.PrefetchEntireImage);
+        using var pe = new PEReader(stream, MobileAssemblyScan.Options(stream));
         if (!pe.HasMetadata) return null;
         var reader = pe.GetMetadataReader();
         var callbacks = new List<(string Name, string Target, string[] Strings)>();

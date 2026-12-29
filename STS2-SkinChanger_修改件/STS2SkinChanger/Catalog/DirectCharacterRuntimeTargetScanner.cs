@@ -127,7 +127,7 @@ internal static class DirectCharacterRuntimeTargetScanner
             FileMode.Open,
             FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
-        using var peReader = new PEReader(stream, PEStreamOptions.PrefetchEntireImage);
+        using var peReader = new PEReader(stream, MobileAssemblyScan.Options(stream));
         if (!peReader.HasMetadata)
         {
             return [];
@@ -214,7 +214,7 @@ internal static class DirectCharacterRuntimeTargetScanner
             FileMode.Open,
             FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
-        using var peReader = new PEReader(stream, PEStreamOptions.PrefetchEntireImage);
+        using var peReader = new PEReader(stream, MobileAssemblyScan.Options(stream));
         if (!peReader.HasMetadata)
         {
             return [];

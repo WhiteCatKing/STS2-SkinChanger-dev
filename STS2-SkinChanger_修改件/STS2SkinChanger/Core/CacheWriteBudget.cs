@@ -19,12 +19,12 @@ internal sealed class CacheWriteBudget
     private readonly string[] _roots;
     private readonly long _limit;
     private readonly string? _currentSession;
-    private readonly Func<string, long> _availableBytes;
+    private readonly Func<string, long?> _availableBytes;
     private readonly HashSet<string> _protected = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, long>? _files;
 
     internal CacheWriteBudget(IEnumerable<string> roots, long limit = DefaultLimit, string? currentSession = null,
-        Func<string, long>? availableBytes = null)
+        Func<string, long?>? availableBytes = null)
     {
         _roots = roots.Select(Path.GetFullPath).ToArray();
         _limit = limit;
@@ -96,7 +96,7 @@ internal sealed class CacheWriteBudget
     {
         var required = checked(bytes + DiskReserve);
         var available = _availableBytes(path);
-        if (available < required)
+        if (available.HasValue && available.Value < required)
             throw new CacheWriteRejectedException($"缓存盘剩余 {available / 1024 / 1024} MiB，资源包及预留空间需要 {required / 1024 / 1024} MiB，已停止本次写入。", CacheWriteRejectionReason.DiskSpace);
     }
 

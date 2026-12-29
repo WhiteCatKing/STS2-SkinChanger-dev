@@ -9,6 +9,7 @@ namespace STS2SkinChanger.Core;
 // Called under SkinService's lock on the game thread. Owns only the textures we load or create.
 internal sealed class CardPortraitSessionCache(long budget = RuntimeLoadSafety.ResidentCacheBudget, bool ownsPrivatePages = false)
 {
+    internal long Budget => MobileRuntime.Enabled ? Math.Min(budget, MobileRuntime.CardBudget) : budget;
     private const int MaxPaths = 1024;
     private readonly Dictionary<string, Entry> _entries = new(ownsPrivatePages ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<string> _lruOrder = new();
@@ -82,7 +83,7 @@ internal sealed class CardPortraitSessionCache(long budget = RuntimeLoadSafety.R
 
             // A single card texture that meets or exceeds the entire resident budget cannot fit
             // even in an empty cache: reject, dispose on the game thread, and do not decode again.
-            if (incrementalBytes >= Math.Min(budget, RuntimeLoadSafety.ResidentCacheBudget))
+            if (incrementalBytes >= Math.Min(Budget, RuntimeLoadSafety.ResidentCacheBudget))
             {
                 RememberFailedPath(path);
                 return null;
@@ -93,7 +94,7 @@ internal sealed class CardPortraitSessionCache(long budget = RuntimeLoadSafety.R
             // Evicted entries drop cache ownership without force-disposing active native textures.
             while (_lruOrder.First is { } oldestNode &&
                    (_entries.Count >= MaxPaths ||
-                    incrementalBytes > budget - _estimatedBytes))
+                    incrementalBytes > Budget - _estimatedBytes))
             {
                 var oldestPath = oldestNode.Value;
                 if (_entries.TryGetValue(oldestPath, out var oldestEntry))
@@ -110,7 +111,7 @@ internal sealed class CardPortraitSessionCache(long budget = RuntimeLoadSafety.R
                 }
             }
 
-            if (incrementalBytes > budget - _estimatedBytes)
+            if (incrementalBytes > Budget - _estimatedBytes)
             {
                 RememberFailedPath(path);
                 return null;

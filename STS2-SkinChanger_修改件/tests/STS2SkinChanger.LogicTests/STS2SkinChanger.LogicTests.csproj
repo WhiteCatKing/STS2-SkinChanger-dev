@@ -117,6 +117,7 @@
              Link="FrameworkEntryAnimationPolicy.cs" />
     <Compile Include="../../STS2SkinChanger/Core/FrameworkRelicVisualPolicy.cs"
              Link="FrameworkRelicVisualPolicy.cs" />
+    <Compile Include="../../STS2SkinChanger/Core/Mobile/MobileAssemblyScan.cs" Link="MobileAssemblyScan.cs" />
     <Compile Include="../../STS2SkinChanger/Catalog/FrameworkSkinContractScanner.cs"
              Link="FrameworkSkinContractScanner.cs" />
     <Compile Include="../../STS2SkinChanger/Catalog/SkinPackagePaths.cs"

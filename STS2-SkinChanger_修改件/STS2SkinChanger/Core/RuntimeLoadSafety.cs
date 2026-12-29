@@ -143,12 +143,20 @@ internal static partial class RuntimeLoadSafety
     }
 
     internal static bool CanRetainStageBundles(long extraBytes) =>
-        !TryReadSystemMemoryHeadroom(out var headroom) ||
-        HasHeadroom(Math.Min(headroom.AvailablePhysicalBytes, headroom.AvailableCommitBytes),
-            Math.Max(512L * 1024 * 1024, extraBytes));
+        MobileRuntime.Enabled
+            ? !MobileRuntime.UnderPressure && MobileRuntime.AvailableBytes() is long free &&
+                free >= MobileRuntime.Reserve + MobileRuntime.StageBudget + extraBytes
+            : !TryReadSystemMemoryHeadroom(out var headroom) ||
+              HasHeadroom(Math.Min(headroom.AvailablePhysicalBytes, headroom.AvailableCommitBytes),
+                  Math.Max(512L * 1024 * 1024, extraBytes));
 
     private static void RequireMemory(long estimated, bool preparingOverlay)
     {
+        if (MobileRuntime.Enabled)
+        {
+            MobileRuntime.RequireMemory(estimated);
+            return;
+        }
         if (!TryReadSystemMemoryHeadroom(out var headroom)) return;
         var physical = headroom.AvailablePhysicalBytes;
         var commit = headroom.AvailableCommitBytes;

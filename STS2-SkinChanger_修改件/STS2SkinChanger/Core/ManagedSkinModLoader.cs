@@ -818,10 +818,7 @@ internal static class ManagedSkinModLoader
         string? gamePckPath = null;
         try
         {
-            gamePckPath = GamePackLocator.Resolve(
-                OS.GetExecutablePath(),
-                GameCommandLine.Arguments(),
-                message => ModLog.Warn("定位游戏主资源包：" + message));
+            gamePckPath = GameCommandLine.ResolvePack();
         }
         catch (Exception exception)
         {
@@ -1750,8 +1747,15 @@ internal static class ManagedSkinModLoader
                 {
                     if (ProviderRuntimeBlueprints.TryGetValue(providerId, out var blueprint))
                     {
-                        PatchProviderCallbacks(blueprint.BehaviorPatches.Where(patch =>
-                            runEnvironmentEnabled || !IsRunEnvironmentPatch(patch)));
+                        var replay = blueprint.BehaviorPatches.Where(patch =>
+                            runEnvironmentEnabled || !IsRunEnvironmentPatch(patch));
+                        var reuseCallbacks = MobileRuntime.Enabled && blueprint.BehaviorPatches.Count >= 24 &&
+                            !AdoptedGameAssemblies.Contains(assembly) && !IsProviderAssemblyActive(assembly) &&
+                            ProviderIdsByAssembly.TryGetValue(assembly, out var owners) && owners.Count == 1 &&
+                            !ScopedMonsterProviderAssemblies.ContainsKey(assembly) &&
+                            !ProviderPatchIndex.IsDynamicPatchProvider(assembly) &&
+                            !providerId.Contains("Merchant", StringComparison.OrdinalIgnoreCase);
+                        PatchProviderCallbacks(replay, reuseCallbacks ? providerId : null);
                     }
                     else
                     {
@@ -2000,6 +2004,7 @@ internal static class ManagedSkinModLoader
         {
             if (assembly != null)
             {
+                if (MobileRuntime.Enabled) MobileBehaviorCache.Suspend(providerId);
                 ProviderPatchIndex.TryGetRegistry(assembly, out var failedRegistry);
                 failedRegistry?.InvalidateCoverage();
                 UnpatchProviderCallbacks(CaptureProviderPatches(assembly, ProviderPatchCapturePath.InitializerFailure));
@@ -2090,6 +2095,7 @@ internal static class ManagedSkinModLoader
             return;
         }
 
+        if (MobileRuntime.Enabled) MobileBehaviorCache.Suspend(providerId);
         var failures = FailureIsolatedActionRunner.Run(
         [
             ("停用提供者场景树信号", () =>
@@ -4465,6 +4471,10 @@ internal static class ManagedSkinModLoader
         {
             try
             {
+                // A suspended mobile forwarder has a different method identity. Still remove
+                // any original callback installed independently by the author.
+                if (MobileRuntime.Enabled && MobileBehaviorCache.HasForwarder(patch.Target, patch.Callback) &&
+                    !IsCallbackInstalledOnTarget(patch.Target, patch.Callback)) continue;
                 harmony.Unpatch(patch.Target, patch.Callback);
             }
             catch (Exception exception)
@@ -4516,8 +4526,9 @@ internal static class ManagedSkinModLoader
         }
     }
 
-    private static void PatchProviderCallbacks(IEnumerable<ProviderPatch> patches)
+    private static void PatchProviderCallbacks(IEnumerable<ProviderPatch> patches, string? mobileProvider = null)
     {
+        int cached = 0, reused = 0;
         var harmony = new Harmony(Entry.ModId + ".provider_runtime");
         foreach (var patch in patches)
         {
@@ -4529,6 +4540,15 @@ internal static class ManagedSkinModLoader
                     patch.Before,
                     patch.After,
                     patch.Debug);
+                if (mobileProvider != null && patch.Kind is ProviderPatchKind.Prefix or ProviderPatchKind.Postfix &&
+                    !IsRunEnvironmentPatch(patch) &&
+                    MobileBehaviorCache.TryResume(mobileProvider, harmony, patch.Target, patch.Callback,
+                        patch.Kind == ProviderPatchKind.Prefix, method, out var hit))
+                {
+                    cached++;
+                    if (hit) reused++;
+                    continue;
+                }
                 _ = patch.Kind switch
                 {
                     ProviderPatchKind.Prefix => harmony.Patch(patch.Target, prefix: method),
@@ -4545,6 +4565,8 @@ internal static class ManagedSkinModLoader
                     exception.GetBaseException().Message);
             }
         }
+        if (mobileProvider != null)
+            ModLog.Info($"[移动端] 行为补丁 {mobileProvider}，快速恢复={cached}，其中复用={reused}。");
     }
 
     private static string NormalizeHarmonyId(string providerId) =>
@@ -6979,6 +7001,12 @@ internal static class ManagedSkinModLoader
 
     public static bool CanInstallFrameworkCompatibilityAssembly(string assemblyName)
     {
+        // An enabled host always wins. Skip the preliminary mod-wide evidence scan
+        // on phones in that case. Provider discovery still runs normally afterwards.
+        if (MobileRuntime.Enabled && ModManager.Mods.Any(mod =>
+                string.Equals(mod.manifest?.id, assemblyName, StringComparison.OrdinalIgnoreCase) &&
+                mod.state is ModLoadState.None or ModLoadState.Loaded && IsProviderLoadCandidate(mod)))
+            return false;
         var candidates = new List<OptionalSkinFrameworkEvidence>();
         var originalFrameworkHostAvailable = false;
         foreach (var mod in ModManager.Mods)

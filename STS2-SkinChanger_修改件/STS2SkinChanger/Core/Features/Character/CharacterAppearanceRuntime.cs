@@ -1249,7 +1249,7 @@ internal static class CharacterAppearanceRuntime
 
     internal static void CorrectOrbPositionForCharacterTransform(NCreature creature)
     {
-        if (GetTransformWrapper(creature) == null ||
+        if ((!MobileRuntime.Enabled && GetTransformWrapper(creature) == null) ||
             !creature.Entity.IsPlayer ||
             creature.OrbManager == null)
         {
@@ -1258,6 +1258,11 @@ internal static class CharacterAppearanceRuntime
 
         try
         {
+            if (MobileRuntime.Enabled)
+            {
+                MobileOrbs.Align(creature);
+                return;
+            }
             var localPosition = creature.GetGlobalTransform().AffineInverse() *
                                 creature.Visuals.OrbPosition.GlobalPosition;
             creature.OrbManager.Position = localPosition;
@@ -2337,7 +2342,21 @@ internal static class CharacterAppearanceRuntime
             ApplyStoredTransform(creature);
             if (creature.Entity.IsPlayer)
             {
-                RebuildCurrentOrbVisuals(creature);
+                if (MobileRuntime.Enabled && creature.OrbManager is { } manager)
+                {
+                    // Run after the old visuals leave the tree. A newer selection, rollback or
+                    // combat exit cancels this refresh before it can touch another set of slots.
+                    DeferredDispatch.CallDeferred("MobileOrbs.Refresh", creature, () =>
+                    {
+                        if (!MobileOrbs.IsLive(creature) || !MobileOrbs.IsLive(newVisuals) ||
+                            !MobileOrbs.IsLive(manager) || !ReferenceEquals(creature.Visuals, newVisuals) ||
+                            !ReferenceEquals(creature.OrbManager, manager)) return;
+                        CorrectOrbPositionForCharacterTransform(creature);
+                        RebuildCurrentOrbVisuals(creature);
+                    });
+                }
+                else
+                    RebuildCurrentOrbVisuals(creature);
             }
 
             oldVisuals.GetParent()?.RemoveChild(oldVisuals);
@@ -3024,10 +3043,12 @@ internal static class CharacterAppearanceRuntime
 
             foreach (var orb in orbs.ToArray())
             {
-                if (GodotObject.IsInstanceValid(orb) && orb.Model != null)
+                if (MobileRuntime.Enabled)
                 {
-                    orb.ReplaceOrb(orb.Model);
+                    if (MobileOrbs.IsLive(orb) && orb.Model is { } model) MobileOrbs.Refresh(orb, model);
                 }
+                else if (GodotObject.IsInstanceValid(orb) && orb.Model is { } current)
+                    orb.ReplaceOrb(current);
             }
 
             creature.OrbManager.UpdateVisuals(OrbEvokeType.None);

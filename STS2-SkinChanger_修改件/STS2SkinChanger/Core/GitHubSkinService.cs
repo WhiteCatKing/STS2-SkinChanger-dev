@@ -370,7 +370,7 @@ internal static class GitHubSkinService
             var folder = GitHubInstallPolicy.FolderName(packageId, entry.RepoName);
             var version = descriptor is null ? entry.ReleaseTag
                 : GitHubInstallPolicy.ReadManifestVersion(descriptor.RootPath ?? staged.Directory, descriptor.Id) ?? entry.ReleaseTag;
-            var mods = GitHubInstallPolicy.ModsDirectory(OS.GetExecutablePath());
+            var mods = RequireModsDirectory();
             // A skin the running game has loaded keeps its assembly and its resource pack open, and
             // Windows refuses to delete - or even rename - a folder that holds an open file. Writing
             // the new package into a folder beside it and hiding the old copy's manifest is what the
@@ -414,7 +414,7 @@ internal static class GitHubSkinService
     {
         var entry = Entry(id) ?? throw new InvalidOperationException("Unknown GitHub skin.");
         if (Ledger.Find(entry.FullName) is not { } install) throw new InvalidOperationException("Skin is not installed.");
-        var mods = GitHubInstallPolicy.ModsDirectory(OS.GetExecutablePath());
+        var mods = RequireModsDirectory();
         var target = GitHubInstallPolicy.UninstallTarget(mods, install.Folder, install.PackageId);
         var loaded = target != null && IsLoadedFolder(target);
         if (loaded)
@@ -496,9 +496,13 @@ internal static class GitHubSkinService
         PublishItems();
     }
 
+    private static string RequireModsDirectory() => MobileRuntime.Enabled
+        ? MobileRuntime.ModsDirectory ?? throw new InvalidOperationException("无法确认移动端 mods 目录，请通过启动器安装皮肤。")
+        : GitHubInstallPolicy.ModsDirectory(OS.GetExecutablePath());
+
     private static string? ModsDirectory()
     {
-        try { return GitHubInstallPolicy.ModsDirectory(OS.GetExecutablePath()); }
+        try { return RequireModsDirectory(); }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or NotSupportedException)
         { ModLog.Warn("无法定位游戏 mods 目录：" + ex.Message); return null; }
     }

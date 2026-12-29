@@ -2,6 +2,13 @@ using STS2SkinChanger.Core;
 
 internal static class AnnouncementPolicyTests
 {
+    private static readonly (string Version, string Date)[] Releases =
+    [
+        ("1.0.49", "2026-12-30"), ("1.0.48", "2026-12-19"), ("1.0.47", "2026-12-18"),
+        ("1.0.46", "2026-12-14"), ("1.0.45", "2026-12-12"), ("1.0.44", "2026-12-06"),
+        ("1.0.43", "2026-12-02")
+    ];
+
     public static void Run()
     {
         TestLanguageSelection();
@@ -65,7 +72,6 @@ internal static class AnnouncementPolicyTests
         Require(zh == zht, "繁中应与简中共用中文更新公告资源。");
         Require(en == jpn, "日文等非中文语言应与英文共用英文更新公告资源。");
 
-        string[] requiredVersions = ["1.0.48", "1.0.47", "1.0.46", "1.0.45", "1.0.44", "1.0.43", "1.0.42"];
         foreach (var (label, content) in new[] { ("中文", zh!), ("英文", en!) })
         {
             Require(content.Contains(AnnouncementPolicy.AuthorEmail, StringComparison.Ordinal),
@@ -78,7 +84,7 @@ internal static class AnnouncementPolicyTests
                 $"{label}公告必须标明崩溃诊断目录路径。");
 
             var previousPos = -1;
-            foreach (var version in requiredVersions)
+            foreach (var (version, _) in Releases)
             {
                 var pos = content.IndexOf("### " + version, StringComparison.Ordinal);
                 Require(pos >= 0, $"{label}公告缺少版本标题 {version}。");
@@ -104,7 +110,7 @@ internal static class AnnouncementPolicyTests
         var zhVersions = zhDoc.Sections[1].Elements.Where(e => e.Kind == AnnouncementElementKind.VersionHeading).ToList();
         var enVersions = enDoc.Sections[1].Elements.Where(e => e.Kind == AnnouncementElementKind.VersionHeading).ToList();
         Require(zhVersions.Count == 7 && enVersions.Count == 7,
-            "中英文更新公告必须各自解析出 7 个版本标题（1.0.48、1.0.47、1.0.46、1.0.45、1.0.44、1.0.43、1.0.42）。");
+            "中英文更新公告必须各自解析出 7 个版本标题。");
 
         var zhBullets = zhDoc.Sections[1].Elements.Count(e => e.Kind == AnnouncementElementKind.Bullet);
         var enBullets = enDoc.Sections[1].Elements.Count(e => e.Kind == AnnouncementElementKind.Bullet);
@@ -132,25 +138,16 @@ internal static class AnnouncementPolicyTests
                 $"第 {i} 个版本的中英条目数应一致且非空（zh={zhBullets}, en={enBullets}）。");
         }
 
-        // 2. 标签顺序跟文件顺序一致（最新在前），并保留「未发布 / Unreleased」而剥离日期括号。
-        string[] expectedZhTabs = ["1.0.48", "1.0.47", "1.0.46", "1.0.45", "1.0.44", "1.0.43", "1.0.42"];
-        string[] expectedEnTabs = ["1.0.48", "1.0.47", "1.0.46", "1.0.45", "1.0.44", "1.0.43", "1.0.42"];
-        Require(
-            zhPages.Versions.Select(v => v.TabLabel).SequenceEqual(expectedZhTabs),
-            "中文版本标签顺序或文案不符合预期：" + string.Join(", ", zhPages.Versions.Select(v => v.TabLabel)));
-        Require(
-            enPages.Versions.Select(v => v.TabLabel).SequenceEqual(expectedEnTabs),
-            "英文版本标签顺序或文案不符合预期：" + string.Join(", ", enPages.Versions.Select(v => v.TabLabel)));
-        Require(
-            zhPages.Versions[0].Heading == "1.0.48（2026-12-19）" &&
-            enPages.Versions[0].Heading == "1.0.48 (2026-12-19)" &&
-            zhPages.Versions[1].Heading == "1.0.47（2026-12-18）" &&
-            enPages.Versions[1].Heading == "1.0.47 (2026-12-18)" &&
-            zhPages.Versions[2].Heading == "1.0.46（2026-12-14）" &&
-            enPages.Versions[2].Heading == "1.0.46 (2026-12-14)" &&
-            zhPages.Versions[3].Heading == "1.0.45（2026-12-12）" &&
-            enPages.Versions[3].Heading == "1.0.45 (2026-12-12)",
-            "版本正文完整标题必须保留发布日期与未发布标识。");
+        // 同时核对七版中英文标签、完整标题和发布日期。
+        for (var i = 0; i < Releases.Length; i++)
+        {
+            var (version, date) = Releases[i];
+            var zh = zhPages.Versions[i];
+            var en = enPages.Versions[i];
+            Require(zh.TabLabel == version && en.TabLabel == version, $"版本标签顺序错误，预期 {version}。");
+            Require(zh.Heading == $"{version}（{date}）" && en.Heading == $"{version} ({date})",
+                $"版本 {version} 的标题或日期不正确。");
+        }
 
         // 3. 作者的话固定在上方，绝不算作一个版本（即使作者的话里含三级标题也不混入版本列表）。
         Require(zhPages.AuthorHeading == "作者的话" && zhPages.AuthorElements.Count >= 2,

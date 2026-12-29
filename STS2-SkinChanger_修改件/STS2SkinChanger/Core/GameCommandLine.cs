@@ -9,6 +9,12 @@ namespace STS2SkinChanger.Core;
 /// </summary>
 internal static class GameCommandLine
 {
+    internal static string ResolvePack()
+    {
+        static void Warn(string message) => ModLog.Warn("定位游戏主资源包：" + message);
+        return MobileRuntime.Packs?.Resolve(Warn) ?? GamePackLocator.Resolve(OS.GetExecutablePath(), Arguments(), Warn);
+    }
+
     public static IReadOnlyList<string> Arguments()
     {
         try

@@ -438,7 +438,8 @@ internal static partial class VanillaIntegritySelfCheck
             var frameStopwatch = Stopwatch.StartNew();
 
             // Pure in-memory snapshot only: zero File.Exists / Directory enumeration / PCK I/O on main thread.
-            var executablePath = OS.GetExecutablePath();
+            var mobilePacks = MobileRuntime.Packs;
+            var executablePath = mobilePacks == null ? OS.GetExecutablePath() : "";
             var commandLineArgs = GameCommandLine.Arguments().ToArray();
             var rawMods = SnapshotRawModsInMemory();
             var (selfOverlayPaths, selfOverlayComplete) = SnapshotSelfOverlayPathsInMemory();
@@ -451,10 +452,9 @@ internal static partial class VanillaIntegritySelfCheck
             {
                 try
                 {
-                    var gamePckPath = GamePackLocator.Resolve(
-                        executablePath,
-                        commandLineArgs,
-                        message => ModLog.Warn($"{LogPrefix} 定位游戏主资源包：{message}"));
+                    static void Warn(string message) => ModLog.Warn($"{LogPrefix} 定位游戏主资源包：{message}");
+                    var gamePckPath = mobilePacks?.Resolve(Warn) ??
+                        GamePackLocator.Resolve(executablePath, commandLineArgs, Warn);
                     var modSources = ResolveNativeModSources(rawMods);
                     var prepared = PrepareScanFromDisk(gamePckPath, modSources);
 

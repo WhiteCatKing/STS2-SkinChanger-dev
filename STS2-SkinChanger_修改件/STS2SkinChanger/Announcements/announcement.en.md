@@ -6,23 +6,30 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ## Update Notes
 
+### 1.0.49 (2026-12-30)
+
+#### Added
+
+- Thanks to S1nnerfps for contributing per-card priorities, previews, lock filtering and batch copying.
+- Open Priority in card details and hover over a thumbnail to preview the full card. Use the arrows to reorder its artwork or restore the category default.
+- Locked cards now have a padlock badge and a filter in the compendium. Presets save individual card priorities and locks.
+- Edit a priority template in Batch Copy and apply it to the filtered cards in the current category. Locked cards and manual choices, including the original art, are skipped. Category switches still control entire packs.
+- Compatible mobile launchers now activate mobile support automatically. It locates renamed or separately installed game packs and finds a cache directory.
+
+#### Changes
+
+- Mobile loads card art and scenes on demand and reuses resource mappings during startup. It keeps more recent models when memory allows and releases idle caches on system memory warnings.
+- Repeated skin changes on mobile can reuse eligible animation patches. First use still requires initialization. Desktop loading behavior is unchanged.
+
+#### Fixes
+
+- Mad Science now shows the correct artwork for its Attack, Skill and Power forms and chosen effects in affected packs.
+- When a pack supplies both standard and alternate art, enabling alternate art displays the matching illustration. Turning it off restores the standard art from the same pack.
+- The compendium sidebar, individual priorities, lock filter, batch copy and presets now accommodate longer translations, including Russian. Buttons adjust their font size and hovering reveals truncated labels.
+- Missing memory readings on mobile no longer block routine skin changes. The memory warning listener now attaches after scene initialization. Large asset and disk space checks remain active.
+- Improved orb placement after changing skins in combat on mobile. A visible icon behind the original orb animation helps keep the orb visible alongside its number. Custom orb scenes keep their own effects.
+
 ### 1.0.48 (2026-12-19)
-
-#### 1.0.48.4 test build
-
-- Long labels in Russian and other languages no longer push the card library sidebar off-screen.
-- Card priority, lock filters, batch copy and preset controls fit their available width. Hover over shortened labels to read the full text.
-
-#### 1.0.48.3 test build
-
-- Thanks to S1nnerfps for contributing per-card priority, previews, locking, filtering and batch copy in GitHub PR #3.
-- Open Priority in card details to preview and reorder sources. Lock cards to exclude them from batch copies.
-- Category ordering and switches still apply. Batch copy edits a separate template and applies it only to filtered, unlocked cards in the category. Manual picks are preserved.
-
-#### 1.0.48.2 test build fixes
-
-- For packs with matching portraits and signature art, enable signatures to show the pack’s full artwork. Turn them off to keep its regular portrait.
-- Mad Science now shows the artwork provided for its card type and chosen effect. Some packs previously showed the original artwork instead.
 
 #### Added
 
@@ -172,38 +179,3 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 - Switching Necrobinder from vanilla back to a full skin now refreshes the Osty preview on character select.
 - Fixed Fencer Tom reverting to vanilla in follow mode, after loading a save, or starting a new combat, overlapping with the author's own model, or shifting toward the top-left in the preview box.
 - Cache cleanup on game exit now finishes on the main thread, reducing the risk of crashing when closing the game.
-
-### 1.0.42 (2026-12-01)
-
-#### New
-- Added a "Follow character skin" option for Necrobinder's Osty on both character select and the mid-run appearance panel (listed before "Game Default" and used as the default when resetting).
-- Added the standalone Osty skin "Little Witch Hand", which can be freely paired with any Necrobinder character skin across character select, the Other Compendium, and combat.
-- Added support for full-package skins including "Blue Witch", "Tom & Jerry", and "Tiphira Necrobinder", plus Other Compendium animation previews for the standalone "Defect-on-Ground" Osty and Wuppy previews for "Whale Girl".
-- Added a dedicated shop background selector and six-relic shopping preview under Other Compendium -> Merchants -> "Merchant???", removing the duplicate event entry while preserving previous manual selections.
-- Rest sites and the Fake Merchant event now support instant mid-run skin switching, Red Hood uses its author's shop pose in the Fake Merchant event, and full-package skins such as Tom & Jerry also show their chosen look upon entering the Fake Merchant room.
-- The main-menu "Continue" hover tooltip and the Card Library class filter buttons now match the active character skin portrait and revert cleanly when switching back to vanilla.
-- Adapted the animated Fool skin's character select background across Standard, Blitz, and Dread modes, preserving the chosen background during start fade-out and restoring its defeat look when abandoning immediately.
-- Added support for reading a local standalone green map marker texture for the Li Huo Silent skin.
-- Event mods that only change text without replacing event art are labeled "(Text Only)" in dropdowns, avoiding unnecessary full-pack activation, redundant vanilla art reloads, and duplicated vanilla effects.
-- Added a background read-only vanilla asset check on the main menu that logs suspected mods overwriting vanilla shared assets, along with recent-action breadcrumbs in crash diagnostics to aid troubleshooting.
-- Expanded offline compatibility verification to beta v0.114.0 while maintaining full compatibility with stable v0.111.1.
-
-#### Changes
-- Relic skin packs now cache as a whole and strip stale asset references from private copies, dramatically speeding up first entry to character select for Defect, cutting log warnings, and preventing repeated relic atlas rebuilds after subscribing to unrelated mods.
-- Card art from the same source is now reused across switches, multi-stage battle-damage skin runtime packs stay resident within a memory budget, and skin selection and mod isolation run noticeably faster.
-- Added memory headroom protection with automatic cache release when closing the Card Library, gave small Monster Compendium previews their own memory budget, and kept scale sliders attached to the current model on skin fallback.
-- When full and lite versions of the same skin coexist, both share the full version's behavior so picking the lite version first no longer drops battle-damage stages, and switching directly between them avoids unload/reload churn.
-- Added fault isolation across UI hooks, pre-run cleanup, and pack scanning, automatically filtering out vanilla shared atlases, card art, and portraits from full packs so one broken mod cannot break detection or block starting a run.
-- Restricted the Fake Merchant background tuning hotkeys (U/O/I/J/K/L) to debug mode so normal gameplay no longer intercepts those keys.
-
-#### Fixes
-- Disabled card art mods in the mod manager are no longer applied, falling back by priority and restoring saved choices once re-enabled; mixing enabled and unloaded card art mods in the same folder now shows a main-menu warning.
-- Fixed standalone card art packs missing Ancient card options under the Ancient category, losing vanilla art when a modded card shares a name, or disappearing from dropdowns when folder-organized loose packs contained cross-pool duplicate names.
-- Fixed full-package skins that swap visuals during combat and character select (such as Tom & Jerry) being misclassified as portrait-only packs and showing a blank model in combat.
-- Fixed manual Osty choices being overwritten by full Necrobinder packs, "Blue Witch" spawning Mother outside follow mode, character select failing to refresh previews when toggling Follow and Default, switching "Little Witch Hand" mid-run stacking the vanilla Osty, undersized hand previews, and multiplayer teammates inheriting the local hand skin.
-- Fixed the Necrobinder character select button portrait falling back to another Necrobinder skin's portrait when clicking another character while "Blue Witch" is selected.
-- Fixed Red Hood skins re-applying their old visuals to newly opened shops after switching away to another skin.
-- Fixed Fake Merchant softlocks on entry, shopping hand texture bleed across skins, brief vanilla flashes on entry or switch, and oversized models or white boxes after mid-combat switching while keeping custom battle animations intact.
-- Fixed several merchant skins staying stuck on the old appearance after reverting to "Game Default" and fixed certain merchant skins ignoring the first click.
-- Fixed Orchis character select backgrounds freezing on a static frame when mixing Necrobinder and Osty skins, lingering vanilla effects on preview models alongside third-party character select mods, character select controls leaking onto the main menu, and controls failing to restore when reopening a cached character select screen.
-- Restored missing illustrations for certain Vakuu skins in the compendium, eliminated heavy load errors from missing regular event background scenes in compendium previews, fixed stale third-party caches and skipped cross-group remounts when switching skins, and stopped background polling when the Kaiser Crab mod is absent as well as repeated firing of expired cache warnings.

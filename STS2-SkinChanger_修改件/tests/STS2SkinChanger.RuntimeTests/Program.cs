@@ -17,6 +17,12 @@ using MegaCrit.Sts2.Core.Rooms;
 using STS2SkinChanger;
 using System.Reflection;
 
+if (args is ["--test-mobile", var body])
+{
+    MobileRuntimeTests.Run(body);
+    return;
+}
+
 if (args is ["--test-pack-selection-cache"])
 {
     try { PackSelectionCacheTests.Run(); }
@@ -1194,6 +1200,7 @@ if (args.Length == 3 && args[0] == "--audit-part-takeover")
 var fullSuiteFailed = false;
 try
 {
+Gate.Run("MobileRuntimeTests", () => MobileRuntimeTests.Run());
 Gate.Run("RequiredFixesManifestTests", () => RequiredFixesManifestTests.Run());
 Gate.Run("GlobalWriteLedgerTests", () => GlobalWriteLedgerTests.Run());
 Gate.Run("UiInjectionGuardTests", () => UiInjectionGuardTests.Run());

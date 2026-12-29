@@ -138,7 +138,7 @@ internal static class GamePackLocator
                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)));
     }
 
-    private static string? MainPackPath(IReadOnlyList<string>? commandLineArguments)
+    internal static string? MainPackPath(IReadOnlyList<string>? commandLineArguments)
     {
         if (commandLineArguments == null)
         {

@@ -11583,15 +11583,20 @@ internal sealed partial class PckResourceIndex : IDisposable
         var asset = GetAsset(sourcePath);
         asset.AddFile(Archive, remapPath);
 
+        var cache = MobileRuntime.Remaps;
+        if (cache?.Find(Archive, remapPath) is { } cached)
+        {
+            foreach (var target in cached) Register(target);
+            return;
+        }
+
+        List<string>? targets = cache == null ? null : new();
         var text = Encoding.UTF8.GetString(Archive.ReadFile(remapPath));
         foreach (Match match in RemapTargetRegex().Matches(text))
         {
-            var targetPath = match.Groups[1].Value;
-            remaps[targetPath] = sourcePath;
-            if (Archive.Contains(targetPath))
-            {
-                asset.AddFile(Archive, targetPath);
-            }
+            var target = match.Groups[1].Value;
+            Register(target);
+            targets?.Add(target);
         }
 
         // Godot 4 .import 的 [deps] dest_files 数组可能包含多个导入产物（音频/字体/3D 等），
@@ -11601,13 +11606,17 @@ internal sealed partial class PckResourceIndex : IDisposable
         {
             foreach (Match pathMatch in QuotedPathRegex().Matches(destFiles.Value))
             {
-                var targetPath = pathMatch.Groups[1].Value;
-                remaps[targetPath] = sourcePath;
-                if (Archive.Contains(targetPath))
-                {
-                    asset.AddFile(Archive, targetPath);
-                }
+                var target = pathMatch.Groups[1].Value;
+                Register(target);
+                targets?.Add(target);
             }
+        }
+        cache?.Remember(Archive, remapPath, targets!);
+
+        void Register(string target)
+        {
+            remaps[target] = sourcePath;
+            if (Archive.Contains(target)) asset.AddFile(Archive, target);
         }
     }
 
