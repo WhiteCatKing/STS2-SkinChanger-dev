@@ -1,14 +1,20 @@
-# CZN × Skin Changer 独立兼容补丁 1.1.6
+# CZN × Skin Changer 独立兼容补丁 1.1.7
 
 用于皮肤切换器和多位作者制作的《卡厄思梦境》（Chaos Zero Nightmare）角色皮肤。补丁不包含皮肤、音乐、CznCore 或游戏文件。
 
 ## 安装
 
-1. 安装皮肤切换器、CznCore 和需要的皮肤。推荐切换器 1.0.48。使用新版角色包时请配套更新 CznCore，Rin 1.3.0 和 Rei 1.1.1 要求核心至少为 3.0.2。Mei Lin 需要 Watcher，Nine、Olga、Tiphera 需要 RitsuLib，Hilde 需要包含愚者的游戏版本。
+1. 安装皮肤切换器、CznCore 和需要的皮肤。使用新版角色包时请配套更新 CznCore，Rin 1.3.0 和 Rei 1.1.1 要求核心至少为 3.0.2。Mei Lin 需要 Watcher，Nine、Olga、Tiphera 需要 RitsuLib，Hilde 需要包含愚者的游戏版本。
 2. 本地安装时先退出游戏，把 WhiteCat.CznSkinBridge 整个目录放入游戏的 mods 文件夹。更新时将旧文件夹移到 mods 外再替换。已订阅本补丁时只保留一种安装方式，不要单独安装 Source。
 3. 先启用皮肤切换器和 CznCore，再启用本补丁，最后启用所需的 CZN 系列包。保存顺序，完全退出并重新启动游戏。
 
 日志中的 `Detected` 统计 CznCore 角色皮肤，`Independent candidates` 列出识别到的独立包。若缺少某款皮肤，请搜索该包的 ID 和 `disabled in settings`。两个作者做的同名皮肤应按模组 ID 区分。若仍有问题，请切换到出错的角色并截图，退出后保留这次的 godot.log。
+
+## 1.1.7 界面设置
+
+如果 CZN - Style UI 在本补丁之前被皮肤切换器识别成卡面包，补丁会在启动期间把该实例交回游戏加载，恢复 CZN Mod 设置中的界面设置页。无需改动切换器、CznCore 或作者包。此修复需要切换器提供原生包注册接口。
+
+更新后重启游戏。出现 `Restored isolated CznStyleUI` 表示已补载。正常顺序下无需补载。若仍缺少设置，请确认只启用一份补丁和一份 Style UI，并将本补丁移至 Style UI 之前，重启后查看日志。已禁用、加载失败或无法确认归属的包不会被强制启用。
 
 ## 1.1.6 选人预览和房间换装
 

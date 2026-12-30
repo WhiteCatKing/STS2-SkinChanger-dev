@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(GameAssemblyDir)/sts2.dll;$(GameAssemblyDir)/GodotSharp.dll;$(GameAssemblyDir)/0Harmony.dll;$(GameAssemblyDir)/Steamworks.NET.dll"/>
+    <Reference Include="$(GameAssemblyDir)/Sentry.Godot.dll" Condition="Exists('$(GameAssemblyDir)/Sentry.Godot.dll')"/>
+    <Reference Include="$(SkinChangerDir)/Gurio.SkinChanger.dll;$(SkinChangerDir)/thunninoiSkinManager.dll"/>
+  </ItemGroup>
+</Project>

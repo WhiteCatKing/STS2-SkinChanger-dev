@@ -83,6 +83,7 @@ public static class Bridge
             else
             {
                 if (!Register()) return;
+                Optional("style-ui", h => StyleUiRecovery.Restore(sc, h));
                 CznPresentationBridge.EnsureInstalled();
                 Optional("shop-events", h => RoomPresentation.PreserveShopEvents(h, sc, core));
                 RoomPresentation.InstallCamp(core);
@@ -98,7 +99,7 @@ public static class Bridge
                     Optional("hilde", h => h.CreateClassProcessor(typeof(HildeAncientDialogueCompat)).Patch());
             }
             AppearanceRouting.Install(Hooks, sc, core);
-            BridgeLog.Info("1.1.6 active / " + (legacy ? "existing presentation hooks" : "external adapter"));
+            BridgeLog.Info("1.1.7 active / " + (legacy ? "existing presentation hooks" : "external adapter"));
         }
         catch (Exception ex)
         {
