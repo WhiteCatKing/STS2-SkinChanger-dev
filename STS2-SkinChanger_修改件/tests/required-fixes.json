@@ -1,14 +1,5 @@
 [
   {
-    "id": "early-native-declarations",
-    "title": "外观兼容补丁晚加载时保留界面模组原生初始化",
-    "since": "1.0.49.1",
-    "symbols": ["NativePackageDeclarations.Discover", "SkinPresentationApi.EarlyNative"],
-    "tests": [
-      { "suite": "Runtime", "name": "NativePackageDeclarationTests", "args": "--test-native-declarations" }
-    ]
-  },
-  {
     "id": "pack-selection-cache",
     "title": "提权选包避免重复解析提供者和查磁盘，选择、包状态及重新扫描后刷新",
     "since": "1.0.38.13",

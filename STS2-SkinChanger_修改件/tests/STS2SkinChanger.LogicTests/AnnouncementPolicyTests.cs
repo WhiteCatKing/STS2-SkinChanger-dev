@@ -4,7 +4,7 @@ internal static class AnnouncementPolicyTests
 {
     private static readonly (string Version, string Date)[] Releases =
     [
-        ("1.0.50", "2026-12-31"), ("1.0.49", "2026-12-30"), ("1.0.48", "2026-12-19"), ("1.0.47", "2026-12-18"),
+        ("1.0.49", "2026-12-30"), ("1.0.48", "2026-12-19"), ("1.0.47", "2026-12-18"),
         ("1.0.46", "2026-12-14"), ("1.0.45", "2026-12-12"), ("1.0.44", "2026-12-06"),
         ("1.0.43", "2026-12-02")
     ];
@@ -109,8 +109,8 @@ internal static class AnnouncementPolicyTests
 
         var zhVersions = zhDoc.Sections[1].Elements.Where(e => e.Kind == AnnouncementElementKind.VersionHeading).ToList();
         var enVersions = enDoc.Sections[1].Elements.Where(e => e.Kind == AnnouncementElementKind.VersionHeading).ToList();
-        Require(zhVersions.Count == Releases.Length && enVersions.Count == Releases.Length,
-            $"中英文更新公告必须各自解析出 {Releases.Length} 个版本标题。");
+        Require(zhVersions.Count == 7 && enVersions.Count == 7,
+            "中英文更新公告必须各自解析出 7 个版本标题。");
 
         var zhBullets = zhDoc.Sections[1].Elements.Count(e => e.Kind == AnnouncementElementKind.Bullet);
         var enBullets = enDoc.Sections[1].Elements.Count(e => e.Kind == AnnouncementElementKind.Bullet);
@@ -128,8 +128,8 @@ internal static class AnnouncementPolicyTests
         var enPages = AnnouncementPolicy.SplitIntoPages(enDoc, AnnouncementPolicy.GetUiStrings("eng"));
 
         // 1. 中英两份切出来的版本数一致，且每个对应版本的条目数一致。
-        Require(zhPages.Versions.Count == Releases.Length && enPages.Versions.Count == Releases.Length,
-            $"中英文切出的版本数应均为 {Releases.Length}（zh={zhPages.Versions.Count}, en={enPages.Versions.Count}）。");
+        Require(zhPages.Versions.Count == 7 && enPages.Versions.Count == 7,
+            $"中英文切出的版本数应均为 7（zh={zhPages.Versions.Count}, en={enPages.Versions.Count}）。");
         for (var i = 0; i < zhPages.Versions.Count; i++)
         {
             var zhBullets = zhPages.Versions[i].Elements.Count(e => e.Kind == AnnouncementElementKind.Bullet);
@@ -138,7 +138,7 @@ internal static class AnnouncementPolicyTests
                 $"第 {i} 个版本的中英条目数应一致且非空（zh={zhBullets}, en={enBullets}）。");
         }
 
-        // 同时核对各版中英文标签、完整标题和发布日期。
+        // 同时核对七版中英文标签、完整标题和发布日期。
         for (var i = 0; i < Releases.Length; i++)
         {
             var (version, date) = Releases[i];
