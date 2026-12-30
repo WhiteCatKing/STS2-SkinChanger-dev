@@ -6,6 +6,13 @@ Mod authors: see the compatibility guide in this mod's folder (FOR_MOD_AUTHORS.m
 
 ## Update Notes
 
+### 1.0.50 (2026-12-31)
+
+#### Fixes
+
+- Restored the UI settings tab in CZN Mod Settings when CZN - Style UI loads before the CZN compatibility patch. Restart the game without changing your mod order.
+- The UI mod now loads its own icons, card frames and settings. Skin Changer keeps these interface assets out of the card art list while character skins remain selectable.
+
 ### 1.0.49 (2026-12-30)
 
 #### Added

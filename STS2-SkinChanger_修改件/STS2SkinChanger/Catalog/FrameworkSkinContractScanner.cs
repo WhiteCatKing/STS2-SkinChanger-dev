@@ -329,7 +329,7 @@ internal static class FrameworkSkinContractScanner
             .Where(instruction => instruction.UserString != null)
             .Select(instruction => instruction.UserString!);
 
-    private static IEnumerable<IlInstruction> ReadInstructions(
+    internal static IEnumerable<IlInstruction> ReadInstructions(
         PEReader peReader,
         MetadataReader reader,
         MethodDefinition method)
@@ -390,7 +390,14 @@ internal static class FrameworkSkinContractScanner
                 }
             }
 
-            yield return new IlInstruction(opCode, entity, userString);
+            int? constant = opCode.Value switch
+            {
+                >= 0x16 and <= 0x1e => opCode.Value - OpCodes.Ldc_I4_0.Value,
+                _ when opCode == OpCodes.Ldc_I4_S => unchecked((sbyte)il[operandOffset]),
+                _ when opCode == OpCodes.Ldc_I4 => BinaryPrimitives.ReadInt32LittleEndian(il.AsSpan(operandOffset, 4)),
+                _ => null
+            };
+            yield return new IlInstruction(opCode, entity, userString, constant);
             offset += operandSize;
         }
     }
@@ -527,10 +534,11 @@ internal static class FrameworkSkinContractScanner
         string SkinId,
         string DisplayName);
 
-    private sealed record IlInstruction(
+    internal sealed record IlInstruction(
         OpCode OpCode,
         EntityHandle Entity,
-        string? UserString);
+        string? UserString,
+        int? Constant);
 
     private sealed record CacheEntry(
         long Length,

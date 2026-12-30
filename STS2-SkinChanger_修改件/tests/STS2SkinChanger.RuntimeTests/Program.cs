@@ -17,6 +17,18 @@ using MegaCrit.Sts2.Core.Rooms;
 using STS2SkinChanger;
 using System.Reflection;
 
+if (args is ["--test-native-declarations"])
+{
+    NativePackageDeclarationTests.Run();
+    return;
+}
+
+if (args is ["--test-early-style-ui", var gamePackPath, var uiDirectory, var adapterDirectory])
+{
+    CznCompatibilityTests.CheckEarlyStyleUi(gamePackPath, uiDirectory, adapterDirectory);
+    return;
+}
+
 if (args is ["--test-mobile", var body])
 {
     MobileRuntimeTests.Run(body);
@@ -1205,6 +1217,7 @@ Gate.Run("RequiredFixesManifestTests", () => RequiredFixesManifestTests.Run());
 Gate.Run("GlobalWriteLedgerTests", () => GlobalWriteLedgerTests.Run());
 Gate.Run("UiInjectionGuardTests", () => UiInjectionGuardTests.Run());
 Gate.Run("VanillaIntegritySelfCheckTests", () => VanillaIntegritySelfCheckTests.Run());
+Gate.Run("NativePackageDeclarationTests", NativePackageDeclarationTests.Run);
 Gate.Run("ProviderPatchCaptureTests", () => ProviderPatchCaptureTests.Run());
 Gate.Run("ProviderSceneTreeSignalTests", () => ProviderSceneTreeSignalTests.Run());
 Gate.Run("FoolWaifuIdentityTests", () => FoolWaifuIdentityTests.Run());

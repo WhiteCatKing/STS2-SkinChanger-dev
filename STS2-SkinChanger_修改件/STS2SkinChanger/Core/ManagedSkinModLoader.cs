@@ -814,6 +814,9 @@ internal static class ManagedSkinModLoader
         }
 
         var mods = ModManager.Mods.ToArray();
+        SkinPresentationApi.EarlyNative = NativePackageDeclarations.Discover(mods.Where(m => !IsModDisabledBySettings(m)));
+        if (SkinPresentationApi.EarlyNative.Count > 0)
+            ModLog.Info("按兼容补丁预声明保留原生加载：" + string.Join(", ", SkinPresentationApi.EarlyNative));
         var descriptors = GetProviderProbeDescriptors(mods);
         string? gamePckPath = null;
         try

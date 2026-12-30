@@ -47,7 +47,10 @@ public static class SkinPresentationApi
         return true;
     }
 
-    internal static bool IsNative(string id) => Native.Contains(id);
+    // These hints affect discovery only. Register must still acquire the actual adapter
+    // and install its callbacks even if its native packages precede it in load order.
+    internal static IReadOnlySet<string> EarlyNative { get; set; } = new HashSet<string>();
+    internal static bool IsNative(string id) => Native.Contains(id) || EarlyNative.Contains(id);
     internal static ManagedCharacterAssetReplacement? DeclaredBody(string id) => Bodies.GetValueOrDefault(id);
     internal static void Loaded(string id, Assembly assembly)
     {

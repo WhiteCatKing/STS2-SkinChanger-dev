@@ -65,6 +65,35 @@ internal static class CznCompatibilityTests
         Console.WriteLine("CZN compatibility passed: eight real skin declarations/probes, gameplay exclusion, shared-event ownership and immutable preloading.");
     }
 
+    internal static void CheckEarlyStyleUi(string gamePack, string uiRoot, string adapterRoot)
+    {
+        var ui = new SkinModDescriptor("CznStyleUI::copy", "CZN Style UI", Path.Combine(uiRoot, "CznStyleUI.pck"),
+            false, uiRoot, true, "CznStyleUI");
+        var original = SkinCatalog.ProbeSkinProviders([ui], gamePack);
+        Require(original.Any(p => p.CardAssetCount > 0), "Expected to reproduce the UI pack's card misclassification.");
+        Console.WriteLine("Before adapter declaration: " + string.Join(", ", original.Select(p => p.CardAssetCount)));
+        var old = SkinPresentationApi.EarlyNative;
+        try
+        {
+            var self = STS2SkinChanger.Entry.ModId;
+            SkinPresentationApi.EarlyNative = NativePackageDeclarations.Discover([
+                NativePackageDeclarationTests.Package(self),
+                NativePackageDeclarationTests.Package("CznCore"),
+                NativePackageDeclarationTests.Package("CznStyleUI", uiRoot),
+                NativePackageDeclarationTests.Package("CznDefectSerenielSkin"),
+                NativePackageDeclarationTests.Package("WhiteCat.CznSkinBridge", adapterRoot, self, "CznCore")
+            ]);
+            Require(SkinPresentationApi.IsNative("CznStyleUI") && !SkinPresentationApi.IsNative("CznDefectSerenielSkin"),
+                "Late adapter must reserve the UI without excluding character skins.");
+            Require(!SkinCatalog.ProbeSkinProviders([ui], gamePack).Any(), "UI would still be isolated.");
+            using var catalog = SkinCatalog.Build(gamePack, [ui]);
+            Require(catalog.PckCardOptions.Count == 0 && catalog.CardGroups.Count == 0, "UI entered card catalog.");
+            Require(Bridge.Register() && !Bridge.Register(), "Preflight must not consume the regular registration.");
+            Console.WriteLine("PASS early UI, catalog exclusion and normal late registration.");
+        }
+        finally { SkinPresentationApi.EarlyNative = old; }
+    }
+
     internal static void CheckStyleUi(string gamePack, string workshop)
     {
         Bridge.Register();
